@@ -2,9 +2,15 @@
 //!
 //! Exposes `aria-code` workspace tools over MCP stdio without requiring Python.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{audit, compact, license, proof, report, skills, sql_readonly, tools};
 
@@ -483,6 +489,236 @@ pub fn serve_stdio(workspace: &Path, allow_write: bool) -> Result<(), String> {
     serve_stdio_with_io(stdin.lock(), stdout.lock(), workspace, allow_write)
 }
 
+#[derive(Clone)]
+struct PendingAuthCode {
+    client_id: String,
+    redirect_uri: String,
+    code_challenge: String,
+    scope: String,
+    expires_at: u64,
+}
+
+#[derive(Default)]
+struct OAuthPkceStore {
+    codes: HashMap<String, PendingAuthCode>,
+    tokens: HashMap<String, u64>,
+    counter: u64,
+}
+
+fn oauth_store() -> &'static Mutex<OAuthPkceStore> {
+    static STORE: OnceLock<Mutex<OAuthPkceStore>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(OAuthPkceStore::default()))
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn next_random_hex(prefix: &str, seq: u64) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(prefix.as_bytes());
+    hasher.update(seq.to_le_bytes());
+    hasher.update(now_unix().to_le_bytes());
+    format!("{prefix}_{:x}", hasher.finalize())
+}
+
+fn parse_query_or_form(raw: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for pair in raw.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let key = url_decode_component(k.trim());
+        let val = url_decode_component(v.trim());
+        if !key.is_empty() {
+            out.insert(key, val);
+        }
+    }
+    out
+}
+
+fn url_decode_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                    out.push(byte);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn verify_pkce_s256(code_verifier: &str, code_challenge: &str) -> bool {
+    if code_verifier.len() < 43 || code_verifier.len() > 128 {
+        return false;
+    }
+    let digest = Sha256::digest(code_verifier.as_bytes());
+    let computed = URL_SAFE_NO_PAD.encode(digest);
+    computed == code_challenge
+}
+
+fn handle_oauth_authorize(path: &str, body: &str) -> (u16, String) {
+    let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+    let mut params = parse_query_or_form(query);
+    if !body.trim().is_empty() {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body) {
+            for (k, v) in map {
+                if let Some(s) = v.as_str() {
+                    params.insert(k, s.to_owned());
+                }
+            }
+        } else {
+            for (k, v) in parse_query_or_form(body) {
+                params.insert(k, v);
+            }
+        }
+    }
+    let client_id = params.get("client_id").cloned().unwrap_or_default();
+    let redirect_uri = params.get("redirect_uri").cloned().unwrap_or_default();
+    let code_challenge = params.get("code_challenge").cloned().unwrap_or_default();
+    let method = params
+        .get("code_challenge_method")
+        .map(String::as_str)
+        .unwrap_or("S256");
+    let state = params.get("state").cloned().unwrap_or_default();
+    let scope = params
+        .get("scope")
+        .cloned()
+        .unwrap_or_else(|| "mcp".to_owned());
+
+    if client_id.trim().is_empty()
+        || redirect_uri.trim().is_empty()
+        || code_challenge.trim().is_empty()
+    {
+        return (
+            400,
+            json!({ "error": "invalid_request", "error_description": "client_id, redirect_uri, and code_challenge are required" }).to_string(),
+        );
+    }
+    if method != "S256" {
+        return (
+            400,
+            json!({ "error": "invalid_request", "error_description": "only S256 code_challenge_method is supported" }).to_string(),
+        );
+    }
+
+    let Ok(mut store) = oauth_store().lock() else {
+        return (500, json!({ "error": "server_error" }).to_string());
+    };
+    store.counter += 1;
+    let code = next_random_hex("ac", store.counter);
+    store.codes.insert(
+        code.clone(),
+        PendingAuthCode {
+            client_id,
+            redirect_uri: redirect_uri.clone(),
+            code_challenge,
+            scope,
+            expires_at: now_unix() + 300,
+        },
+    );
+    let sep = if redirect_uri.contains('?') { '&' } else { '?' };
+    let redirect_to = if state.is_empty() {
+        format!("{redirect_uri}{sep}code={code}")
+    } else {
+        format!("{redirect_uri}{sep}code={code}&state={state}")
+    };
+    (
+        200,
+        json!({
+            "ok": true,
+            "code": code,
+            "state": state,
+            "redirect_to": redirect_to,
+        })
+        .to_string(),
+    )
+}
+
+fn handle_oauth_token(body: &str) -> (u16, String) {
+    let mut params = HashMap::new();
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(body.trim()) {
+        for (k, v) in map {
+            if let Some(s) = v.as_str() {
+                params.insert(k, s.to_owned());
+            }
+        }
+    } else {
+        params = parse_query_or_form(body.trim());
+    }
+    if params.get("grant_type").map(String::as_str) != Some("authorization_code") {
+        return (
+            400,
+            json!({ "error": "unsupported_grant_type" }).to_string(),
+        );
+    }
+    let code = params.get("code").map(String::as_str).unwrap_or("");
+    let verifier = params
+        .get("code_verifier")
+        .map(String::as_str)
+        .unwrap_or("");
+    let redirect_uri = params.get("redirect_uri").map(String::as_str).unwrap_or("");
+    let client_id = params.get("client_id").map(String::as_str).unwrap_or("");
+
+    let Ok(mut store) = oauth_store().lock() else {
+        return (500, json!({ "error": "server_error" }).to_string());
+    };
+    let Some(pending) = store.codes.remove(code) else {
+        return (400, json!({ "error": "invalid_grant" }).to_string());
+    };
+    if now_unix() > pending.expires_at
+        || (!client_id.is_empty() && client_id != pending.client_id)
+        || (!redirect_uri.is_empty() && redirect_uri != pending.redirect_uri)
+        || !verify_pkce_s256(verifier, &pending.code_challenge)
+    {
+        return (
+            400,
+            json!({ "error": "invalid_grant", "error_description": "PKCE verification failed" })
+                .to_string(),
+        );
+    }
+    store.counter += 1;
+    let token = next_random_hex("at", store.counter);
+    store.tokens.insert(token.clone(), now_unix() + 3600);
+    (
+        200,
+        json!({
+            "access_token": token,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "scope": pending.scope,
+        })
+        .to_string(),
+    )
+}
+
+fn is_valid_oauth_token(token: &str) -> bool {
+    let Ok(mut store) = oauth_store().lock() else {
+        return false;
+    };
+    let now = now_unix();
+    store.tokens.retain(|_, exp| *exp >= now);
+    store.tokens.contains_key(token)
+}
+
 pub fn handle_http_request(
     method: &str,
     path: &str,
@@ -499,6 +735,25 @@ pub fn handle_http_request(
             json!({ "ok": true, "server": "aria-native" }).to_string(),
         );
     }
+    if method == "GET" && clean_path == "/.well-known/oauth-authorization-server" {
+        return (
+            200,
+            json!({
+                "authorization_endpoint": "/oauth/authorize",
+                "token_endpoint": "/oauth/token",
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code"],
+                "code_challenge_methods_supported": ["S256"],
+            })
+            .to_string(),
+        );
+    }
+    if (method == "GET" || method == "POST") && clean_path == "/oauth/authorize" {
+        return handle_oauth_authorize(path, body);
+    }
+    if method == "POST" && clean_path == "/oauth/token" {
+        return handle_oauth_token(body);
+    }
     if clean_path != "/mcp" && clean_path != "/" {
         return (404, json!({ "error": "Not Found" }).to_string());
     }
@@ -513,7 +768,7 @@ pub fn handle_http_request(
             })
             .map(str::trim)
             .unwrap_or("");
-        if provided != expected {
+        if provided != expected && !is_valid_oauth_token(provided) {
             return (401, json!({ "error": "Unauthorized" }).to_string());
         }
     }
@@ -860,5 +1115,80 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Resolve CI flaky test"));
+    }
+
+    #[test]
+    fn oauth_pkce_s256_issues_token_and_authorizes_mcp() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+
+        let (disc_code, disc_body) = handle_http_request(
+            "GET",
+            "/.well-known/oauth-authorization-server",
+            None,
+            "",
+            ws,
+            false,
+            Some("static-secret"),
+        );
+        assert_eq!(disc_code, 200);
+        assert!(disc_body.contains("S256"));
+
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-verifier-12345";
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+
+        let (auth_code, auth_body) = handle_http_request(
+            "GET",
+            &format!(
+                "/oauth/authorize?client_id=web-client&redirect_uri=https://example.com/cb&code_challenge={challenge}&code_challenge_method=S256&state=xyz"
+            ),
+            None,
+            "",
+            ws,
+            false,
+            Some("static-secret"),
+        );
+        assert_eq!(auth_code, 200);
+        let auth_json: Value = serde_json::from_str(&auth_body).unwrap();
+        let code = auth_json["code"].as_str().unwrap();
+
+        let (tok_code, tok_body) = handle_http_request(
+            "POST",
+            "/oauth/token",
+            None,
+            &format!(
+                "grant_type=authorization_code&code={code}&redirect_uri=https://example.com/cb&client_id=web-client&code_verifier={verifier}"
+            ),
+            ws,
+            false,
+            Some("static-secret"),
+        );
+        assert_eq!(tok_code, 200);
+        let tok_json: Value = serde_json::from_str(&tok_body).unwrap();
+        let access_token = tok_json["access_token"].as_str().unwrap();
+
+        let mcp_req = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}).to_string();
+        let (denied_code, _) = handle_http_request(
+            "POST",
+            "/mcp",
+            Some("Bearer wrong-token"),
+            &mcp_req,
+            ws,
+            false,
+            Some("static-secret"),
+        );
+        assert_eq!(denied_code, 401);
+
+        let (ok_code, ok_body) = handle_http_request(
+            "POST",
+            "/mcp",
+            Some(&format!("Bearer {access_token}")),
+            &mcp_req,
+            ws,
+            false,
+            Some("static-secret"),
+        );
+        assert_eq!(ok_code, 200);
+        assert!(ok_body.contains("get_clean_handoff"));
     }
 }

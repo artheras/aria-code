@@ -63,3 +63,14 @@ When a long chat session accumulates too much noise—or when you want to move m
 1. **Before closing a bloated session**, ask the agent to call `save_context_handoff` with `goal`, `decisions`, `verified_facts`, `modified_files`, `open_issues`, `next_steps`, and `source_platform`.
 2. **Open a brand-new chat window** (on the same or another IDE/agent) and ask it to call `get_clean_handoff`.
 3. `get_clean_handoff` merges the saved handoff bundle with **live `git` branch / `git status --short` / `git diff --stat` / `.aria/proofs/latest.json` state** and returns a crisp `handoff_prompt` so the new session starts at full clarity.
+
+---
+
+## 3. Multi-User HTTP MCP + OAuth 2.1 (PKCE) Gateway
+
+When exposing `aria-native mcp-serve --http 127.0.0.1:8790` to external web clients (e.g., ChatGPT / Claude Web connectors) with `ARIA_MCP_BEARER_TOKEN` set, the HTTP server also exposes OAuth 2.1 (`S256` PKCE) endpoints:
+
+- `GET /.well-known/oauth-authorization-server`
+- `GET|POST /oauth/authorize` (`code_challenge_method=S256`)
+- `POST /oauth/token` (`grant_type=authorization_code`, `code_verifier` verified against SHA-256 challenge)
+
