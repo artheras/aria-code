@@ -45,6 +45,46 @@ func TestAPriceWithoutAFinanceResultIsUnverified(t *testing.T) {
 	}
 }
 
+func TestACalculationIsNotAMarketQuote(t *testing.T) {
+	e := newTurnEvidence(t.TempDir())
+	e.finished("mcp__arthera-finance__financial_risk_metrics", nil, toolResult{
+		Success: true,
+		Data: map[string]any{
+			"server":  "arthera-finance",
+			"content": `{"success":true,"metrics":{"total_return":0.03},"source":"caller-supplied equity","provenance":{"source":"caller-supplied equity","market_quote":false,"verified":true,"trading":false}}`,
+		},
+	})
+	if len(e.financeFigures) != 0 {
+		t.Fatal(e.financeFigures)
+	}
+	findings := claimFindings("AAPL is $210.50.", DeliveryReport{}, e.financeFigures)
+	if len(findings) != 1 || !strings.Contains(findings[0], "210.50") {
+		t.Fatal(findings)
+	}
+}
+
+func TestVerifyNullDoesNotSupportAPassClaim(t *testing.T) {
+	e := newTurnEvidence(t.TempDir())
+	e.finished("aria.verify.change", nil, toolResult{
+		Success: true,
+		Data: map[string]any{
+			"content": `{"success":true,"verified":null,"acceptance":{"verified":null,"checks":[]}}`,
+		},
+	})
+	if checksSupportPass(e.report("completed")) {
+		t.Fatal("null verified must not support a pass claim")
+	}
+	e.finished("aria.verify.change", nil, toolResult{
+		Success: true,
+		Data: map[string]any{
+			"content": `{"success":true,"verified":true,"acceptance":{"verified":true,"checks":[{"command":"go test","passed":true,"exit_code":0}]}}`,
+		},
+	})
+	if !checksSupportPass(e.report("completed")) {
+		t.Fatal(e.report("completed"))
+	}
+}
+
 func TestAFailedFinanceCallDoesNotAuthorizeNumbers(t *testing.T) {
 	e := newTurnEvidence(t.TempDir())
 	e.finished("mcp__arthera-finance__financial_quote", nil, toolResult{

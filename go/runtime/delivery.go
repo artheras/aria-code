@@ -818,6 +818,50 @@ func (e *turnEvidence) finished(tool string, params map[string]any, result toolR
 	}
 	if success {
 		e.rememberFinance(tool, result)
+		e.noteVerify(tool, result)
+	}
+}
+
+// noteVerify records aria.verify.change only when verified is true and every
+// reported check passed. A null or false verified does not support a pass claim.
+func (e *turnEvidence) noteVerify(tool string, result toolResult) {
+	if !strings.HasSuffix(tool, "verify.change") || e == nil {
+		return
+	}
+	content, _ := result.Data["content"].(string)
+	if content == "" {
+		raw, err := json.Marshal(result.Data)
+		if err != nil {
+			return
+		}
+		content = string(raw)
+	}
+	var body map[string]any
+	if json.Unmarshal([]byte(content), &body) != nil {
+		return
+	}
+	verified, ok := body["verified"].(bool)
+	if !ok || !verified {
+		return
+	}
+	for _, item := range asSlice(asMap(body["acceptance"])["checks"]) {
+		check := asMap(item)
+		passed, ok := check["passed"].(bool)
+		if !ok || !passed {
+			return
+		}
+	}
+	checks := asSlice(asMap(body["acceptance"])["checks"])
+	if len(checks) == 0 {
+		return
+	}
+	for _, item := range checks {
+		check := asMap(item)
+		command, _ := check["command"].(string)
+		if strings.TrimSpace(command) == "" {
+			return
+		}
+		e.checks.ran(command, 0)
 	}
 }
 

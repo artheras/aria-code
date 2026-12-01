@@ -39,6 +39,9 @@ func (e *turnEvidence) rememberFinance(tool string, result toolResult) {
 		return
 	}
 	content, _ := result.Data["content"].(string)
+	if !quoteAuthorizesFigures(content) {
+		return
+	}
 	found := financeNumbers(content)
 	if len(found) == 0 {
 		return
@@ -57,6 +60,30 @@ func isFinanceTool(tool string, data map[string]any) bool {
 	}
 	server, _ := data["server"].(string)
 	return server == financeServer
+}
+
+// quoteAuthorizesFigures is false when the payload says the numbers are not a
+// market quote, or when provenance.verified is not true. A missing provenance
+// object keeps the previous contract for servers that have not stamped one.
+func quoteAuthorizesFigures(content string) bool {
+	var payload any
+	if json.Unmarshal([]byte(content), &payload) != nil {
+		return true
+	}
+	body, ok := payload.(map[string]any)
+	if !ok {
+		return true
+	}
+	if flag, exists := body["success"].(bool); exists && !flag {
+		return false
+	}
+	prov, ok := body["provenance"].(map[string]any)
+	if !ok {
+		return true
+	}
+	quote, quoteOK := prov["market_quote"].(bool)
+	verified, verifiedOK := prov["verified"].(bool)
+	return quoteOK && quote && verifiedOK && verified
 }
 
 func financeNumbers(content string) map[string]bool {
