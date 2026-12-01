@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -12,6 +13,32 @@ import (
 )
 
 const gitOutputLimit = 16000
+
+func runNativeGitTool(ctx context.Context, workspace, toolName string, params map[string]any) (map[string]any, bool) {
+	bin := findNativeBinary()
+	if bin == "" {
+		return nil, false
+	}
+	rawArgs, err := json.Marshal(params)
+	if err != nil {
+		return nil, false
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, "-C", workspace, "tool", toolName, string(rawArgs))
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	var parsed struct {
+		OK   bool           `json:"ok"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil || !parsed.OK || parsed.Data == nil {
+		return nil, false
+	}
+	return parsed.Data, true
+}
 
 func gitSafeRelPath(workspace, rawPath string) (string, error) {
 	trimmed := strings.TrimSpace(rawPath)
@@ -65,7 +92,8 @@ func runGitReadOnly(ctx context.Context, workspace string, args ...string) (stri
 
 func gitStatusTool(ctx context.Context, s *scope, params map[string]any) toolResult {
 	args := []string{"status", "--short", "--branch"}
-	if rawPath := str(params, "path", ""); rawPath != "" {
+	rawPath := str(params, "path", "")
+	if rawPath != "" {
 		rel, err := gitSafeRelPath(s.workspace, rawPath)
 		if err != nil {
 			return failed(err)
@@ -74,9 +102,22 @@ func gitStatusTool(ctx context.Context, s *scope, params map[string]any) toolRes
 			args = append(args, "--", rel)
 		}
 	}
-	out, err := runGitReadOnly(ctx, s.workspace, args...)
-	if err != nil {
-		return failed(err)
+	var out string
+	usedNative := false
+	if rawPath == "" {
+		if data, ok := runNativeGitTool(ctx, s.workspace, "git_status", map[string]any{}); ok {
+			if statusText, ok := data["status"].(string); ok {
+				out = statusText
+				usedNative = true
+			}
+		}
+	}
+	if !usedNative {
+		var err error
+		out, err = runGitReadOnly(ctx, s.workspace, args...)
+		if err != nil {
+			return failed(err)
+		}
 	}
 	lines := strings.Split(strings.TrimRight(out, "\r\n"), "\n")
 	changedCount := 0
@@ -85,12 +126,16 @@ func gitStatusTool(ctx context.Context, s *scope, params map[string]any) toolRes
 			changedCount++
 		}
 	}
+	data := map[string]any{
+		"output":        capText(out, gitOutputLimit),
+		"changed_count": changedCount,
+	}
+	if usedNative {
+		data["source"] = "aria-native"
+	}
 	return toolResult{
 		Success: true,
-		Data: map[string]any{
-			"output":        capText(out, gitOutputLimit),
-			"changed_count": changedCount,
-		},
+		Data:    data,
 	}
 }
 
@@ -107,34 +152,58 @@ func gitDiffTool(ctx context.Context, s *scope, params map[string]any) toolResul
 	} else {
 		args = append(args, "--unified=3")
 	}
-	if base := strings.TrimSpace(str(params, "base", "")); base != "" {
+	base := strings.TrimSpace(str(params, "base", ""))
+	if base != "" {
 		if strings.HasPrefix(base, "-") {
 			return failed(errors.New("invalid git base ref"))
 		}
 		args = append(args, base)
 	}
+	relPath := ""
 	if rawPath := str(params, "path", ""); rawPath != "" {
 		rel, err := gitSafeRelPath(s.workspace, rawPath)
 		if err != nil {
 			return failed(err)
 		}
 		if rel != "." {
+			relPath = rel
 			args = append(args, "--", rel)
 		}
 	}
-	out, err := runGitReadOnly(ctx, s.workspace, args...)
-	if err != nil {
-		return failed(err)
+	var out string
+	usedNative := false
+	if !statOnly && base == "" {
+		nativeParams := map[string]any{"staged": staged}
+		if relPath != "" {
+			nativeParams["path"] = relPath
+		}
+		if data, ok := runNativeGitTool(ctx, s.workspace, "git_diff", nativeParams); ok {
+			if diffText, ok := data["diff"].(string); ok {
+				out = diffText
+				usedNative = true
+			}
+		}
+	}
+	if !usedNative {
+		var err error
+		out, err = runGitReadOnly(ctx, s.workspace, args...)
+		if err != nil {
+			return failed(err)
+		}
 	}
 	if strings.TrimSpace(out) == "" {
 		out = "(no differences)"
 	}
+	data := map[string]any{
+		"output": capText(out, gitOutputLimit),
+		"staged": staged,
+	}
+	if usedNative {
+		data["source"] = "aria-native"
+	}
 	return toolResult{
 		Success: true,
-		Data: map[string]any{
-			"output": capText(out, gitOutputLimit),
-			"staged": staged,
-		},
+		Data:    data,
 	}
 }
 

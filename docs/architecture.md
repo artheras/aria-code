@@ -109,7 +109,9 @@ and the Go runtime (`go/runtime/`):
     `mcp-serve` (including `verify_proof`, `save_context_handoff`, `get_clean_handoff`),
     `aria-native proxy` (OpenAI + Anthropic context-hygiene gateway),
     `aria-native index` (`imports`, `symbols`, `changes`, `find-symbol` — which
-    `go/runtime/code_intel.go` delegates to when `aria-native` is available), and the
+    `go/runtime/code_intel.go` delegates to when `aria-native` is available),
+    workspace git read-only tools (`git_status`, `git_diff` — which `go/runtime/git_tools.go`
+    delegates to when `aria-native` is available), and the
     built-in `/eval` coding regression harness (`rust/cli/src/engine/eval.rs`).
 - **Go (`aria-runtime`)** is the single source of truth for:
   - Server/daemon JSONL streaming, Google GenAI / Vertex provider adapters,
