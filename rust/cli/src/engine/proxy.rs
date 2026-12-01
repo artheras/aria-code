@@ -164,7 +164,11 @@ fn forward_to_upstream(
     } else if is_anthropic_messages {
         let mut parsed: Value = serde_json::from_slice(&req.body)
             .map_err(|e| format!("invalid JSON request body: {e}"))?;
-        (evicted_stale, compacted) = compact::compact_anthropic_request_body(&mut parsed);
+        (evicted_stale, compacted) = compact::compact_anthropic_request_body(
+            &mut parsed,
+            config.max_tokens,
+            config.keep_recent,
+        );
         serde_json::to_vec(&parsed).map_err(|e| format!("serialize request body: {e}"))?
     } else {
         req.body

@@ -410,10 +410,15 @@ fn extract_input_path(input: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Evict stale `tool_result` blocks in an Anthropic `/v1/messages` JSON request body
+/// Evict stale `tool_result` blocks and compact older middle turns when estimated tokens
+/// exceed `max_tokens` in an Anthropic `/v1/messages` JSON request body
 /// (supporting both Claude Code tool names like `Read`/`Edit`/`Bash` and snake_case tools).
-/// Returns the number of evicted `tool_result` blocks.
-pub fn compact_anthropic_request_body(body: &mut Value) -> (usize, bool) {
+/// Returns `(evicted_stale_count, compacted)`.
+pub fn compact_anthropic_request_body(
+    body: &mut Value,
+    max_tokens: usize,
+    keep_recent: usize,
+) -> (usize, bool) {
     const MIN_EVICT_CHARS: usize = 200;
     let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) else {
         return (0, false);
@@ -551,7 +556,120 @@ pub fn compact_anthropic_request_body(body: &mut Value) -> (usize, bool) {
         evicted += 1;
     }
 
-    (evicted, false)
+    let compacted = compact_anthropic_messages_if_needed(msgs, max_tokens, keep_recent);
+    (evicted, compacted)
+}
+
+fn anthropic_message_tokens(msg: &Value) -> usize {
+    match msg.get("content") {
+        Some(Value::String(s)) => estimate_tokens(s) + 6,
+        Some(Value::Array(arr)) => estimate_tokens(&Value::Array(arr.clone()).to_string()) + 6,
+        _ => 6,
+    }
+}
+
+fn anthropic_has_tool_result(msg: &Value) -> bool {
+    msg.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+        })
+}
+
+fn compact_anthropic_messages_if_needed(
+    messages: &mut Vec<Value>,
+    max_tokens: usize,
+    keep_recent: usize,
+) -> bool {
+    let total: usize = messages.iter().map(anthropic_message_tokens).sum();
+    if total <= max_tokens {
+        return false;
+    }
+    let keep = keep_recent.max(2);
+    if messages.len() <= keep + 1 {
+        return false;
+    }
+
+    let mut split_at = messages.len().saturating_sub(keep);
+    while split_at > 0
+        && (messages[split_at].get("role").and_then(Value::as_str) != Some("user")
+            || anthropic_has_tool_result(&messages[split_at]))
+    {
+        split_at -= 1;
+    }
+    if split_at == 0 {
+        split_at = messages.len().saturating_sub(keep);
+        while split_at < messages.len()
+            && (messages[split_at].get("role").and_then(Value::as_str) != Some("user")
+                || anthropic_has_tool_result(&messages[split_at]))
+        {
+            split_at += 1;
+        }
+    }
+    if split_at == 0 || split_at >= messages.len() {
+        return false;
+    }
+
+    let dropped = &messages[..split_at];
+    let mut edited_files: Vec<String> = Vec::new();
+    let mut bullets: Vec<String> = Vec::new();
+
+    for msg in dropped {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
+        if let Some(s) = msg.get("content").and_then(Value::as_str) {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                let clip: String = trimmed.chars().take(160).collect();
+                bullets.push(format!("- [{role}] {clip}"));
+            }
+        } else if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+            for b in arr {
+                match b.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let t = b.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                        if !t.is_empty() {
+                            let clip: String = t.chars().take(160).collect();
+                            bullets.push(format!("- [{role}] {clip}"));
+                        }
+                    }
+                    Some("tool_use") => {
+                        let name = b.get("name").and_then(Value::as_str).unwrap_or("");
+                        if normalize_anthropic_tool_kind(name) == Some("write") {
+                            if let Some(p) = b.get("input").and_then(extract_input_path) {
+                                if !edited_files.contains(&p) {
+                                    edited_files.push(p);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    bullets.truncate(16);
+    let working_set = if edited_files.is_empty() {
+        String::new()
+    } else {
+        format!("\n[Working Set] Edited files: {}", edited_files.join(", "))
+    };
+    let summary = format!(
+        "[Auto-compacted earlier context: {} message(s) collapsed to stay within token budget]{working_set}\n{}",
+        dropped.len(),
+        bullets.join("\n")
+    );
+
+    let mut next = Vec::with_capacity(messages.len() - split_at + 2);
+    next.push(json!({ "role": "user", "content": summary }));
+    next.push(json!({
+        "role": "assistant",
+        "content": "Acknowledged. Continuing from the compacted context and working set."
+    }));
+    next.extend_from_slice(&messages[split_at..]);
+    *messages = next;
+    true
 }
 
 fn run_git_capture(workspace: &Path, args: &[&str]) -> String {
@@ -990,7 +1108,7 @@ mod tests {
             ]
         });
 
-        let (evicted, _) = compact_anthropic_request_body(&mut body);
+        let (evicted, _) = compact_anthropic_request_body(&mut body, 24_000, 8);
         assert_eq!(evicted, 1);
         let replaced = body["messages"][1]["content"][0]["content"]
             .as_str()
@@ -998,5 +1116,37 @@ mod tests {
         assert!(
             replaced.starts_with("[evicted stale Read for src/main.rs: superseded by later Edit")
         );
+    }
+
+    #[test]
+    fn compacts_anthropic_messages_when_over_budget_preserving_tool_pairs() {
+        let mut body = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [
+                {"role": "user", "content": format!("task {}", "a".repeat(300))},
+                {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "src/auth.rs"}}]
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "t1", "content": format!("ok {}", "b".repeat(300))}]
+                },
+                {"role": "assistant", "content": "updated auth.rs"},
+                {"role": "user", "content": "now check tests"},
+                {"role": "assistant", "content": "running tests"}
+            ]
+        });
+        let (_evicted, compacted) = compact_anthropic_request_body(&mut body, 100, 2);
+        assert!(compacted);
+        let out = body["messages"].as_array().unwrap();
+        assert_eq!(out[0]["role"], "user");
+        assert!(out[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("[Working Set] Edited files: src/auth.rs"));
+        assert_eq!(out[1]["role"], "assistant");
+        assert_eq!(out[2]["role"], "user");
+        assert!(!anthropic_has_tool_result(&out[2]));
     }
 }
