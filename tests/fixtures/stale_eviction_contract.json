@@ -1,0 +1,10 @@
+{
+  "description": "Shared cross-language contract for Rust (compact.rs) and Go (auto_compact.go) stale tool-result eviction.",
+  "stale_read_path": "src/app.rs",
+  "stale_read_content": "fn main() {\n    let old_value = 1;\n    println!(\"{}\", old_value);\n}\n// padding: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  "repeat_command": "cargo test",
+  "repeat_command_old_output": "test failed: expected 2 got 1\nstack trace line 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ",
+  "repeat_command_new_output": "PASS",
+  "expected_evicted_count": 2,
+  "expected_evicted_prefix": "[evicted stale "
+}

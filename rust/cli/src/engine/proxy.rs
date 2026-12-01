@@ -635,4 +635,78 @@ mod tests {
             .unwrap();
         assert!(evicted_msg.starts_with("[evicted stale Read for src/lib.rs"));
     }
+
+    #[test]
+    fn proxy_stats_tracks_evictions_and_saved_tokens() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+
+        std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = upstream_listener.accept() {
+                let _ = read_http_request(&mut conn);
+                let _ = write_json_response(
+                    &mut conn,
+                    200,
+                    "OK",
+                    &json!({"id": "cmpl-stats", "choices": []}),
+                );
+            }
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let cfg = ProxyConfig {
+            listen: proxy_addr.to_string(),
+            upstream: format!("http://{upstream_addr}/v1"),
+            max_tokens: 24_000,
+            keep_recent: 8,
+        };
+        let stats = Arc::new(ProxyStats::default());
+        let stats_clone = Arc::clone(&stats);
+        std::thread::spawn(move || {
+            for conn in proxy_listener.incoming().flatten().take(2) {
+                handle_connection_with_stats(conn, &cfg, Some(&stats_clone));
+            }
+        });
+
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+
+        let huge_read = "let x = 1;\n".repeat(40);
+        let payload = json!({
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": {"path": "a.rs"}}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": huge_read},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "function": {"name": "edit_file", "arguments": {"path": "a.rs"}}}]},
+                {"role": "tool", "tool_call_id": "c2", "content": "ok"}
+            ]
+        });
+
+        let resp = agent
+            .post(&format!("http://{proxy_addr}/v1/chat/completions"))
+            .header("Content-Type", "application/json")
+            .send(serde_json::to_vec(&payload).unwrap())
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+
+        let stats_resp = agent
+            .get(&format!("http://{proxy_addr}/stats"))
+            .call()
+            .unwrap();
+        assert_eq!(stats_resp.status(), 200);
+        let stats_json: Value =
+            serde_json::from_reader(stats_resp.into_body().into_reader()).unwrap();
+        assert_eq!(stats_json["ok"], true);
+        assert_eq!(stats_json["stats"]["total_requests"], 1);
+        assert_eq!(stats_json["stats"]["evicted_tool_results"], 1);
+        assert!(
+            stats_json["stats"]["estimated_tokens_saved"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+    }
 }

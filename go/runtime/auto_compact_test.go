@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -134,5 +137,49 @@ func TestEvictStaleGenaiToolResults(t *testing.T) {
 	got := contents[1].Parts[0].FunctionResponse.Response["content"].(string)
 	if !strings.HasPrefix(got, "[evicted stale read_file for main.go: superseded by later edit_file") {
 		t.Fatalf("unexpected evicted text: %s", got)
+	}
+}
+
+func TestSharedStaleEvictionContract(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "tests", "fixtures", "stale_eviction_contract.json"))
+	if err != nil {
+		t.Fatalf("read shared contract fixture: %v", err)
+	}
+	var fx struct {
+		StaleReadPath        string `json:"stale_read_path"`
+		StaleReadContent     string `json:"stale_read_content"`
+		RepeatCommand        string `json:"repeat_command"`
+		RepeatCmdOldOutput   string `json:"repeat_command_old_output"`
+		RepeatCmdNewOutput   string `json:"repeat_command_new_output"`
+		ExpectedEvictedCount int    `json:"expected_evicted_count"`
+		ExpectedPrefix       string `json:"expected_evicted_prefix"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("parse shared contract fixture: %v", err)
+	}
+
+	contents := []*genai.Content{
+		{Role: genai.RoleModel, Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "c1", Name: "read_file", Args: map[string]any{"path": fx.StaleReadPath}}}}},
+		{Role: genai.RoleUser, Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read_file", Response: map[string]any{"content": fx.StaleReadContent}}}}},
+		{Role: genai.RoleModel, Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "edit_file", Args: map[string]any{"path": fx.StaleReadPath}}}}},
+		{Role: genai.RoleUser, Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "c2", Name: "edit_file", Response: map[string]any{"ok": true}}}}},
+		{Role: genai.RoleModel, Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "c3", Name: "run_command", Args: map[string]any{"command": fx.RepeatCommand}}}}},
+		{Role: genai.RoleUser, Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "c3", Name: "run_command", Response: map[string]any{"output": fx.RepeatCmdOldOutput}}}}},
+		{Role: genai.RoleModel, Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{ID: "c4", Name: "run_command", Args: map[string]any{"command": fx.RepeatCommand}}}}},
+		{Role: genai.RoleUser, Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{ID: "c4", Name: "run_command", Response: map[string]any{"output": fx.RepeatCmdNewOutput}}}}},
+	}
+
+	evicted := evictStaleGenaiToolResults(contents)
+	if evicted != fx.ExpectedEvictedCount {
+		t.Fatalf("expected %d evicted results, got %d", fx.ExpectedEvictedCount, evicted)
+	}
+	if got := contents[1].Parts[0].FunctionResponse.Response["content"].(string); !strings.HasPrefix(got, fx.ExpectedPrefix) {
+		t.Fatalf("expected stale read eviction prefix %q, got %q", fx.ExpectedPrefix, got)
+	}
+	if got := contents[5].Parts[0].FunctionResponse.Response["output"].(string); !strings.HasPrefix(got, fx.ExpectedPrefix) {
+		t.Fatalf("expected stale command eviction prefix %q, got %q", fx.ExpectedPrefix, got)
+	}
+	if got := contents[7].Parts[0].FunctionResponse.Response["output"].(string); got != fx.RepeatCmdNewOutput {
+		t.Fatalf("expected latest command output %q, got %q", fx.RepeatCmdNewOutput, got)
 	}
 }
