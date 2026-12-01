@@ -47,6 +47,9 @@ func mainCode() int {
 	if len(os.Args) > 1 && os.Args[1] == "canva" {
 		return canvaCommand(os.Args[2:], os.Stdout, os.Stderr)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "verify" {
+		return verifyCommand(context.Background(), os.Args[2:], os.Stdout, os.Stderr)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "code-review" {
 		return codeReviewCommand(context.Background(), os.Args[2:], os.Stdout, os.Stderr)
 	}
@@ -96,7 +99,7 @@ func mainCode() int {
 		return bridgeCommand(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
 	}
 	if len(os.Args) < 2 || (os.Args[1] != "app" && os.Args[1] != "stream") {
-		fmt.Fprintln(os.Stderr, "Usage: aria-runtime app|stream|bridge|backtest|training|risk|contract|delivery|review|acceptance|providers|code-review|mcp [options]")
+		fmt.Fprintln(os.Stderr, "Usage: aria-runtime app|stream|bridge|backtest|training|risk|contract|delivery|review|acceptance|providers|code-review|verify|mcp [options]")
 		return 2
 	}
 	mode := os.Args[1]

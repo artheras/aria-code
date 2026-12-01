@@ -59,6 +59,39 @@ func toolPayload(t *testing.T, reply map[string]any) map[string]any {
 	return payload
 }
 
+func TestMCPVerifyChangeAndQuantProvenance(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	project := filepath.Join(home, "project")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "note.go"), []byte("package note\n\nfunc Note() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".ariarc"), []byte("{\"acceptance\":{\"default\":\"go version\"}}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+	replies, _ := mcpSession(t,
+		mcpCallRequest(1, "aria.verify.change", map[string]any{"file": "note.go"}),
+		mcpCallRequest(2, "aria.quant.dcf_valuation", map[string]any{"base_fcf": 100.0, "growth_rates": []any{0.05}, "wacc": 0.08}),
+	)
+	verified := toolPayload(t, replies[1])
+	if verified["verified"] != true || verified["provenance"].(map[string]any)["market_quote"] != false {
+		t.Fatal(verified)
+	}
+	review := verified["review"].(map[string]any)
+	if review["model_review"] != false || !strings.Contains(review["diff"].(string), "func Note") {
+		t.Fatal(review)
+	}
+	quote := toolPayload(t, replies[2])["provenance"].(map[string]any)
+	if quote["market_quote"] != false || quote["verified"] != true || quote["method"] != "gordon-growth-dcf" {
+		t.Fatal(quote)
+	}
+}
+
 func TestMCPServerProtocolAndTools(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -127,7 +160,8 @@ func TestMCPServerProtocolAndTools(t *testing.T) {
 			"aria.video.generate_estimate": true, "aria.figma.read_file": true, "aria.figma.comments": true}
 		paid := map[string]bool{"aria.report.generate_image": true, "aria.report.edit_image": true, "aria.video.generate_submit": true}
 		writes := (strings.HasPrefix(name, "aria.video.") || strings.HasPrefix(name, "aria.report.")) && !readOnly[name]
-		if annotations["readOnlyHint"] != !writes || annotations["destructiveHint"] != paid[name] || tool["inputSchema"].(map[string]any)["type"] != "object" {
+		runsChecks := name == "aria.verify.change"
+		if annotations["readOnlyHint"] != (!writes && !runsChecks) || annotations["destructiveHint"] != paid[name] || tool["inputSchema"].(map[string]any)["type"] != "object" {
 			t.Fatal("unexpected annotations", tool)
 		}
 	}

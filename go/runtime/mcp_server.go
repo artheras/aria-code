@@ -117,6 +117,13 @@ var mcpServerTools = []mcpServedTool{
 			"equity_value":        map[string]any{"type": "number", "description": "Market value of equity."},
 			"debt_value":          map[string]any{"type": "number", "description": "Total debt value (default 0)."},
 		}, "risk_free_rate", "beta", "equity_risk_premium", "cost_of_debt", "tax_rate", "equity_value"),
+	readOnlyTool("aria.verify.change", "Review the current git change and run the project's own acceptance commands. verified is true only when every command that ran exited 0. This does not call a model and does not edit files. A missing command leaves verified null.",
+		map[string]any{
+			"root":       rootProperty,
+			"base":       map[string]any{"type": "string", "description": "Review changes since the merge base with this branch. Omit for uncommitted changes."},
+			"file":       map[string]any{"type": "string", "description": "Review one file instead of the git diff."},
+			"run_checks": map[string]any{"type": "boolean", "description": "Run acceptance commands (default true)."},
+		}),
 	readOnlyTool("aria.quant.peer_comps", "Deterministic comparable-company multiple percentiles (P25/Median/P75) and implied share price ranges.",
 		map[string]any{
 			"peers":             map[string]any{"type": "array", "description": "Array of peer objects with symbol, ev_ebitda, pe, ev_revenue."},
@@ -443,7 +450,7 @@ func mcpQuantPriceOption(ctx context.Context, args map[string]any) map[string]an
 	if !res.Success {
 		return mcpFail(res.Error)
 	}
-	return map[string]any{"success": true, "pricing": res.Data}
+	return withQuantProvenance("black-scholes", map[string]any{"success": true, "pricing": res.Data})
 }
 
 func mcpQuantDCFValuation(ctx context.Context, args map[string]any) map[string]any {
@@ -451,7 +458,7 @@ func mcpQuantDCFValuation(ctx context.Context, args map[string]any) map[string]a
 	if !res.Success {
 		return mcpFail(res.Error)
 	}
-	return map[string]any{"success": true, "valuation": res.Data}
+	return withQuantProvenance("gordon-growth-dcf", map[string]any{"success": true, "valuation": res.Data})
 }
 
 func mcpQuantRiskMetrics(ctx context.Context, args map[string]any) map[string]any {
@@ -459,7 +466,7 @@ func mcpQuantRiskMetrics(ctx context.Context, args map[string]any) map[string]an
 	if !res.Success {
 		return mcpFail(res.Error)
 	}
-	return map[string]any{"success": true, "risk": res.Data}
+	return withQuantProvenance("historical-risk", map[string]any{"success": true, "risk": res.Data})
 }
 
 func mcpQuantWACC(ctx context.Context, args map[string]any) map[string]any {
@@ -467,7 +474,7 @@ func mcpQuantWACC(ctx context.Context, args map[string]any) map[string]any {
 	if !res.Success {
 		return mcpFail(res.Error)
 	}
-	return map[string]any{"success": true, "wacc": res.Data}
+	return withQuantProvenance("capm-wacc", map[string]any{"success": true, "wacc": res.Data})
 }
 
 func mcpQuantPeerComps(ctx context.Context, args map[string]any) map[string]any {
@@ -475,7 +482,7 @@ func mcpQuantPeerComps(ctx context.Context, args map[string]any) map[string]any 
 	if !res.Success {
 		return mcpFail(res.Error)
 	}
-	return map[string]any{"success": true, "comps": res.Data}
+	return withQuantProvenance("peer-multiples", map[string]any{"success": true, "comps": res.Data})
 }
 
 var mcpServerHandlers = map[string]func(context.Context, map[string]any) map[string]any{
@@ -491,6 +498,7 @@ var mcpServerHandlers = map[string]func(context.Context, map[string]any) map[str
 	"aria.quant.risk_metrics":  mcpQuantRiskMetrics,
 	"aria.quant.wacc":          mcpQuantWACC,
 	"aria.quant.peer_comps":    mcpQuantPeerComps,
+	"aria.verify.change":       mcpVerifyChange,
 }
 
 func mcpReply(out io.Writer, id any, result any, rpcErr map[string]any) error {

@@ -1,7 +1,7 @@
 {
   "name": "aria-code",
-  "displayName": "Aria Code — AI Financial Terminal",
-  "description": "AI-powered financial analysis in your editor",
+  "displayName": "Aria Code",
+  "description": "Review changes and run project checks with the local aria-native runtime",
   "version": "1.0.0",
   "publisher": "Cinsoul",
   "engines": {
@@ -14,15 +14,15 @@
     "configuration": {
       "title": "Aria Code",
       "properties": {
-        "ariaCode.apiBase": {
-          "type": "string",
-          "default": "http://127.0.0.1:8000",
-          "description": "Aria backend base URL used by the VS Code extension."
-        },
         "ariaCode.nativeBinary": {
           "type": "string",
           "default": "aria-native",
-          "description": "Path or command name for the native Rust Aria CLI binary (`aria-native` or `aria`)."
+          "description": "Path or command name for the native Aria CLI (`aria-native` or `aria`)."
+        },
+        "ariaCode.runtimeBinary": {
+          "type": "string",
+          "default": "aria-runtime",
+          "description": "Path or command name for aria-runtime, used by Verify."
         }
       }
     },
@@ -40,6 +40,11 @@
       {
         "command": "aria-code.nativeReview",
         "title": "Run Native Code Review (/review)",
+        "category": "Aria"
+      },
+      {
+        "command": "aria-code.verifyChange",
+        "title": "Verify Change",
         "category": "Aria"
       },
       {
@@ -66,7 +71,7 @@
       "aria-sidebar": [
         {
           "id": "aria-code.sidebar",
-          "name": "Aria Financial",
+          "name": "Aria",
           "type": "webview"
         }
       ]
