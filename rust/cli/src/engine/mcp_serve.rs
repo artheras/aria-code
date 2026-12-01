@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use super::{audit, license, proof, report, skills, sql_readonly, tools};
+use super::{audit, compact, license, proof, report, skills, sql_readonly, tools};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -25,7 +25,48 @@ fn is_read_only_tool(name: &str) -> bool {
             | "project_scan"
             | "sql_query_readonly"
             | "verify_proof"
+            | "get_clean_handoff"
     )
+}
+
+fn get_clean_handoff_schema() -> Value {
+    json!({
+        "name": "get_clean_handoff",
+        "description": "Load a saved clean-slate context handoff bundle (.aria/handoffs/latest.json or by handoff_id) merged with live workspace git state so a fresh chat session on any platform can resume without context rot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "handoff_id": { "type": "string", "description": "Optional handoff ID (defaults to 'latest')" }
+            }
+        },
+        "annotations": {
+            "readOnlyHint": true
+        }
+    })
+}
+
+fn save_context_handoff_schema() -> Value {
+    json!({
+        "name": "save_context_handoff",
+        "description": "Persist a clean-slate context handoff anchor (.aria/handoffs/latest.json) capturing goal, decisions, verified facts, modified files, open issues, and next steps so a new chat window can resume at turn-1 clarity.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal": { "type": "string", "description": "Current objective to carry into the next clean session" },
+                "handoff_id": { "type": "string", "description": "Optional identifier for this handoff snapshot" },
+                "source_platform": { "type": "string", "description": "Originating client/platform (e.g. cursor, claude-code, windsurf, aria-code)" },
+                "decisions": { "type": "array", "items": { "type": "string" }, "description": "Key architectural or implementation decisions already locked in" },
+                "verified_facts": { "type": "array", "items": { "type": "string" }, "description": "Confirmed test results, file paths, or constraints" },
+                "modified_files": { "type": "array", "items": { "type": "string" }, "description": "Workspace files modified so far" },
+                "open_issues": { "type": "array", "items": { "type": "string" }, "description": "Remaining failures, blockers, or edge cases" },
+                "next_steps": { "type": "array", "items": { "type": "string" }, "description": "Ordered next actions for the fresh session" }
+            },
+            "required": ["goal"]
+        },
+        "annotations": {
+            "readOnlyHint": false
+        }
+    })
 }
 
 fn verify_proof_schema() -> Value {
@@ -160,8 +201,10 @@ pub fn mcp_tools_list(allow_write: bool) -> Vec<Value> {
         .unwrap_or_default();
     out.push(sql_query_readonly_schema());
     out.push(verify_proof_schema());
+    out.push(get_clean_handoff_schema());
     if allow_write {
         out.push(export_report_schema());
+        out.push(save_context_handoff_schema());
     }
     out
 }
@@ -314,6 +357,21 @@ pub fn handle_jsonrpc_request(req: &Value, workspace: &Path, allow_write: bool) 
                             Err(err) => json!({ "ok": false, "error": err }),
                         },
                         Err(err) => json!({ "ok": false, "error": err }),
+                    }
+                } else if name == "get_clean_handoff" {
+                    let handoff_id = args.get("handoff_id").and_then(Value::as_str);
+                    match compact::load_context_handoff(workspace, handoff_id) {
+                        Ok(payload) => payload,
+                        Err(err) => json!({ "ok": false, "error": err }),
+                    }
+                } else if name == "save_context_handoff" {
+                    if !allow_write {
+                        json!({ "ok": false, "error": "save_context_handoff requires --allow-write" })
+                    } else {
+                        match compact::save_context_handoff(workspace, &args) {
+                            Ok(payload) => payload,
+                            Err(err) => json!({ "ok": false, "error": err }),
+                        }
                     }
                 } else if name == "export_report" {
                     if !allow_write {
@@ -756,5 +814,51 @@ mod tests {
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["report"]["valid"], true);
         assert_eq!(parsed["report"]["checked_files"], 1);
+    }
+
+    #[test]
+    fn saves_and_loads_clean_handoff_over_mcp() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+
+        let save_req = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "save_context_handoff",
+                "arguments": {
+                    "goal": "Resolve CI flaky test",
+                    "source_platform": "claude-code",
+                    "decisions": ["Mock find_engine in unit test"],
+                    "next_steps": ["Push and verify GitHub Actions"]
+                }
+            }
+        });
+        let save_resp = handle_jsonrpc_request(&save_req, ws, true).unwrap();
+        assert_eq!(save_resp["result"]["isError"], false);
+        let save_text = save_resp["result"]["content"][0]["text"].as_str().unwrap();
+        let save_parsed: Value = serde_json::from_str(save_text).unwrap();
+        assert_eq!(save_parsed["ok"], true);
+
+        let load_req = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "get_clean_handoff",
+                "arguments": {}
+            }
+        });
+        let load_resp = handle_jsonrpc_request(&load_req, ws, false).unwrap();
+        assert_eq!(load_resp["result"]["isError"], false);
+        let load_text = load_resp["result"]["content"][0]["text"].as_str().unwrap();
+        let load_parsed: Value = serde_json::from_str(load_text).unwrap();
+        assert_eq!(load_parsed["ok"], true);
+        assert_eq!(load_parsed["handoff"]["source_platform"], "claude-code");
+        assert!(load_parsed["handoff_prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Resolve CI flaky test"));
     }
 }

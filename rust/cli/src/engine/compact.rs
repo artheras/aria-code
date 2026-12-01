@@ -5,6 +5,9 @@
 //! the configured context budget.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Command;
 
 /// Conservative token estimate (~3.5 chars per token, handles mixed ASCII/CJK safely).
 pub fn estimate_tokens(text: &str) -> usize {
@@ -38,6 +41,7 @@ pub fn compact_messages_if_needed(
     max_tokens: usize,
     keep_recent: usize,
 ) -> bool {
+    evict_stale_tool_results(messages);
     if estimate_messages_tokens(messages) <= max_tokens {
         return false;
     }
@@ -219,6 +223,335 @@ fn extract_working_set(dropped: &[Value]) -> String {
     }
 }
 
+fn parse_tool_call_path(fn_obj: &Value) -> Option<String> {
+    let args = fn_obj.get("arguments")?;
+    let parsed: Value = if let Some(s) = args.as_str() {
+        serde_json::from_str(s).ok()?
+    } else {
+        args.clone()
+    };
+    parsed
+        .get("path")
+        .or_else(|| parsed.get("file_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Evict earlier `read_file` tool outputs that have been superseded by a later
+/// `read_file`, `write_file`, `edit_file`, or `multi_edit` on the same path.
+/// Returns the number of evicted tool messages.
+pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
+    const MIN_EVICT_CHARS: usize = 200;
+    let mut prior_reads: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut pending_evictions: Vec<(usize, String, String, usize)> = Vec::new();
+
+    let mut i = 0;
+    while i < messages.len() {
+        let Some(calls) = messages[i].get("tool_calls").and_then(Value::as_array) else {
+            i += 1;
+            continue;
+        };
+
+        let mut call_meta: Vec<(Option<String>, String, Option<String>)> =
+            Vec::with_capacity(calls.len());
+        for call in calls {
+            let call_id = call.get("id").and_then(Value::as_str).map(str::to_owned);
+            let fn_obj = call.get("function").unwrap_or(&Value::Null);
+            let name = fn_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let path = parse_tool_call_path(fn_obj);
+            call_meta.push((call_id, name, path));
+        }
+
+        let mut j = i + 1;
+        let mut tool_indices: Vec<usize> = Vec::new();
+        while j < messages.len() && messages[j].get("role").and_then(Value::as_str) == Some("tool")
+        {
+            tool_indices.push(j);
+            j += 1;
+        }
+
+        for (pos, (call_id, name, path_opt)) in call_meta.iter().enumerate() {
+            let Some(path) = path_opt else {
+                continue;
+            };
+            let is_read = name == "read_file";
+            let is_write = matches!(name.as_str(), "write_file" | "edit_file" | "multi_edit");
+            if !is_read && !is_write {
+                continue;
+            }
+
+            if let Some(prev_indices) = prior_reads.get(path) {
+                for &prev_idx in prev_indices {
+                    pending_evictions.push((prev_idx, path.clone(), name.clone(), i));
+                }
+            }
+
+            if is_read {
+                let matched_tool_idx = call_id
+                    .as_deref()
+                    .and_then(|cid| {
+                        tool_indices.iter().copied().find(|&ti| {
+                            messages[ti].get("tool_call_id").and_then(Value::as_str) == Some(cid)
+                        })
+                    })
+                    .or_else(|| tool_indices.get(pos).copied());
+
+                if let Some(ti) = matched_tool_idx {
+                    prior_reads.entry(path.clone()).or_default().push(ti);
+                }
+            } else if is_write {
+                prior_reads.remove(path);
+            }
+        }
+
+        i = j;
+    }
+
+    let mut evicted = 0usize;
+    let mut seen_indices = std::collections::HashSet::new();
+    for (msg_idx, path, later_tool, later_msg_idx) in pending_evictions {
+        if !seen_indices.insert(msg_idx) {
+            continue;
+        }
+        let Some(content) = messages[msg_idx].get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        if content.chars().count() <= MIN_EVICT_CHARS || content.starts_with("[evicted stale ") {
+            continue;
+        }
+        messages[msg_idx]["content"] = json!(format!(
+            "[evicted stale read_file for {path}: superseded by later {later_tool} at message #{later_msg_idx}]"
+        ));
+        evicted += 1;
+    }
+    evicted
+}
+
+fn run_git_capture(workspace: &Path, args: &[&str]) -> String {
+    Command::new("git")
+        .args(args)
+        .current_dir(workspace)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+fn collect_live_workspace_state(workspace: &Path) -> Value {
+    let git_branch = run_git_capture(workspace, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    let git_status_short = run_git_capture(workspace, &["status", "--short"]);
+    let git_diff_stat = run_git_capture(workspace, &["diff", "--stat"]);
+    let proof_path = workspace.join(".aria").join("proofs").join("latest.json");
+    let proof_valid = if proof_path.is_file() {
+        super::proof::verify_proof_file(workspace, &proof_path)
+            .map(|r| r.valid)
+            .ok()
+    } else {
+        None
+    };
+    json!({
+        "git_branch": git_branch,
+        "git_status_short": git_status_short,
+        "git_diff_stat": git_diff_stat,
+        "proof_valid": proof_valid,
+    })
+}
+
+fn string_list_field(input: &Value, key: &str) -> Vec<String> {
+    input
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn sanitize_handoff_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() {
+        "latest".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Persist a cross-platform clean-slate handoff anchor under `.aria/handoffs/`
+/// enriched with live git/workspace state.
+pub fn save_context_handoff(workspace: &Path, input: &Value) -> Result<Value, String> {
+    let goal = input
+        .get("goal")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    if goal.is_empty() {
+        return Err("goal is required".to_owned());
+    }
+    let handoff_id = input
+        .get("handoff_id")
+        .and_then(Value::as_str)
+        .map(sanitize_handoff_id)
+        .unwrap_or_else(|| {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("handoff-{secs}")
+        });
+    let source_platform = input
+        .get("source_platform")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown")
+        .to_owned();
+
+    let live = collect_live_workspace_state(workspace);
+    let saved_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let bundle = json!({
+        "handoff_id": handoff_id,
+        "saved_at_unix": saved_at_unix,
+        "source_platform": source_platform,
+        "goal": goal,
+        "decisions": string_list_field(input, "decisions"),
+        "verified_facts": string_list_field(input, "verified_facts"),
+        "modified_files": string_list_field(input, "modified_files"),
+        "open_issues": string_list_field(input, "open_issues"),
+        "next_steps": string_list_field(input, "next_steps"),
+        "workspace_snapshot": live,
+    });
+
+    let dir = workspace.join(".aria").join("handoffs");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create .aria/handoffs failed: {e}"))?;
+    let serialized =
+        serde_json::to_string_pretty(&bundle).map_err(|e| format!("serialize handoff: {e}"))?;
+    let named_path = dir.join(format!("{handoff_id}.json"));
+    let latest_path = dir.join("latest.json");
+    std::fs::write(&named_path, &serialized).map_err(|e| format!("write handoff failed: {e}"))?;
+    std::fs::write(&latest_path, &serialized).map_err(|e| format!("write latest handoff: {e}"))?;
+
+    Ok(json!({
+        "ok": true,
+        "handoff_id": handoff_id,
+        "path": format!(".aria/handoffs/{handoff_id}.json"),
+        "latest_path": ".aria/handoffs/latest.json",
+        "bundle": bundle,
+    }))
+}
+
+fn format_handoff_markdown(bundle: &Value, live: &Value) -> String {
+    let mut lines = vec![
+        "# Clean-Slate Context Handoff".to_owned(),
+        format!(
+            "- **Handoff ID**: `{}` (from `{}`)",
+            bundle
+                .get("handoff_id")
+                .and_then(Value::as_str)
+                .unwrap_or("latest"),
+            bundle
+                .get("source_platform")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+        ),
+        format!(
+            "- **Goal**: {}",
+            bundle.get("goal").and_then(Value::as_str).unwrap_or("")
+        ),
+    ];
+
+    for (label, key) in [
+        ("Key Decisions", "decisions"),
+        ("Verified Facts", "verified_facts"),
+        ("Modified Files", "modified_files"),
+        ("Open Issues / Errors", "open_issues"),
+        ("Next Steps", "next_steps"),
+    ] {
+        let items = string_list_field(bundle, key);
+        if !items.is_empty() {
+            lines.push(format!("\n## {label}"));
+            for item in items {
+                lines.push(format!("- {item}"));
+            }
+        }
+    }
+
+    let branch = live.get("git_branch").and_then(Value::as_str).unwrap_or("");
+    let status = live
+        .get("git_status_short")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let diff_stat = live
+        .get("git_diff_stat")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !branch.is_empty() || !status.is_empty() || !diff_stat.is_empty() {
+        lines.push("\n## Live Workspace State".to_owned());
+        if !branch.is_empty() {
+            lines.push(format!("- **Branch**: `{branch}`"));
+        }
+        if !status.is_empty() {
+            lines.push(format!("```text\n{status}\n```"));
+        }
+        if !diff_stat.is_empty() {
+            lines.push(format!("```text\n{diff_stat}\n```"));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Load a saved clean-slate handoff anchor and merge it with live workspace state
+/// so a fresh chat session on any platform can resume without context rot.
+pub fn load_context_handoff(workspace: &Path, handoff_id: Option<&str>) -> Result<Value, String> {
+    let id = handoff_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sanitize_handoff_id)
+        .unwrap_or_else(|| "latest".to_owned());
+    let path = workspace
+        .join(".aria")
+        .join("handoffs")
+        .join(format!("{id}.json"));
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("failed to read handoff {}: {e}", path.display()))?;
+    let bundle: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid handoff json: {e}"))?;
+    let live = collect_live_workspace_state(workspace);
+    let handoff_prompt = format_handoff_markdown(&bundle, &live);
+    Ok(json!({
+        "ok": true,
+        "handoff": bundle,
+        "live_workspace": live,
+        "handoff_prompt": handoff_prompt,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +645,71 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("called tools: read_file"));
+    }
+
+    #[test]
+    fn evicts_stale_read_file_results_after_edit_or_reread() {
+        let long_old = format!("fn old() {{\n{}\n}}", "let x = 1;\n".repeat(40));
+        let long_new = format!("fn new() {{\n{}\n}}", "let y = 2;\n".repeat(40));
+        let mut msgs = vec![
+            json!({"role": "system", "content": "sys"}),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": {"path": "src/app.rs"}}}]
+            }),
+            json!({"role": "tool", "tool_call_id": "c1", "content": long_old}),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c2", "function": {"name": "edit_file", "arguments": {"path": "src/app.rs"}}}]
+            }),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "{\"ok\":true}"}),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": "c3", "function": {"name": "read_file", "arguments": {"path": "src/app.rs"}}}]
+            }),
+            json!({"role": "tool", "tool_call_id": "c3", "content": long_new.clone()}),
+        ];
+
+        let evicted = evict_stale_tool_results(&mut msgs);
+        assert_eq!(evicted, 1);
+        assert!(msgs[2]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("[evicted stale read_file for src/app.rs: superseded by later edit_file"));
+        assert_eq!(msgs[6]["content"].as_str().unwrap(), long_new);
+    }
+
+    #[test]
+    fn saves_and_loads_clean_slate_handoff_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let saved = save_context_handoff(
+            ws,
+            &json!({
+                "handoff_id": "auth-refactor",
+                "source_platform": "cursor",
+                "goal": "Finish OAuth2 PKCE token refresh",
+                "decisions": ["Use short-lived access tokens with refresh rotation"],
+                "verified_facts": ["cargo test engine::auth passes"],
+                "modified_files": ["src/auth.rs"],
+                "open_issues": ["Need integration test for expired refresh token"],
+                "next_steps": ["Add test_expired_refresh_token in tests/auth_test.rs"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(saved["ok"], true);
+        assert!(ws.join(".aria/handoffs/auth-refactor.json").is_file());
+        assert!(ws.join(".aria/handoffs/latest.json").is_file());
+
+        let loaded = load_context_handoff(ws, None).unwrap();
+        assert_eq!(loaded["ok"], true);
+        assert_eq!(loaded["handoff"]["source_platform"], "cursor");
+        let prompt = loaded["handoff_prompt"].as_str().unwrap();
+        assert!(prompt.contains("Finish OAuth2 PKCE token refresh"));
+        assert!(prompt.contains("Use short-lived access tokens"));
+        assert!(prompt.contains("src/auth.rs"));
     }
 }
