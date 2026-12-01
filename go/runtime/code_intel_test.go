@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -90,5 +91,42 @@ func TestSubagentRiskSeparatesImplementer(t *testing.T) {
 	write := AssessTool("spawn_subagent", map[string]any{"role": "implementer"}, t.TempDir())
 	if write.Level < 1 {
 		t.Fatal(write)
+	}
+}
+
+func TestNativeFindSymbolBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"name":"BridgeFn","definitions":[{"file":"bridge.go","line":12,"kind":"function"}],"references":["caller.go"],"definition_count":1,"reference_count":1,"references_truncated":false}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\necho '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	ws := t.TempDir()
+	s, err := newScope(ws, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := findSymbolTool(context.Background(), s, map[string]any{"name": "BridgeFn"})
+	if !res.Success {
+		t.Fatal(res)
+	}
+	if res.Data["source"] != "aria-native" {
+		t.Fatalf("expected aria-native bridge source, got %v", res.Data)
+	}
+	defs, _ := res.Data["definitions"].([]symbolHit)
+	if len(defs) != 1 || defs[0].File != "bridge.go" || defs[0].Line != 12 {
+		t.Fatalf("unexpected definitions: %+v", defs)
 	}
 }

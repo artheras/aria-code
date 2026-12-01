@@ -787,6 +787,103 @@ pub fn find_symbol(workspace: &Path, symbol: &str, max_hits: usize) -> Result<Ve
     Ok(hits)
 }
 
+fn infer_symbol_kind(line: &str) -> &'static str {
+    let trimmed = line.trim_start();
+    if trimmed.contains("struct ") {
+        "struct"
+    } else if trimmed.contains("enum ") {
+        "enum"
+    } else if trimmed.contains("trait ") {
+        "trait"
+    } else if trimmed.contains("interface ") {
+        "interface"
+    } else if trimmed.contains("class ") {
+        "class"
+    } else if trimmed.contains("type ") {
+        "type"
+    } else if trimmed.contains("func ")
+        || trimmed.contains("fn ")
+        || trimmed.contains("def ")
+        || trimmed.contains("function ")
+    {
+        "function"
+    } else {
+        "symbol"
+    }
+}
+
+fn contains_identifier_token(line: &str, sym: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = line[start..].find(sym) {
+        let abs = start + pos;
+        let before_ok = abs == 0
+            || !line[..abs]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        let after = abs + sym.len();
+        let after_ok = after >= line.len()
+            || !line[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + sym.len();
+    }
+    false
+}
+
+/// Structured symbol definition and reference lookup used as the Rust SSOT for `index find-symbol`.
+pub fn find_symbol_structured(workspace: &Path, symbol: &str) -> Result<Value, String> {
+    let sym = symbol.trim();
+    if sym.is_empty() || sym.len() > 200 || sym.contains('\0') {
+        return Err("name must be a symbol of 1 to 200 bytes".into());
+    }
+    let files = list_files(workspace, ".", 1000)?;
+    let base = workspace.canonicalize().map_err(|e| e.to_string())?;
+    let mut definitions = Vec::new();
+    let mut references: Vec<String> = Vec::new();
+    let mut truncated = false;
+
+    for rel in files {
+        let Ok(content) = fs::read_to_string(base.join(&rel)) else {
+            continue;
+        };
+        let mut file_has_ref = false;
+        for (idx, line) in content.lines().enumerate() {
+            if line_defines_symbol(line, sym) {
+                if definitions.len() < 100 {
+                    definitions.push(json!({
+                        "file": rel,
+                        "line": idx + 1,
+                        "kind": infer_symbol_kind(line),
+                    }));
+                }
+            } else if !file_has_ref && contains_identifier_token(line, sym) {
+                file_has_ref = true;
+            }
+        }
+        if file_has_ref {
+            if references.len() >= 40 {
+                truncated = true;
+            } else {
+                references.push(rel);
+            }
+        }
+    }
+
+    Ok(json!({
+        "name": sym,
+        "definitions": definitions,
+        "references": references,
+        "definition_count": definitions.len(),
+        "reference_count": references.len(),
+        "references_truncated": truncated,
+    }))
+}
+
 /// Run the workspace's detected test/verification command (Cargo, pytest, npm, or Go).
 pub fn verify_workspace(workspace: &Path, target: Option<&str>) -> Result<Value, String> {
     let base = workspace
