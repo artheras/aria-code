@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -95,10 +96,20 @@ func TestSubagentRiskSeparatesImplementer(t *testing.T) {
 
 func TestNativeFindSymbolBridgeContract(t *testing.T) {
 	binDir := t.TempDir()
-	fakeNative := filepath.Join(binDir, "aria-native")
-	script := "#!/bin/sh\necho '{\"name\":\"BridgeFn\",\"definitions\":[{\"file\":\"bridge.go\",\"line\":12,\"kind\":\"function\"}],\"references\":[\"caller.go\"],\"definition_count\":1,\"reference_count\":1,\"references_truncated\":false}'\n"
-	if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	jsonOut := `{"name":"BridgeFn","definitions":[{"file":"bridge.go","line":12,"kind":"function"}],"references":["caller.go"],"definition_count":1,"reference_count":1,"references_truncated":false}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\necho '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
 
