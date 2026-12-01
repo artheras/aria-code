@@ -48,6 +48,7 @@ Usage:
   aria-native [-C DIR] pack audit [--limit N] [--json]
   aria-native [-C DIR] pack usage [--json]
   aria-native [-C DIR] export INPUT.md OUTPUT.(html|pdf|docx|pptx|xlsx)
+  aria-native [-C DIR] doctor [--json] [--network]
   aria-native index imports|symbols < REQUEST.json
   aria-native completions bash|zsh|fish
   aria-native --version
@@ -167,6 +168,10 @@ enum Mode {
     },
     Render(bool),
     Config(bool),
+    Doctor {
+        json: bool,
+        network: bool,
+    },
     Scan,
     Setup {
         provider: Option<String>,
@@ -361,6 +366,18 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("Unexpected config argument".into());
                 }
                 break Mode::Config(paths);
+            }
+            Some("doctor") => {
+                let mut json = false;
+                let mut network = false;
+                for flag in args.by_ref() {
+                    match flag.to_str() {
+                        Some("--json") => json = true,
+                        Some("--network") => network = true,
+                        _ => return Err("Usage: doctor [--json] [--network]".into()),
+                    }
+                }
+                break Mode::Doctor { json, network };
             }
             Some("scan") => {
                 if args.next().is_some() {
@@ -1118,6 +1135,19 @@ fn run(options: Options) -> Result<i32, String> {
                 }
             );
             Ok(0)
+        }
+        Mode::Doctor { json, network } => {
+            let report = engine::doctor::run_doctor(&options.workspace, network);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report.to_json())
+                        .map_err(|e| format!("Serializing doctor report: {e}"))?
+                );
+            } else {
+                println!("{}", engine::doctor::format_doctor_report(&report, false));
+            }
+            Ok(if report.errors() > 0 { 1 } else { 0 })
         }
         Mode::Scan => {
             let report = engine::tools::project_scan(&options.workspace)?;

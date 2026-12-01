@@ -9,6 +9,7 @@ const SUBCOMMANDS: &[&str] = &[
     "render",
     "tool",
     "config",
+    "doctor",
     "sessions",
     "resume",
     "update",
@@ -58,6 +59,7 @@ fn nested(command: &str) -> &'static [&'static str] {
 
 const NESTED: &[&str] = &[
     "config",
+    "doctor",
     "sessions",
     "update",
     "index",

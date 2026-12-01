@@ -1,4 +1,5 @@
-//! Simulation-only, deterministic navigation. No hardware transport is provided.
+//! Simulation-only, deterministic navigation with continuous safety and bridge adapters.
+pub mod bridge;
 pub mod safety;
 pub mod task_agent;
 
