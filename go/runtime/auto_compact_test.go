@@ -97,3 +97,42 @@ func TestCompactToolPayloads(t *testing.T) {
 		t.Fatalf("expected compacted string to be small, got %d chars", len(contentStr))
 	}
 }
+
+func TestEvictStaleGenaiToolResults(t *testing.T) {
+	oldFile := strings.Repeat("line of old code\n", 25)
+	contents := []*genai.Content{
+		{
+			Role: genai.RoleModel,
+			Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "c1", Name: "read_file", Args: map[string]any{"path": "main.go"}}},
+			},
+		},
+		{
+			Role: genai.RoleUser,
+			Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{ID: "c1", Name: "read_file", Response: map[string]any{"content": oldFile}}},
+			},
+		},
+		{
+			Role: genai.RoleModel,
+			Parts: []*genai.Part{
+				{FunctionCall: &genai.FunctionCall{ID: "c2", Name: "edit_file", Args: map[string]any{"path": "main.go"}}},
+			},
+		},
+		{
+			Role: genai.RoleUser,
+			Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{ID: "c2", Name: "edit_file", Response: map[string]any{"ok": true}}},
+			},
+		},
+	}
+
+	evicted := evictStaleGenaiToolResults(contents)
+	if evicted != 1 {
+		t.Fatalf("expected 1 evicted result, got %d", evicted)
+	}
+	got := contents[1].Parts[0].FunctionResponse.Response["content"].(string)
+	if !strings.HasPrefix(got, "[evicted stale read_file for main.go: superseded by later edit_file") {
+		t.Fatalf("unexpected evicted text: %s", got)
+	}
+}

@@ -8,10 +8,45 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::compact;
+
+#[derive(Debug, Default)]
+pub struct ProxyStats {
+    pub total_requests: AtomicU64,
+    pub compacted_requests: AtomicU64,
+    pub evicted_tool_results: AtomicU64,
+    pub estimated_tokens_saved: AtomicU64,
+}
+
+impl ProxyStats {
+    pub fn record(&self, evicted: usize, compacted: bool, saved_tokens: usize) {
+        self.total_requests.fetch_add(1, Ordering::Relaxed);
+        if compacted {
+            self.compacted_requests.fetch_add(1, Ordering::Relaxed);
+        }
+        if evicted > 0 {
+            self.evicted_tool_results
+                .fetch_add(evicted as u64, Ordering::Relaxed);
+        }
+        if saved_tokens > 0 {
+            self.estimated_tokens_saved
+                .fetch_add(saved_tokens as u64, Ordering::Relaxed);
+        }
+    }
+
+    pub fn snapshot(&self) -> Value {
+        json!({
+            "total_requests": self.total_requests.load(Ordering::Relaxed),
+            "compacted_requests": self.compacted_requests.load(Ordering::Relaxed),
+            "evicted_tool_results": self.evicted_tool_results.load(Ordering::Relaxed),
+            "estimated_tokens_saved": self.estimated_tokens_saved.load(Ordering::Relaxed),
+        })
+    }
+}
 
 pub const DEFAULT_PROXY_LISTEN: &str = "127.0.0.1:8787";
 pub const DEFAULT_PROXY_UPSTREAM: &str = "https://api.openai.com/v1";
@@ -143,6 +178,7 @@ fn forward_to_upstream(
     stream: &mut TcpStream,
     req: ParsedHttpRequest,
     config: &ProxyConfig,
+    stats: Option<&ProxyStats>,
 ) -> Result<(), String> {
     let is_openai_chat = req.method == "POST"
         && (req.path == "/v1/chat/completions" || req.path == "/chat/completions");
@@ -150,6 +186,7 @@ fn forward_to_upstream(
         req.method == "POST" && (req.path == "/v1/messages" || req.path == "/messages");
     let is_json_compacted = is_openai_chat || is_anthropic_messages;
 
+    let original_bytes = req.body.len();
     let mut evicted_stale = 0usize;
     let mut compacted = false;
     let forward_body = if is_openai_chat {
@@ -173,6 +210,16 @@ fn forward_to_upstream(
     } else {
         req.body
     };
+
+    if let Some(s) = stats {
+        let saved_chars = original_bytes.saturating_sub(forward_body.len());
+        let saved_tokens = if saved_chars == 0 {
+            0
+        } else {
+            (saved_chars * 10).div_ceil(35)
+        };
+        s.record(evicted_stale, compacted, saved_tokens);
+    }
 
     let target_url = join_upstream_url(&config.upstream, &req.path);
     let agent = ureq::Agent::config_builder()
@@ -293,7 +340,15 @@ fn forward_to_upstream(
         .map_err(|e| format!("write client response: {e}"))
 }
 
-pub fn handle_connection(mut stream: TcpStream, config: &ProxyConfig) {
+pub fn handle_connection(stream: TcpStream, config: &ProxyConfig) {
+    handle_connection_with_stats(stream, config, None);
+}
+
+pub fn handle_connection_with_stats(
+    mut stream: TcpStream,
+    config: &ProxyConfig,
+    stats: Option<&ProxyStats>,
+) {
     let req = match read_http_request(&mut stream) {
         Ok(Some(r)) => r,
         Ok(None) => return,
@@ -304,6 +359,7 @@ pub fn handle_connection(mut stream: TcpStream, config: &ProxyConfig) {
     };
 
     if req.method == "GET" && (req.path == "/health" || req.path == "/v1/health") {
+        let stats_val = stats.map(ProxyStats::snapshot).unwrap_or_else(|| json!({}));
         let _ = write_json_response(
             &mut stream,
             200,
@@ -314,12 +370,27 @@ pub fn handle_connection(mut stream: TcpStream, config: &ProxyConfig) {
                 "upstream": config.upstream,
                 "max_tokens": config.max_tokens,
                 "keep_recent": config.keep_recent,
+                "stats": stats_val,
             }),
         );
         return;
     }
 
-    if let Err(err) = forward_to_upstream(&mut stream, req, config) {
+    if req.method == "GET" && (req.path == "/stats" || req.path == "/v1/stats") {
+        let stats_val = stats.map(ProxyStats::snapshot).unwrap_or_else(|| json!({}));
+        let _ = write_json_response(
+            &mut stream,
+            200,
+            "OK",
+            &json!({
+                "ok": true,
+                "stats": stats_val,
+            }),
+        );
+        return;
+    }
+
+    if let Err(err) = forward_to_upstream(&mut stream, req, config, stats) {
         let _ = write_json_response(
             &mut stream,
             502,
@@ -336,12 +407,16 @@ pub fn serve_proxy(config: &ProxyConfig) -> Result<(), String> {
         "aria-context-proxy listening on http://{} -> {} (max_tokens={}, keep_recent={})",
         config.listen, config.upstream, config.max_tokens, config.keep_recent
     );
-    let shared = Arc::new(config.clone());
+    let shared_cfg = Arc::new(config.clone());
+    let shared_stats = Arc::new(ProxyStats::default());
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
-                let cfg = Arc::clone(&shared);
-                std::thread::spawn(move || handle_connection(stream, &cfg));
+                let cfg = Arc::clone(&shared_cfg);
+                let stats = Arc::clone(&shared_stats);
+                std::thread::spawn(move || {
+                    handle_connection_with_stats(stream, &cfg, Some(&stats))
+                });
             }
             Err(err) => eprintln!("aria-context-proxy accept error: {err}"),
         }

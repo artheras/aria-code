@@ -42,6 +42,7 @@ pub fn compact_messages_if_needed(
     keep_recent: usize,
 ) -> bool {
     evict_stale_tool_results(messages);
+    truncate_oversized_tool_outputs(messages, OVERSIZED_TOOL_OUTPUT_CHARS);
     if estimate_messages_tokens(messages) <= max_tokens {
         return false;
     }
@@ -375,8 +376,77 @@ pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
     evicted
 }
 
-/// Apply stale tool-result eviction and auto-compaction in-place to an OpenAI
-/// `/v1/chat/completions` JSON request body. Returns `(evicted_stale_count, compacted)`.
+pub const OVERSIZED_TOOL_OUTPUT_CHARS: usize = 12_000;
+const OVERSIZED_HEAD_CHARS: usize = 4_500;
+const OVERSIZED_TAIL_CHARS: usize = 4_500;
+
+fn clip_oversized_text(text: &str, max_chars: usize) -> Option<String> {
+    let total = text.chars().count();
+    if total <= max_chars
+        || text.contains("[truncated ") && text.contains("oversized-output guard]")
+    {
+        return None;
+    }
+    let head_keep = OVERSIZED_HEAD_CHARS.min(max_chars / 2);
+    let tail_keep = OVERSIZED_TAIL_CHARS.min(max_chars / 2);
+    let dropped = total.saturating_sub(head_keep + tail_keep);
+    if dropped == 0 {
+        return None;
+    }
+    let head: String = text.chars().take(head_keep).collect();
+    let tail: String = text.chars().skip(total.saturating_sub(tail_keep)).collect();
+    Some(format!(
+        "{head}\n\n...[truncated {dropped} chars by Aria oversized-output guard]...\n\n{tail}"
+    ))
+}
+
+/// Truncate individual oversized `role: "tool"` outputs (head + tail preserved)
+/// so a single huge test log or file dump cannot blow out the context window.
+pub fn truncate_oversized_tool_outputs(messages: &mut [Value], max_chars: usize) -> usize {
+    let mut truncated = 0usize;
+    for msg in messages {
+        if msg.get("role").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let Some(content) = msg.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(clipped) = clip_oversized_text(content, max_chars) {
+            msg["content"] = json!(clipped);
+            truncated += 1;
+        }
+    }
+    truncated
+}
+
+fn truncate_oversized_anthropic_tool_outputs(messages: &mut [Value], max_chars: usize) -> usize {
+    let mut truncated = 0usize;
+    for msg in messages {
+        if msg.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                continue;
+            }
+            let Some(content) = block.get("content").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(clipped) = clip_oversized_text(content, max_chars) {
+                block["content"] = json!(clipped);
+                truncated += 1;
+            }
+        }
+    }
+    truncated
+}
+
+/// Apply stale tool-result eviction, oversized single-output guard, and auto-compaction
+/// in-place to an OpenAI `/v1/chat/completions` JSON request body.
+/// Returns `(evicted_or_truncated_count, compacted)`.
 pub fn compact_openai_request_body(
     body: &mut Value,
     max_tokens: usize,
@@ -386,8 +456,9 @@ pub fn compact_openai_request_body(
         return (0, false);
     };
     let evicted = evict_stale_tool_results(msgs);
+    let truncated = truncate_oversized_tool_outputs(msgs, OVERSIZED_TOOL_OUTPUT_CHARS);
     let compacted = compact_messages_if_needed(msgs, max_tokens, keep_recent);
-    (evicted, compacted)
+    (evicted + truncated, compacted)
 }
 
 fn normalize_anthropic_tool_kind(name: &str) -> Option<&'static str> {
@@ -556,8 +627,9 @@ pub fn compact_anthropic_request_body(
         evicted += 1;
     }
 
+    let truncated = truncate_oversized_anthropic_tool_outputs(msgs, OVERSIZED_TOOL_OUTPUT_CHARS);
     let compacted = compact_anthropic_messages_if_needed(msgs, max_tokens, keep_recent);
-    (evicted, compacted)
+    (evicted + truncated, compacted)
 }
 
 fn anthropic_message_tokens(msg: &Value) -> usize {
@@ -1148,5 +1220,25 @@ mod tests {
         assert_eq!(out[1]["role"], "assistant");
         assert_eq!(out[2]["role"], "user");
         assert!(!anthropic_has_tool_result(&out[2]));
+    }
+
+    #[test]
+    fn truncates_oversized_single_tool_output_preserving_head_and_tail() {
+        let huge = format!("HEAD_START\n{}\nTAIL_END", "log line\n".repeat(2000));
+        let mut body = json!({
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "run_command", "arguments": {"command": "cargo test"}}}]},
+                {"role": "tool", "tool_call_id": "c1", "content": huge}
+            ]
+        });
+
+        let (evicted_or_clipped, _) = compact_openai_request_body(&mut body, 24_000, 8);
+        assert_eq!(evicted_or_clipped, 1);
+        let clipped = body["messages"][2]["content"].as_str().unwrap();
+        assert!(clipped.starts_with("HEAD_START\n"));
+        assert!(clipped.ends_with("\nTAIL_END"));
+        assert!(clipped.contains("Aria oversized-output guard"));
     }
 }

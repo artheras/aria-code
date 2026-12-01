@@ -140,6 +140,7 @@ Install extras only for features you use; see [pyproject.toml](pyproject.toml) f
 
 | Topic | Start here |
 | --- | --- |
+| Cross-platform Anti-Context-Rot Proxy (`aria-native proxy`) & MCP Handoff (`aria-native mcp-serve`) | [Context Hygiene Guide](docs/context-hygiene.md) |
 | Architecture and runtime | [Architecture](docs/architecture.md) |
 | Opt-in Rust CLI prototype and migration stages | [Rust CLI migration](docs/rust-cli-migration.md) |
 | Tool permissions and data boundaries | [Safety notes](docs/aria-code-safety.md) |

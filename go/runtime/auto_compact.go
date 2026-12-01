@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -86,6 +87,7 @@ func (s *server) maybeAutoCompact(turn, prompt string) bool {
 }
 
 func compactContents(contents []*genai.Content) []*genai.Content {
+	evictStaleGenaiToolResults(contents)
 	contents = compactToolPayloads(contents, autoCompactTail)
 	if len(contents) <= autoCompactTail {
 		return contents
@@ -164,6 +166,7 @@ func summarizeDropped(contents []*genai.Content) string {
 // compactLoopContents performs local sliding-window and payload compaction
 // inside a multi-round tool loop before the next model generation call.
 func compactLoopContents(contents []*genai.Content, cfg config, emit func(string, map[string]any)) []*genai.Content {
+	evictStaleGenaiToolResults(contents)
 	if !shouldAutoCompact(contents, "", cfg) {
 		return contents
 	}
@@ -179,4 +182,131 @@ func compactLoopContents(contents []*genai.Content, cfg config, emit func(string
 		})
 	}
 	return next
+}
+
+// evictStaleGenaiToolResults replaces earlier read_file outputs superseded by a later
+// read/write/edit on the same path, as well as earlier identical search/command outputs,
+// with compact pointers so stale facts do not pollute model attention.
+func evictStaleGenaiToolResults(contents []*genai.Content) int {
+	const minEvictChars = 200
+	type callMeta struct {
+		name string
+		path string
+		args string
+		turn int
+	}
+	type respLoc struct {
+		turn int
+		part *genai.Part
+	}
+
+	callsByID := map[string]callMeta{}
+	priorReads := map[string][]respLoc{}
+	priorReruns := map[string][]respLoc{}
+	type pendingEvict struct {
+		loc       respLoc
+		label     string
+		laterTool string
+		laterTurn int
+	}
+	var pending []pendingEvict
+
+	for turnIdx, c := range contents {
+		if c == nil {
+			continue
+		}
+		for _, p := range c.Parts {
+			if p == nil {
+				continue
+			}
+			if p.FunctionCall != nil {
+				fc := p.FunctionCall
+				rawArgs, _ := json.Marshal(fc.Args)
+				path := ""
+				if fc.Args != nil {
+					if v, ok := fc.Args["path"].(string); ok {
+						path = strings.TrimSpace(v)
+					} else if v, ok := fc.Args["file_path"].(string); ok {
+						path = strings.TrimSpace(v)
+					}
+				}
+				meta := callMeta{
+					name: fc.Name,
+					path: path,
+					args: string(rawArgs),
+					turn: turnIdx,
+				}
+				if fc.ID != "" {
+					callsByID[fc.ID] = meta
+				}
+				switch fc.Name {
+				case "search_code", "glob_files", "list_files", "run_command", "bash":
+					key := fc.Name + "|" + meta.args
+					for _, prev := range priorReruns[key] {
+						pending = append(pending, pendingEvict{
+							loc:       prev,
+							label:     fmt.Sprintf("%s (identical re-run)", fc.Name),
+							laterTool: fc.Name,
+							laterTurn: turnIdx,
+						})
+					}
+				case "read_file", "write_file", "edit_file", "multi_edit":
+					if path != "" {
+						for _, prev := range priorReads[path] {
+							pending = append(pending, pendingEvict{
+								loc:       prev,
+								label:     "read_file for " + path,
+								laterTool: fc.Name,
+								laterTurn: turnIdx,
+							})
+						}
+						if fc.Name != "read_file" {
+							delete(priorReads, path)
+						}
+					}
+				}
+			}
+			if p.FunctionResponse != nil {
+				fr := p.FunctionResponse
+				meta, hasMeta := callsByID[fr.ID]
+				name := fr.Name
+				if name == "" && hasMeta {
+					name = meta.name
+				}
+				loc := respLoc{turn: turnIdx, part: p}
+				switch name {
+				case "read_file":
+					if meta.path != "" {
+						priorReads[meta.path] = append(priorReads[meta.path], loc)
+					}
+				case "search_code", "glob_files", "list_files", "run_command", "bash":
+					if hasMeta {
+						key := name + "|" + meta.args
+						priorReruns[key] = append(priorReruns[key], loc)
+					}
+				}
+			}
+		}
+	}
+
+	evicted := 0
+	seen := map[*genai.Part]bool{}
+	for _, item := range pending {
+		if seen[item.loc.part] || item.loc.part.FunctionResponse == nil || item.loc.part.FunctionResponse.Response == nil {
+			continue
+		}
+		seen[item.loc.part] = true
+		respMap := item.loc.part.FunctionResponse.Response
+		replaced := false
+		for _, key := range []string{"content", "output", "stdout"} {
+			if strVal, ok := respMap[key].(string); ok && len(strVal) > minEvictChars && !strings.HasPrefix(strVal, "[evicted stale ") {
+				respMap[key] = fmt.Sprintf("[evicted stale %s: superseded by later %s at turn #%d]", item.label, item.laterTool, item.laterTurn)
+				replaced = true
+			}
+		}
+		if replaced {
+			evicted++
+		}
+	}
+	return evicted
 }
