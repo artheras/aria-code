@@ -91,6 +91,9 @@ func findSymbolTool(ctx context.Context, s *scope, params map[string]any) toolRe
 		}
 		root = opened.absolute
 	}
+	if bridged, ok := nativeFindSymbol(ctx, root, name); ok {
+		return bridged
+	}
 	graph, err := cachedProjectGraph(ctx, root)
 	if err != nil {
 		return failed(err)
@@ -126,6 +129,59 @@ func findSymbolTool(ctx context.Context, s *scope, params map[string]any) toolRe
 		"definition_count": len(defs), "reference_count": len(refs),
 		"references_truncated": truncated,
 	}}
+}
+
+func findNativeBinary() string {
+	if configured := strings.TrimSpace(os.Getenv("ARIA_NATIVE_BINARY")); configured != "" {
+		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
+			return configured
+		}
+	}
+	path, err := exec.LookPath("aria-native")
+	if err != nil {
+		return ""
+	}
+	return path
+}
+
+// nativeFindSymbol delegates symbol lookup to `aria-native -C <root> index find-symbol`
+// so Rust remains the single source of truth when the native binary is installed.
+func nativeFindSymbol(ctx context.Context, root, name string) (toolResult, bool) {
+	bin := findNativeBinary()
+	if bin == "" {
+		return toolResult{}, false
+	}
+	reqBody, err := json.Marshal(map[string]string{"name": name})
+	if err != nil {
+		return toolResult{}, false
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(callCtx, bin, "-C", root, "index", "find-symbol")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
+	if err != nil {
+		return toolResult{}, false
+	}
+	var parsed struct {
+		Name        string      `json:"name"`
+		Definitions []symbolHit `json:"definitions"`
+		References  []string    `json:"references"`
+		DefCount    int         `json:"definition_count"`
+		RefCount    int         `json:"reference_count"`
+		Truncated   bool        `json:"references_truncated"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil || parsed.DefCount == 0 {
+		return toolResult{}, false
+	}
+	if parsed.References == nil {
+		parsed.References = []string{}
+	}
+	return toolResult{Success: true, Data: map[string]any{
+		"name": parsed.Name, "definitions": parsed.Definitions, "references": parsed.References,
+		"definition_count": parsed.DefCount, "reference_count": parsed.RefCount,
+		"references_truncated": parsed.Truncated, "source": "aria-native",
+	}}, true
 }
 
 func symbolSites(graph *projectGraph, name string) []symbolHit {

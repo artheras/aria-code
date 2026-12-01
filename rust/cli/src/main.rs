@@ -91,6 +91,7 @@ enum IndexKind {
     Imports,
     Symbols,
     Changes,
+    FindSymbol,
 }
 
 #[derive(Debug)]
@@ -279,16 +280,17 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 break Mode::Physical(rest);
             }
             Some("index") => {
-                let kind = match args.next().as_ref().and_then(|a| a.to_str()) {
-                    Some("imports") => IndexKind::Imports,
-                    Some("symbols") => IndexKind::Symbols,
-                    Some("changes") => IndexKind::Changes,
-                    _ => {
-                        return Err(
-                            "index requires a subcommand: imports, symbols or changes".into()
-                        )
-                    }
-                };
+                let kind =
+                    match args.next().as_ref().and_then(|a| a.to_str()) {
+                        Some("imports") => IndexKind::Imports,
+                        Some("symbols") => IndexKind::Symbols,
+                        Some("changes") => IndexKind::Changes,
+                        Some("find-symbol") => IndexKind::FindSymbol,
+                        _ => return Err(
+                            "index requires a subcommand: imports, symbols, changes or find-symbol"
+                                .into(),
+                        ),
+                    };
                 if args.next().is_some() {
                     return Err("index reads its request from stdin".into());
                 }
@@ -1156,6 +1158,12 @@ fn run(options: Options) -> Result<i32, String> {
                 IndexKind::Changes => serde_json::to_string(&aria_graph::semantic::answer(
                     &serde_json::from_str(&raw).map_err(invalid)?,
                 )),
+                IndexKind::FindSymbol => {
+                    let req: serde_json::Value = serde_json::from_str(&raw).map_err(invalid)?;
+                    let sym = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let res = engine::tools::find_symbol_structured(&options.workspace, sym)?;
+                    serde_json::to_string(&res)
+                }
             }
             .map_err(|e| e.to_string())?;
             println!("{out}");
