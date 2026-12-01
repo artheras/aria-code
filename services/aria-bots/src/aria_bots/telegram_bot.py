@@ -209,6 +209,8 @@ class TelegramBot:
 
 # ── Commands (aria-telegram-bot) ─────────────────────────────────────────────
 
+_CHAT_SESSIONS: dict[int, str] = {}
+
 HELP = (
     "*Aria 命令列表*\n\n"
     "`/price SYMBOL` — 实时报价\n"
@@ -218,6 +220,7 @@ HELP = (
     "    条件: price\\_above / price\\_below / pct\\_change\\_above / pct\\_change\\_below\n"
     "`/alerts` — 查看预警列表\n"
     "`/status` — Daemon 运行状态\n"
+    "`/new` — 重置当前多轮对话上下文\n"
     "\n直接发文字也可对话 Aria。"
 )
 
@@ -231,6 +234,9 @@ async def handle_command(cmd: str, args: str, chat_id: int) -> str:
     try:
         if cmd in ("help", "start"):
             return HELP
+        if cmd in ("new", "reset"):
+            _CHAT_SESSIONS.pop(chat_id, None)
+            return "已开启新对话上下文。"
         if cmd in ("price", "p"):
             symbol = args.split()[0].upper() if args else ""
             if not symbol:
@@ -266,7 +272,19 @@ async def handle_command(cmd: str, args: str, chat_id: int) -> str:
                   "只用工具取到的数据，注明来源与日期。")
         return await engine.run_turn(prompt, engine=runtime, timeout=240)
     if cmd == "chat":
-        return await engine.run_turn(args, engine=runtime) if args else HELP
+        if not args:
+            return HELP
+        session_id = _CHAT_SESSIONS.get(chat_id)
+        if session_id is None:
+            session_id = f"tg-{chat_id}"
+            _CHAT_SESSIONS[chat_id] = session_id
+            resume = None
+        else:
+            resume = session_id
+        try:
+            return await engine.run_turn(args, engine=runtime, session_id=resume)
+        except Exception as exc:
+            return f"⚠️ {exc}"
     return f"未知命令 `/{cmd}`。发送 `/help` 查看命令列表。"
 
 

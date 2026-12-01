@@ -303,3 +303,40 @@ def test_football_and_swarm_are_gone():
     source = Path(feishu_bot.__file__).read_text(encoding="utf-8")
     for gone in ("football", "swarm", "yfinance", "aria_daemon"):
         assert gone not in source.lower(), gone
+
+
+def test_telegram_bot_multi_turn_session_and_reset(monkeypatch):
+    from aria_bots import engine, telegram_bot
+
+    telegram_bot._CHAT_SESSIONS.clear()
+    seen: list[tuple[str, str | None]] = []
+
+    async def fake_run_turn(prompt: str, session_id: str | None = None, **_kwargs):
+        seen.append((prompt, session_id))
+        if prompt == "boom":
+            raise RuntimeError("backend down")
+        return f"reply:{prompt}"
+
+    monkeypatch.setattr(engine, "run_turn", fake_run_turn)
+
+    async def go():
+        r1 = await telegram_bot.handle_command("chat", "hi", 42)
+        r2 = await telegram_bot.handle_command("chat", "follow-up", 42)
+        r_err = await telegram_bot.handle_command("chat", "boom", 42)
+        r_new = await telegram_bot.handle_command("new", "", 42)
+        r3 = await telegram_bot.handle_command("chat", "fresh", 42)
+        return r1, r2, r_err, r_new, r3
+
+    r1, r2, r_err, r_new, r3 = asyncio.run(go())
+    assert r1 == "reply:hi"
+    assert r2 == "reply:follow-up"
+    assert r_err.startswith("⚠️") and "backend down" in r_err
+    assert "新对话" in r_new
+    assert r3 == "reply:fresh"
+    assert seen == [
+        ("hi", None),
+        ("follow-up", "tg-42"),
+        ("boom", "tg-42"),
+        ("fresh", None),
+    ]
+
