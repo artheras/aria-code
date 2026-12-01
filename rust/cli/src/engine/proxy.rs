@@ -340,10 +340,6 @@ fn forward_to_upstream(
         .map_err(|e| format!("write client response: {e}"))
 }
 
-pub fn handle_connection(stream: TcpStream, config: &ProxyConfig) {
-    handle_connection_with_stats(stream, config, None);
-}
-
 pub fn handle_connection_with_stats(
     mut stream: TcpStream,
     config: &ProxyConfig,
@@ -479,7 +475,7 @@ mod tests {
         let cfg_clone = cfg.clone();
         std::thread::spawn(move || {
             for conn in proxy_listener.incoming().flatten().take(2) {
-                handle_connection(conn, &cfg_clone);
+                handle_connection_with_stats(conn, &cfg_clone, None);
             }
         });
 
@@ -578,7 +574,7 @@ mod tests {
         };
         std::thread::spawn(move || {
             if let Ok((conn, _)) = proxy_listener.accept() {
-                handle_connection(conn, &cfg);
+                handle_connection_with_stats(conn, &cfg, None);
             }
         });
 
