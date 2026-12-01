@@ -98,3 +98,22 @@ it is implementations of published methods, not proprietary IP.
 is rule 1 — an *unguarded* import of an already-private subpackage is not a
 degradation but a crash in every public checkout, on a path that works on a
 developer machine with the private repository checked out beside it.
+
+## Dual-Engine SSOT Boundary (`rust/cli` vs `go/runtime`)
+
+To prevent behavioral drift between the native Rust CLI (`rust/cli/src/engine/`)
+and the Go runtime (`go/runtime/`):
+
+- **Rust (`aria-native`)** is the single source of truth for:
+  - Terminal UI (`rust/cli/src/chat/`), workspace `doctor` diagnostics,
+    `mcp-serve` (including `verify_proof`, `save_context_handoff`, `get_clean_handoff`),
+    `aria-native proxy` (OpenAI + Anthropic context-hygiene gateway), and the
+    built-in `/eval` coding regression harness (`rust/cli/src/engine/eval.rs`).
+- **Go (`aria-runtime`)** is the single source of truth for:
+  - Server/daemon JSONL streaming, Google GenAI / Vertex provider adapters,
+    multi-channel bot/gateway hosting, and domain quantitative/logistics tool execution.
+- **Shared Cross-Language Contracts (`tests/fixtures/*.json`)**:
+  - Behaviors implemented on both sides—such as stale tool-result eviction in
+    `rust/cli/src/engine/compact.rs` and `go/runtime/auto_compact.go`—must pass
+    the same shared fixture contract (`tests/fixtures/stale_eviction_contract.json`)
+    in both `cargo test` and `go test`.

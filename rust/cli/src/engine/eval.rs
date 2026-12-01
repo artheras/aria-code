@@ -283,6 +283,185 @@ pub fn run_builtin_coding_eval() -> Vec<EvalCaseResult> {
         },
     });
 
+    // 6. multi_edit atomic rollback on partial failure
+    let t5 = Instant::now();
+    let _ = tools::execute_tool(
+        ws,
+        "write_file",
+        &json!({"path": "src/multi.rs", "content": "pub fn one() -> i32 { 1 }\npub fn two() -> i32 { 2 }\n"}),
+        true,
+    );
+    let failed_multi = tools::execute_tool(
+        ws,
+        "multi_edit",
+        &json!({
+            "path": "src/multi.rs",
+            "edits": [
+                {"old_string": "-> i32 { 1 }", "new_string": "-> i32 { 10 }"},
+                {"old_string": "nonexistent_anchor", "new_string": "x"}
+            ]
+        }),
+        true,
+    );
+    let multi_content = fs::read_to_string(ws.join("src/multi.rs")).unwrap_or_default();
+    let ok6 = failed_multi["ok"] == false && multi_content.contains("-> i32 { 1 }");
+    results.push(EvalCaseResult {
+        id: "coding.multi_edit_atomic_rollback".into(),
+        passed: ok6,
+        elapsed_ms: t5.elapsed().as_millis(),
+        detail: if ok6 {
+            "multi_edit rolled back partial edit when second anchor missed".into()
+        } else {
+            format!("multi_edit rollback failed: {failed_multi}")
+        },
+    });
+
+    // 7. Stale read_file and duplicate run_command eviction
+    let t6 = Instant::now();
+    let stale_body = "let x = 1;\n".repeat(30);
+    let mut evict_msgs = vec![
+        json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": {"path": "src/a.rs"}}}]}),
+        json!({"role": "tool", "tool_call_id": "c1", "content": stale_body.clone()}),
+        json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "function": {"name": "edit_file", "arguments": {"path": "src/a.rs"}}}]}),
+        json!({"role": "tool", "tool_call_id": "c2", "content": "{\"ok\":true}"}),
+        json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c3", "function": {"name": "run_command", "arguments": {"command": "cargo test"}}}]}),
+        json!({"role": "tool", "tool_call_id": "c3", "content": stale_body}),
+        json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c4", "function": {"name": "run_command", "arguments": {"command": "cargo test"}}}]}),
+        json!({"role": "tool", "tool_call_id": "c4", "content": "PASS"}),
+    ];
+    let evicted = compact::evict_stale_tool_results(&mut evict_msgs);
+    let ok7 = evicted == 2
+        && evict_msgs[1]["content"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("[evicted stale read_file for src/a.rs")
+        && evict_msgs[5]["content"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("[evicted stale run_command");
+    results.push(EvalCaseResult {
+        id: "coding.stale_tool_eviction".into(),
+        passed: ok7,
+        elapsed_ms: t6.elapsed().as_millis(),
+        detail: if ok7 {
+            "evicted superseded read_file and duplicate run_command logs".into()
+        } else {
+            format!("expected 2 evictions, got {evicted}")
+        },
+    });
+
+    // 8. Oversized single tool output head+tail guard
+    let t7 = Instant::now();
+    let huge_log = format!("HEAD_TAG\n{}\nTAIL_TAG", "trace\n".repeat(2500));
+    let mut guard_msgs = vec![json!({"role": "tool", "content": huge_log})];
+    let clipped_count = compact::truncate_oversized_tool_outputs(
+        &mut guard_msgs,
+        compact::OVERSIZED_TOOL_OUTPUT_CHARS,
+    );
+    let clipped_txt = guard_msgs[0]["content"].as_str().unwrap_or("");
+    let ok8 = clipped_count == 1
+        && clipped_txt.starts_with("HEAD_TAG\n")
+        && clipped_txt.ends_with("\nTAIL_TAG")
+        && clipped_txt.contains("Aria oversized-output guard");
+    results.push(EvalCaseResult {
+        id: "coding.oversized_output_guard".into(),
+        passed: ok8,
+        elapsed_ms: t7.elapsed().as_millis(),
+        detail: if ok8 {
+            "oversized tool output clipped while preserving head and tail".into()
+        } else {
+            "oversized output guard failed".into()
+        },
+    });
+
+    // 9. Anthropic /v1/messages compaction preserves tool_use/tool_result pairs
+    let t8 = Instant::now();
+    let mut anth_body = json!({
+        "model": "claude-sonnet-4-5",
+        "messages": [
+            {"role": "user", "content": format!("fix auth {}", "a".repeat(300))},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": "src/auth.rs"}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": format!("ok {}", "b".repeat(300))}]},
+            {"role": "assistant", "content": "edited auth"},
+            {"role": "user", "content": "verify now"},
+            {"role": "assistant", "content": "running"}
+        ]
+    });
+    let (_, anth_compacted) = compact::compact_anthropic_request_body(&mut anth_body, 100, 2);
+    let anth_msgs = anth_body["messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let ok9 = anth_compacted
+        && anth_msgs.len() >= 3
+        && anth_msgs[0]["role"] == "user"
+        && anth_msgs[0]["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("src/auth.rs")
+        && anth_msgs[1]["role"] == "assistant"
+        && anth_msgs[2]["role"] == "user";
+    results.push(EvalCaseResult {
+        id: "coding.anthropic_tool_pair_compaction".into(),
+        passed: ok9,
+        elapsed_ms: t8.elapsed().as_millis(),
+        detail: if ok9 {
+            "Anthropic compaction preserved alternating roles and working set".into()
+        } else {
+            "Anthropic compaction invariant failed".into()
+        },
+    });
+
+    // 10. Cross-platform clean-slate handoff roundtrip
+    let t9 = Instant::now();
+    let saved_handoff = compact::save_context_handoff(
+        ws,
+        &json!({
+            "handoff_id": "eval-handoff",
+            "source_platform": "cursor",
+            "goal": "Ship regression suite",
+            "decisions": ["Keep evals deterministic"],
+            "modified_files": ["src/multi.rs"]
+        }),
+    );
+    let loaded_handoff = compact::load_context_handoff(ws, Some("eval-handoff"));
+    let ok10 = saved_handoff.is_ok()
+        && loaded_handoff.as_ref().is_ok_and(|v| {
+            v["ok"] == true
+                && v["handoff_prompt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Ship regression suite")
+        });
+    results.push(EvalCaseResult {
+        id: "coding.clean_slate_handoff_roundtrip".into(),
+        passed: ok10,
+        elapsed_ms: t9.elapsed().as_millis(),
+        detail: if ok10 {
+            "clean-slate handoff saved and reloaded with markdown prompt".into()
+        } else {
+            "clean-slate handoff roundtrip failed".into()
+        },
+    });
+
+    // 11. find_symbol locates definitions inside workspace
+    let t10 = Instant::now();
+    let sym_res = tools::execute_tool(ws, "find_symbol", &json!({"symbol": "one"}), false);
+    let ok11 = sym_res["ok"] == true
+        && sym_res["data"]["hits"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty());
+    results.push(EvalCaseResult {
+        id: "coding.find_symbol_lookup".into(),
+        passed: ok11,
+        elapsed_ms: t10.elapsed().as_millis(),
+        detail: if ok11 {
+            "find_symbol located Rust function definition".into()
+        } else {
+            format!("find_symbol failed: {sym_res}")
+        },
+    });
+
     results
 }
 
@@ -501,6 +680,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (out, status) = handle_eval_command(dir.path(), "run coding", false, false);
         assert_eq!(status, "ok", "{out}");
-        assert!(out.contains("5/5 passed"), "{out}");
+        assert!(out.contains("11/11 passed"), "{out}");
     }
 }

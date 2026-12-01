@@ -1241,4 +1241,42 @@ mod tests {
         assert!(clipped.ends_with("\nTAIL_END"));
         assert!(clipped.contains("Aria oversized-output guard"));
     }
+
+    #[test]
+    fn contract_matches_shared_stale_eviction_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/stale_eviction_contract.json"
+        ))
+        .unwrap();
+        let path = fixture["stale_read_path"].as_str().unwrap();
+        let stale_read = fixture["stale_read_content"].as_str().unwrap();
+        let cmd = fixture["repeat_command"].as_str().unwrap();
+        let old_out = fixture["repeat_command_old_output"].as_str().unwrap();
+        let new_out = fixture["repeat_command_new_output"].as_str().unwrap();
+        let expected_count = fixture["expected_evicted_count"].as_u64().unwrap() as usize;
+        let expected_prefix = fixture["expected_evicted_prefix"].as_str().unwrap();
+
+        let mut msgs = vec![
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": {"path": path}}}]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": stale_read}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c2", "function": {"name": "edit_file", "arguments": {"path": path}}}]}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "{\"ok\":true}"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c3", "function": {"name": "run_command", "arguments": {"command": cmd}}}]}),
+            json!({"role": "tool", "tool_call_id": "c3", "content": old_out}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c4", "function": {"name": "run_command", "arguments": {"command": cmd}}}]}),
+            json!({"role": "tool", "tool_call_id": "c4", "content": new_out}),
+        ];
+
+        let evicted = evict_stale_tool_results(&mut msgs);
+        assert_eq!(evicted, expected_count);
+        assert!(msgs[1]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with(expected_prefix));
+        assert!(msgs[5]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with(expected_prefix));
+        assert_eq!(msgs[7]["content"].as_str().unwrap(), new_out);
+    }
 }

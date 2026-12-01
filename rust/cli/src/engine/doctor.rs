@@ -406,6 +406,11 @@ pub fn format_doctor_report(report: &DoctorReport, zh: bool) -> String {
             lines.push(format!("  - ↳ {}", c.suggestion));
         }
     }
+    lines.push(if zh {
+        "\n> 💡 **跨平台抗上下文腐化**：运行 `aria-native proxy` 可为 Claude Code / Cline / Cursor 提供透明压缩与防重复污染网关；运行 `aria-native mcp-serve --allow-write` 可暴露 `save_context_handoff` / `get_clean_handoff` 跨平台清零交接工具。".to_owned()
+    } else {
+        "\n> 💡 **Cross-platform Context Hygiene**: Run `aria-native proxy` to guard Claude Code / Cline / OpenAI clients against context rot, or `aria-native mcp-serve --allow-write` to expose `save_context_handoff` / `get_clean_handoff` over MCP.".to_owned()
+    });
     lines.join("\n")
 }
 
