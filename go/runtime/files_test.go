@@ -257,3 +257,38 @@ func TestWriteFilePDFAutoCompilation(t *testing.T) {
 		t.Fatalf("file on disk is not a valid PDF")
 	}
 }
+
+func TestNativeFileListBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"ok":true,"data":{"entries":["src/","README.md"]}}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	s, err := newScope(t.TempDir(), nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := fileList(context.Background(), s, map[string]any{"path": "."})
+	if !res.Success {
+		t.Fatalf("fileList failed: %s", res.Error)
+	}
+	if res.Data["source"] != "aria-native" {
+		t.Fatalf("expected aria-native bridge source, got %v", res.Data)
+	}
+	if res.Data["count"] != 2 {
+		t.Fatalf("expected count 2, got %v", res.Data["count"])
+	}
+}
