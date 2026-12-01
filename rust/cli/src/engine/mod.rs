@@ -25,6 +25,7 @@ pub mod policy;
 pub mod privacy;
 pub mod processes;
 pub mod proof;
+pub mod proxy;
 pub mod report;
 pub mod review;
 pub mod roi;

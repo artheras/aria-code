@@ -37,6 +37,7 @@ Usage:
   aria-native physical [jsonl|agent-jsonl|mcp|serve --listen 127.0.0.1:8765]
   aria-native mcp-tools PROGRAM [ARGS...]
   aria-native mcp-serve [--allow-write] [--http ADDR]
+  aria-native proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N]
   aria-native [-C DIR] pack init [DIR] [--name NAME] [--category coding|logistics|finance|custom]
   aria-native [-C DIR] pack create [DIR] --idea TEXT [--name NAME] [--category CAT]
   aria-native [-C DIR] pack validate|test [PATH] [--json]
@@ -206,6 +207,12 @@ enum Mode {
     McpServe {
         allow_write: bool,
         http_addr: Option<String>,
+    },
+    Proxy {
+        listen: Option<String>,
+        upstream: Option<String>,
+        max_tokens: Option<usize>,
+        keep_recent: Option<usize>,
     },
     Pack(PackAction),
     Export {
@@ -481,6 +488,34 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 break Mode::McpServe {
                     allow_write,
                     http_addr,
+                };
+            }
+            Some("proxy") => {
+                let mut listen: Option<String> = None;
+                let mut upstream: Option<String> = None;
+                let mut max_tokens: Option<usize> = None;
+                let mut keep_recent: Option<usize> = None;
+                let usage = "Usage: proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N]";
+                while let Some(arg) = args.next() {
+                    match arg.to_str() {
+                        Some("--listen") => listen = Some(utf8(args.next(), usage)?),
+                        Some("--upstream") => upstream = Some(utf8(args.next(), usage)?),
+                        Some("--max-tokens") => {
+                            let val = utf8(args.next(), usage)?;
+                            max_tokens = Some(val.parse::<usize>().map_err(|_| usage)?);
+                        }
+                        Some("--keep-recent") => {
+                            let val = utf8(args.next(), usage)?;
+                            keep_recent = Some(val.parse::<usize>().map_err(|_| usage)?);
+                        }
+                        _ => return Err(usage.into()),
+                    }
+                }
+                break Mode::Proxy {
+                    listen,
+                    upstream,
+                    max_tokens,
+                    keep_recent,
                 };
             }
             Some("pack") => {
@@ -1275,6 +1310,28 @@ fn run(options: Options) -> Result<i32, String> {
             } else {
                 engine::mcp_serve::serve_stdio(&options.workspace, allow_write)?;
             }
+            Ok(0)
+        }
+        Mode::Proxy {
+            listen,
+            upstream,
+            max_tokens,
+            keep_recent,
+        } => {
+            let mut cfg = engine::proxy::ProxyConfig::default();
+            if let Some(l) = listen {
+                cfg.listen = l;
+            }
+            if let Some(u) = upstream {
+                cfg.upstream = u;
+            }
+            if let Some(m) = max_tokens {
+                cfg.max_tokens = m;
+            }
+            if let Some(k) = keep_recent {
+                cfg.keep_recent = k;
+            }
+            engine::proxy::serve_proxy(&cfg)?;
             Ok(0)
         }
         Mode::Pack(action) => match action {

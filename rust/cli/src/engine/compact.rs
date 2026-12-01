@@ -240,11 +240,14 @@ fn parse_tool_call_path(fn_obj: &Value) -> Option<String> {
 }
 
 /// Evict earlier `read_file` tool outputs that have been superseded by a later
-/// `read_file`, `write_file`, `edit_file`, or `multi_edit` on the same path.
+/// `read_file`, `write_file`, `edit_file`, or `multi_edit` on the same path,
+/// as well as earlier identical `search_code`, `glob_files`, `list_files`, `run_command`,
+/// or `bash` outputs when the exact same call is re-run later.
 /// Returns the number of evicted tool messages.
 pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
     const MIN_EVICT_CHARS: usize = 200;
     let mut prior_reads: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut prior_reruns: HashMap<(String, String), Vec<usize>> = HashMap::new();
     let mut pending_evictions: Vec<(usize, String, String, usize)> = Vec::new();
 
     let mut i = 0;
@@ -254,7 +257,7 @@ pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
             continue;
         };
 
-        let mut call_meta: Vec<(Option<String>, String, Option<String>)> =
+        let mut call_meta: Vec<(Option<String>, String, Option<String>, String)> =
             Vec::with_capacity(calls.len());
         for call in calls {
             let call_id = call.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -265,7 +268,19 @@ pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
                 .unwrap_or("")
                 .to_owned();
             let path = parse_tool_call_path(fn_obj);
-            call_meta.push((call_id, name, path));
+            let canonical_args = fn_obj
+                .get("arguments")
+                .map(|a| {
+                    if let Some(s) = a.as_str() {
+                        serde_json::from_str::<Value>(s)
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|_| s.trim().to_owned())
+                    } else {
+                        a.to_string()
+                    }
+                })
+                .unwrap_or_default();
+            call_meta.push((call_id, name, path, canonical_args));
         }
 
         let mut j = i + 1;
@@ -276,7 +291,38 @@ pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
             j += 1;
         }
 
-        for (pos, (call_id, name, path_opt)) in call_meta.iter().enumerate() {
+        for (pos, (call_id, name, path_opt, canonical_args)) in call_meta.iter().enumerate() {
+            let matched_tool_idx = call_id
+                .as_deref()
+                .and_then(|cid| {
+                    tool_indices.iter().copied().find(|&ti| {
+                        messages[ti].get("tool_call_id").and_then(Value::as_str) == Some(cid)
+                    })
+                })
+                .or_else(|| tool_indices.get(pos).copied());
+
+            let is_rerun_evictable = matches!(
+                name.as_str(),
+                "search_code" | "glob_files" | "list_files" | "run_command" | "bash"
+            );
+            if is_rerun_evictable {
+                let key = (name.clone(), canonical_args.clone());
+                if let Some(prev_indices) = prior_reruns.get(&key) {
+                    for &prev_idx in prev_indices {
+                        pending_evictions.push((
+                            prev_idx,
+                            format!("{name} (identical re-run)"),
+                            name.clone(),
+                            i,
+                        ));
+                    }
+                }
+                if let Some(ti) = matched_tool_idx {
+                    prior_reruns.entry(key).or_default().push(ti);
+                }
+                continue;
+            }
+
             let Some(path) = path_opt else {
                 continue;
             };
@@ -288,20 +334,16 @@ pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
 
             if let Some(prev_indices) = prior_reads.get(path) {
                 for &prev_idx in prev_indices {
-                    pending_evictions.push((prev_idx, path.clone(), name.clone(), i));
+                    pending_evictions.push((
+                        prev_idx,
+                        format!("read_file for {path}"),
+                        name.clone(),
+                        i,
+                    ));
                 }
             }
 
             if is_read {
-                let matched_tool_idx = call_id
-                    .as_deref()
-                    .and_then(|cid| {
-                        tool_indices.iter().copied().find(|&ti| {
-                            messages[ti].get("tool_call_id").and_then(Value::as_str) == Some(cid)
-                        })
-                    })
-                    .or_else(|| tool_indices.get(pos).copied());
-
                 if let Some(ti) = matched_tool_idx {
                     prior_reads.entry(path.clone()).or_default().push(ti);
                 }
@@ -315,7 +357,7 @@ pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
 
     let mut evicted = 0usize;
     let mut seen_indices = std::collections::HashSet::new();
-    for (msg_idx, path, later_tool, later_msg_idx) in pending_evictions {
+    for (msg_idx, label, later_tool, later_msg_idx) in pending_evictions {
         if !seen_indices.insert(msg_idx) {
             continue;
         }
@@ -326,11 +368,26 @@ pub fn evict_stale_tool_results(messages: &mut [Value]) -> usize {
             continue;
         }
         messages[msg_idx]["content"] = json!(format!(
-            "[evicted stale read_file for {path}: superseded by later {later_tool} at message #{later_msg_idx}]"
+            "[evicted stale {label}: superseded by later {later_tool} at message #{later_msg_idx}]"
         ));
         evicted += 1;
     }
     evicted
+}
+
+/// Apply stale tool-result eviction and auto-compaction in-place to an OpenAI
+/// `/v1/chat/completions` JSON request body. Returns `(evicted_stale_count, compacted)`.
+pub fn compact_openai_request_body(
+    body: &mut Value,
+    max_tokens: usize,
+    keep_recent: usize,
+) -> (usize, bool) {
+    let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return (0, false);
+    };
+    let evicted = evict_stale_tool_results(msgs);
+    let compacted = compact_messages_if_needed(msgs, max_tokens, keep_recent);
+    (evicted, compacted)
 }
 
 fn run_git_capture(workspace: &Path, args: &[&str]) -> String {
@@ -711,5 +768,36 @@ mod tests {
         assert!(prompt.contains("Finish OAuth2 PKCE token refresh"));
         assert!(prompt.contains("Use short-lived access tokens"));
         assert!(prompt.contains("src/auth.rs"));
+    }
+
+    #[test]
+    fn evicts_duplicate_reruns_and_compacts_openai_payload() {
+        let log1 = format!("FAIL test_a\n{}", "trace line\n".repeat(40));
+        let log2 = "PASS test_a (0.12s)".to_owned();
+        let mut body = json!({
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": "r1", "function": {"name": "run_command", "arguments": "{\"command\":\"pytest -q\"}"}}]
+                },
+                {"role": "tool", "tool_call_id": "r1", "content": log1},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": "r2", "function": {"name": "run_command", "arguments": {"command": "pytest -q"}}}]
+                },
+                {"role": "tool", "tool_call_id": "r2", "content": log2}
+            ]
+        });
+
+        let (evicted, compacted) = compact_openai_request_body(&mut body, 24_000, 8);
+        assert_eq!(evicted, 1);
+        assert!(!compacted);
+        let first_tool = body["messages"][2]["content"].as_str().unwrap();
+        assert!(first_tool.starts_with("[evicted stale run_command (identical re-run)"));
+        assert_eq!(body["messages"][4]["content"], "PASS test_a (0.12s)");
     }
 }

@@ -1,0 +1,429 @@
+//! OpenAI-compatible Context-Hygiene Proxy (`aria-native proxy`).
+//!
+//! Any third-party AI client (Cursor, Cline, Roo Code, Continue, Cherry Studio,
+//! OpenClaw, or custom scripts) can point its OpenAI `BASE_URL` at this local
+//! proxy to automatically evict stale tool outputs and compact bloated message
+//! histories before requests reach the upstream model.
+
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::compact;
+
+pub const DEFAULT_PROXY_LISTEN: &str = "127.0.0.1:8787";
+pub const DEFAULT_PROXY_UPSTREAM: &str = "https://api.openai.com/v1";
+pub const DEFAULT_PROXY_MAX_TOKENS: usize = 24_000;
+pub const DEFAULT_PROXY_KEEP_RECENT: usize = 8;
+
+#[derive(Debug, Clone)]
+pub struct ProxyConfig {
+    pub listen: String,
+    pub upstream: String,
+    pub max_tokens: usize,
+    pub keep_recent: usize,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            listen: std::env::var("ARIA_PROXY_LISTEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_PROXY_LISTEN.to_owned()),
+            upstream: std::env::var("ARIA_PROXY_UPSTREAM")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_PROXY_UPSTREAM.to_owned()),
+            max_tokens: DEFAULT_PROXY_MAX_TOKENS,
+            keep_recent: DEFAULT_PROXY_KEEP_RECENT,
+        }
+    }
+}
+
+fn join_upstream_url(upstream: &str, path: &str) -> String {
+    let base = upstream.trim_end_matches('/');
+    let rel = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    if base.ends_with("/v1") && rel.starts_with("/v1/") {
+        format!("{base}{}", &rel[3..])
+    } else if base.ends_with("/v1") && rel == "/v1" {
+        base.to_owned()
+    } else {
+        format!("{base}{rel}")
+    }
+}
+
+struct ParsedHttpRequest {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Result<Option<ParsedHttpRequest>, String> {
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut request_line = String::new();
+    let n = reader
+        .read_line(&mut request_line)
+        .map_err(|e| format!("read request line: {e}"))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    let trimmed = request_line.trim_end_matches(&['\r', '\n'][..]);
+    let mut parts = trimmed.split_whitespace();
+    let method = parts
+        .next()
+        .ok_or_else(|| "missing HTTP method".to_owned())?
+        .to_uppercase();
+    let path = parts
+        .next()
+        .ok_or_else(|| "missing HTTP path".to_owned())?
+        .to_owned();
+
+    let mut headers = Vec::new();
+    let mut content_length = 0usize;
+    loop {
+        let mut line = String::new();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("read header: {e}"))?;
+        if read == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_owned();
+            let val = v.trim().to_owned();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = val.parse::<usize>().unwrap_or(0);
+            }
+            headers.push((key, val));
+        }
+    }
+
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader
+            .read_exact(&mut body)
+            .map_err(|e| format!("read request body: {e}"))?;
+    }
+
+    Ok(Some(ParsedHttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    }))
+}
+
+fn write_json_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    let body = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|_| stream.write_all(&body))
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("write response: {e}"))
+}
+
+fn forward_to_upstream(
+    stream: &mut TcpStream,
+    req: ParsedHttpRequest,
+    config: &ProxyConfig,
+) -> Result<(), String> {
+    let is_chat_completions = req.method == "POST"
+        && (req.path == "/v1/chat/completions" || req.path == "/chat/completions");
+
+    let mut evicted_stale = 0usize;
+    let mut compacted = false;
+    let forward_body = if is_chat_completions {
+        let mut parsed: Value = serde_json::from_slice(&req.body)
+            .map_err(|e| format!("invalid JSON request body: {e}"))?;
+        (evicted_stale, compacted) = compact::compact_openai_request_body(
+            &mut parsed,
+            config.max_tokens,
+            config.keep_recent,
+        );
+        serde_json::to_vec(&parsed).map_err(|e| format!("serialize request body: {e}"))?
+    } else {
+        req.body
+    };
+
+    let target_url = join_upstream_url(&config.upstream, &req.path);
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(300)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+
+    let apply_headers = |mut b: ureq::RequestBuilder<ureq::typestate::WithoutBody>| {
+        let mut saw_ct = false;
+        for (k, v) in &req.headers {
+            if k.eq_ignore_ascii_case("authorization")
+                || k.eq_ignore_ascii_case("x-api-key")
+                || k.eq_ignore_ascii_case("openai-organization")
+                || k.eq_ignore_ascii_case("openai-project")
+                || k.eq_ignore_ascii_case("accept")
+            {
+                b = b.header(k, v);
+            } else if k.eq_ignore_ascii_case("content-type") {
+                saw_ct = true;
+                b = b.header(k, v);
+            }
+        }
+        if is_chat_completions && !saw_ct {
+            b = b.header("Content-Type", "application/json");
+        }
+        b
+    };
+
+    let apply_body_headers = |mut b: ureq::RequestBuilder<ureq::typestate::WithBody>| {
+        let mut saw_ct = false;
+        for (k, v) in &req.headers {
+            if k.eq_ignore_ascii_case("authorization")
+                || k.eq_ignore_ascii_case("x-api-key")
+                || k.eq_ignore_ascii_case("openai-organization")
+                || k.eq_ignore_ascii_case("openai-project")
+                || k.eq_ignore_ascii_case("accept")
+            {
+                b = b.header(k, v);
+            } else if k.eq_ignore_ascii_case("content-type") {
+                saw_ct = true;
+                b = b.header(k, v);
+            }
+        }
+        if is_chat_completions && !saw_ct {
+            b = b.header("Content-Type", "application/json");
+        }
+        b
+    };
+
+    let upstream_resp = match req.method.as_str() {
+        "GET" => apply_headers(agent.get(&target_url)).call(),
+        "DELETE" => apply_headers(agent.delete(&target_url)).call(),
+        "POST" => apply_body_headers(agent.post(&target_url)).send(&forward_body),
+        "PUT" => apply_body_headers(agent.put(&target_url)).send(&forward_body),
+        other => {
+            return write_json_response(
+                stream,
+                405,
+                "Method Not Allowed",
+                &json!({"error": {"message": format!("unsupported method: {other}")}}),
+            );
+        }
+    }
+    .map_err(|e| format!("upstream request failed: {e}"))?;
+
+    let status_code = upstream_resp.status().as_u16();
+    let content_type = upstream_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .to_owned();
+
+    let mut resp_bytes = Vec::new();
+    upstream_resp
+        .into_body()
+        .into_reader()
+        .read_to_end(&mut resp_bytes)
+        .map_err(|e| format!("read upstream response: {e}"))?;
+
+    let head = format!(
+        "HTTP/1.1 {status_code} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Aria-Evicted-Stale: {evicted_stale}\r\nX-Aria-Compacted: {compacted}\r\nConnection: close\r\n\r\n",
+        resp_bytes.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|_| stream.write_all(&resp_bytes))
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("write client response: {e}"))
+}
+
+pub fn handle_connection(mut stream: TcpStream, config: &ProxyConfig) {
+    let req = match read_http_request(&mut stream) {
+        Ok(Some(r)) => r,
+        Ok(None) => return,
+        Err(err) => {
+            let _ = write_json_response(&mut stream, 400, "Bad Request", &json!({"error": err}));
+            return;
+        }
+    };
+
+    if req.method == "GET" && (req.path == "/health" || req.path == "/v1/health") {
+        let _ = write_json_response(
+            &mut stream,
+            200,
+            "OK",
+            &json!({
+                "ok": true,
+                "service": "aria-context-proxy",
+                "upstream": config.upstream,
+                "max_tokens": config.max_tokens,
+                "keep_recent": config.keep_recent,
+            }),
+        );
+        return;
+    }
+
+    if let Err(err) = forward_to_upstream(&mut stream, req, config) {
+        let _ = write_json_response(
+            &mut stream,
+            502,
+            "Bad Gateway",
+            &json!({"error": {"message": err}}),
+        );
+    }
+}
+
+pub fn serve_proxy(config: &ProxyConfig) -> Result<(), String> {
+    let listener = TcpListener::bind(&config.listen)
+        .map_err(|e| format!("Failed to bind proxy on {}: {e}", config.listen))?;
+    eprintln!(
+        "aria-context-proxy listening on http://{} -> {} (max_tokens={}, keep_recent={})",
+        config.listen, config.upstream, config.max_tokens, config.keep_recent
+    );
+    let shared = Arc::new(config.clone());
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(stream) => {
+                let cfg = Arc::clone(&shared);
+                std::thread::spawn(move || handle_connection(stream, &cfg));
+            }
+            Err(err) => eprintln!("aria-context-proxy accept error: {err}"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn joins_upstream_urls_without_duplicate_v1() {
+        assert_eq!(
+            join_upstream_url("https://api.openai.com/v1", "/v1/chat/completions"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            join_upstream_url("http://127.0.0.1:11434/v1/", "/chat/completions"),
+            "http://127.0.0.1:11434/v1/chat/completions"
+        );
+        assert_eq!(
+            join_upstream_url("http://127.0.0.1:8080", "/v1/chat/completions"),
+            "http://127.0.0.1:8080/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn proxy_health_and_chat_completions_evict_stale_tools() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel::<Value>();
+
+        std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = upstream_listener.accept() {
+                let req = read_http_request(&mut conn).unwrap().unwrap();
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap();
+                tx.send(parsed).unwrap();
+                let _ = write_json_response(
+                    &mut conn,
+                    200,
+                    "OK",
+                    &json!({
+                        "id": "chatcmpl-test",
+                        "choices": [{"message": {"role": "assistant", "content": "ok"}}]
+                    }),
+                );
+            }
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let cfg = ProxyConfig {
+            listen: proxy_addr.to_string(),
+            upstream: format!("http://{upstream_addr}/v1"),
+            max_tokens: 24_000,
+            keep_recent: 8,
+        };
+        let cfg_clone = cfg.clone();
+        std::thread::spawn(move || {
+            for conn in proxy_listener.incoming().flatten().take(2) {
+                handle_connection(conn, &cfg_clone);
+            }
+        });
+
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+
+        let health = agent
+            .get(&format!("http://{proxy_addr}/health"))
+            .call()
+            .unwrap();
+        assert_eq!(health.status(), 200);
+        let health_json: Value = serde_json::from_reader(health.into_body().into_reader()).unwrap();
+        assert_eq!(health_json["ok"], true);
+        assert_eq!(health_json["service"], "aria-context-proxy");
+
+        let long_old = format!("fn old() {{\n{}\n}}", "let x = 1;\n".repeat(40));
+        let payload = json!({
+            "model": "gpt-4o",
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": "c1", "function": {"name": "read_file", "arguments": {"path": "src/lib.rs"}}}]
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": long_old},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": "c2", "function": {"name": "edit_file", "arguments": {"path": "src/lib.rs"}}}]
+                },
+                {"role": "tool", "tool_call_id": "c2", "content": "{\"ok\":true}"}
+            ]
+        });
+
+        let resp = agent
+            .post(&format!("http://{proxy_addr}/v1/chat/completions"))
+            .header("Authorization", "Bearer test-key")
+            .header("Content-Type", "application/json")
+            .send(serde_json::to_vec(&payload).unwrap())
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers()
+                .get("X-Aria-Evicted-Stale")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("X-Aria-Compacted")
+                .and_then(|v| v.to_str().ok()),
+            Some("false")
+        );
+
+        let forwarded = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let evicted_msg = forwarded["messages"][2]["content"].as_str().unwrap();
+        assert!(evicted_msg.starts_with("[evicted stale read_file for src/lib.rs"));
+    }
+}
