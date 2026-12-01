@@ -56,7 +56,10 @@ var graphSkipDirs = map[string]bool{".git": true, "node_modules": true, "target"
 
 var graphPackageMarkers = []string{"pyproject.toml", "setup.py", "package.json", "go.mod", "Cargo.toml"}
 
-type graphSymbol struct{ name, kind, parent string }
+type graphSymbol struct {
+	name, kind, parent string
+	line               int
+}
 
 type graphFile struct {
 	language string
@@ -68,7 +71,8 @@ type projectGraph struct {
 	root     string
 	files    map[string]*graphFile
 	defs     map[string][]string // symbol -> files defining it
-	refs     map[string][]string // symbol -> files mentioning it
+	refs     map[string][]string // symbol -> files mentioning it, narrow impact set
+	mentions map[string][]string // symbol -> files mentioning it, for lookup
 	services map[string]string   // name -> directory ("" for the root)
 }
 
@@ -82,6 +86,22 @@ func graphLanguageOf(p string) string {
 		return "go"
 	case ".rs":
 		return "rust"
+	case ".java":
+		return "java"
+	case ".kt", ".kts":
+		return "kotlin"
+	case ".scala":
+		return "scala"
+	case ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh":
+		return "cpp"
+	case ".cs":
+		return "csharp"
+	case ".swift":
+		return "swift"
+	case ".rb":
+		return "ruby"
+	case ".php":
+		return "php"
 	}
 	return ""
 }
@@ -135,7 +155,7 @@ func graphIsManifest(p string) bool {
 }
 
 func buildProjectGraph(ctx context.Context, root string) (*projectGraph, error) {
-	g := &projectGraph{root: root, files: map[string]*graphFile{}, defs: map[string][]string{}, refs: map[string][]string{}}
+	g := &projectGraph{root: root, files: map[string]*graphFile{}, defs: map[string][]string{}, refs: map[string][]string{}, mentions: map[string][]string{}}
 	all := graphFiles(ctx, root)
 	sources := map[string]string{}
 	for _, p := range all {
@@ -187,14 +207,23 @@ func buildProjectGraph(ctx context.Context, root string) (*projectGraph, error) 
 	for p, text := range sources {
 		seen := map[string]bool{}
 		for _, token := range graphIdentRE.FindAllString(text, -1) {
-			if wanted[token] && !seen[token] {
-				seen[token] = true
+			if len(g.defs[token]) == 0 || seen[token] {
+				continue
+			}
+			seen[token] = true
+			if wanted[token] {
 				g.refs[token] = append(g.refs[token], p)
+			}
+			if len(g.mentions[token]) < 40 {
+				g.mentions[token] = append(g.mentions[token], p)
 			}
 		}
 	}
 	for name := range g.refs {
 		sort.Strings(g.refs[name])
+	}
+	for name := range g.mentions {
+		sort.Strings(g.mentions[name])
 	}
 	g.services = graphServices(root, all)
 	return g, nil
@@ -210,6 +239,16 @@ func graphRemoveValue(items []string, value string) []string {
 	return out
 }
 
+func symbolLine(text string, at int) int {
+	if at < 0 {
+		return 1
+	}
+	if at > len(text) {
+		at = len(text)
+	}
+	return strings.Count(text[:at], "\n") + 1
+}
+
 func graphSymbols(language, text string) []graphSymbol {
 	var out []graphSymbol
 	switch language {
@@ -219,8 +258,12 @@ func graphSymbols(language, text string) []graphSymbol {
 			name   string
 		}
 		var classes []open
-		for _, m := range graphPyDef.FindAllStringSubmatch(text, -1) {
-			indent := len(strings.ReplaceAll(m[1], "\t", "    "))
+		for _, idx := range graphPyDef.FindAllStringSubmatchIndex(text, -1) {
+			if len(idx) < 8 || idx[6] < 0 {
+				continue
+			}
+			indent := len(strings.ReplaceAll(text[idx[2]:idx[3]], "\t", "    "))
+			kind, name := text[idx[4]:idx[5]], text[idx[6]:idx[7]]
 			for len(classes) > 0 && classes[len(classes)-1].indent >= indent {
 				classes = classes[:len(classes)-1]
 			}
@@ -228,25 +271,46 @@ func graphSymbols(language, text string) []graphSymbol {
 			if len(classes) > 0 {
 				parent = classes[len(classes)-1].name
 			}
-			out = append(out, graphSymbol{m[3], m[2], parent})
-			if m[2] == "class" {
-				classes = append(classes, open{indent, m[3]})
+			out = append(out, graphSymbol{name: name, kind: kind, parent: parent, line: symbolLine(text, idx[6])})
+			if kind == "class" {
+				classes = append(classes, open{indent, name})
 			}
 		}
 	case "javascript":
-		for _, m := range graphJsDef.FindAllStringSubmatch(text, -1) {
-			out = append(out, graphSymbol{m[2], strings.TrimSuffix(m[1], "*"), ""})
+		for _, idx := range graphJsDef.FindAllStringSubmatchIndex(text, -1) {
+			if len(idx) < 6 || idx[4] < 0 {
+				continue
+			}
+			kind := strings.TrimSuffix(text[idx[2]:idx[3]], "*")
+			name := text[idx[4]:idx[5]]
+			out = append(out, graphSymbol{name: name, kind: kind, line: symbolLine(text, idx[4])})
 		}
 	case "go":
-		for _, m := range graphGoFunc.FindAllStringSubmatch(text, -1) {
-			out = append(out, graphSymbol{m[2], "func", m[1]})
+		for _, idx := range graphGoFunc.FindAllStringSubmatchIndex(text, -1) {
+			if len(idx) < 6 || idx[4] < 0 {
+				continue
+			}
+			parent := ""
+			if idx[2] >= 0 {
+				parent = text[idx[2]:idx[3]]
+			}
+			name := text[idx[4]:idx[5]]
+			out = append(out, graphSymbol{name: name, kind: "func", parent: parent, line: symbolLine(text, idx[4])})
 		}
-		for _, m := range graphGoType.FindAllStringSubmatch(text, -1) {
-			out = append(out, graphSymbol{m[1], "type", ""})
+		for _, idx := range graphGoType.FindAllStringSubmatchIndex(text, -1) {
+			if len(idx) < 4 || idx[2] < 0 {
+				continue
+			}
+			name := text[idx[2]:idx[3]]
+			out = append(out, graphSymbol{name: name, kind: "type", line: symbolLine(text, idx[2])})
 		}
 	case "rust":
-		for _, m := range graphRustDef.FindAllStringSubmatch(text, -1) {
-			out = append(out, graphSymbol{m[2], m[1], ""})
+		for _, idx := range graphRustDef.FindAllStringSubmatchIndex(text, -1) {
+			if len(idx) < 6 || idx[4] < 0 {
+				continue
+			}
+			kind, name := text[idx[2]:idx[3]], text[idx[4]:idx[5]]
+			out = append(out, graphSymbol{name: name, kind: kind, line: symbolLine(text, idx[4])})
 		}
 	}
 	return out
@@ -821,7 +885,11 @@ func (s *server) lspCommand(ctx context.Context, turn string, args []string) (st
 		if _, err := exec.LookPath(c.binary); err != nil {
 			continue
 		}
-		return s.userCommand(ctx, turn, c.command(file))
+		result := codeDiagnosticsTool(ctx, s.scope, map[string]any{"path": file})
+		if result.Error != "" {
+			return "", errors.New(result.Error)
+		}
+		return formatDiagnostics(result), nil
 	}
 	if language == "" {
 		return "", fmt.Errorf("no checker for %s", file)

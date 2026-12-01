@@ -943,7 +943,7 @@ func AssessCommand(command string) RiskAssessment {
 
 var (
 	riskReadTools = set("read_file", "list_files", "search_code", "glob", "project_context", "git_status", "git_diff",
-		"repo_map", "find_symbol", "analyze_file", "notebook_read", "update_todos")
+		"repo_map", "find_symbol", "code_diagnostics", "analyze_file", "notebook_read", "update_todos")
 	riskWriteTools       = set("write_file", "edit_file", "multi_edit", "apply_change", "apply_patch", "notebook_edit")
 	riskNetworkReadTools = set("web_fetch", "web_search", "get_market_data", "get_market_history", "browser_navigate", "browser_screenshot")
 	riskDesktopTools     = set("computer_action", "computer_screenshot")
@@ -1102,6 +1102,24 @@ func insideRoot(path, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+func assessSubagent(params map[string]any) RiskAssessment {
+	role, _ := params["role"].(string)
+	role = strings.ToLower(strings.TrimSpace(role))
+	d := newDraft()
+	if role == "implementer" {
+		d.add("filesystem.write")
+		d.raiseTo(1, "Edits an isolated git worktree and returns the diff", false)
+		d.summary = "Implement in a worktree"
+		return d.freeze(0)
+	}
+	d.add("filesystem.read")
+	if role == "" {
+		role = "researcher"
+	}
+	d.summary = "Delegate a " + role
+	return d.freeze(0)
+}
+
 // AssessTool is risk.assess_tool: what one tool call touches.
 func AssessTool(tool string, params map[string]any, root string) RiskAssessment {
 	name := strings.TrimSpace(tool)
@@ -1114,6 +1132,9 @@ func AssessTool(tool string, params map[string]any, root string) RiskAssessment 
 	if name == "run_command" {
 		command, _ := params["command"].(string)
 		return AssessCommand(command)
+	}
+	if name == "spawn_subagent" {
+		return assessSubagent(params)
 	}
 	d := newDraft()
 	switch {

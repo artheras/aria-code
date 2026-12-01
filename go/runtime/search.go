@@ -83,7 +83,22 @@ func searchCode(ctx context.Context, s *scope, params map[string]any) toolResult
 	}
 	matches := []map[string]any{}
 	checked := 0
-	err = walk(ctx, p, str(params, "glob", "**/*.py"), 100000, func(rel string, _ fs.DirEntry) error {
+	glob := str(params, "glob", "")
+	sourceOnly := glob == ""
+	if sourceOnly {
+		glob = "**/*"
+	}
+	err = walk(ctx, p, glob, 100000, func(rel string, entry fs.DirEntry) error {
+		if entry.IsDir() {
+			base := filepath.Base(rel)
+			if graphSkipDirs[base] || strings.HasPrefix(base, ".") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if sourceOnly && graphLanguageOf(rel) == "" {
+			return nil
+		}
 		if checked >= 200 {
 			return fs.SkipAll
 		}

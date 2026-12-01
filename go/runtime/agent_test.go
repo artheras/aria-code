@@ -43,6 +43,8 @@ func TestNativeToolsDeclarations(t *testing.T) {
 		"git_log":                   false,
 		"spawn_subagent":            false,
 		"simulate_action":           false,
+		"find_symbol":               false,
+		"code_diagnostics":          false,
 	}
 	for _, tool := range tools {
 		for _, decl := range tool.FunctionDeclarations {

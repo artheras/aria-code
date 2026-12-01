@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -45,6 +46,29 @@ func TestNativeGlobSearchAndHiddenDirectoryListing(t *testing.T) {
 		if match["line"] != 2 {
 			t.Fatal("line evidence is incorrect", match)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "main.go"), []byte("package src\nfunc Target() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("TARGET in notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	all := searchCode(context.Background(), s, map[string]any{"pattern": "target"})
+	if !all.Success {
+		t.Fatal(all)
+	}
+	sawGo := false
+	for _, match := range all.Data["matches"].([]map[string]any) {
+		file, _ := match["file"].(string)
+		if strings.HasSuffix(file, ".txt") {
+			t.Fatal("default search included a non-source file", match)
+		}
+		if strings.HasSuffix(file, ".go") {
+			sawGo = true
+		}
+	}
+	if !sawGo {
+		t.Fatal("default search missed Go source", all.Data["matches"])
 	}
 }
 

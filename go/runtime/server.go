@@ -33,6 +33,7 @@ type request struct {
 	RequestID string `json:"request_id"`
 	Choice    *int   `json:"choice"`
 	SessionID string `json:"session_id"`
+	TaskID    string `json:"task_id"`
 }
 type pendingDialog struct {
 	id      string
@@ -510,6 +511,19 @@ func (s *server) turnHooks(turn string, sc *scope, cancel func()) agentHooks {
 	}, evidence: newTurnEvidence(sc.workspace), instructions: projectInstructions(s.opts.root, sc.workspace), mcp: s.mcp,
 		hook: func(ctx context.Context, event, tool string, params map[string]any, result *toolResult) (bool, string) {
 			return s.fireHooks(ctx, event, tool, params, result, "")
+		}, saveTask: func(task taskRecord) error {
+			return rememberTask(s.tasksFile(), task)
+		}, loadTask: func(id string) (taskRecord, bool) {
+			tasks, err := s.loadTasks()
+			if err != nil {
+				return taskRecord{}, false
+			}
+			for i := len(tasks) - 1; i >= 0; i-- {
+				if strings.HasPrefix(tasks[i].ID, id) || tasks[i].Path == id {
+					return tasks[i], true
+				}
+			}
+			return taskRecord{}, false
 		}}
 }
 func (s *server) switchSession(id string) error {
@@ -605,6 +619,18 @@ func (s *server) run(ctx context.Context, in io.Reader) error {
 			} else {
 				s.emit("protocol.error", "", map[string]any{"error": "unknown turn"})
 			}
+			continue
+		case "task.cancel":
+			s.mu.Unlock()
+			id := r.TaskID
+			if id == "" {
+				id = strings.TrimSpace(r.Text)
+			}
+			if !busy || r.TurnID != turn || !cancelSubagent(id) {
+				s.emit("protocol.error", "", map[string]any{"error": "unknown task"})
+				continue
+			}
+			s.emit("turn.status", turn, map[string]any{"state": "subagent", "message": "task " + id + " subagent cancelled", "task_id": id})
 			continue
 		case "dialog.respond":
 			d := s.dialog

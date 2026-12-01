@@ -67,10 +67,28 @@ func (s *server) findTask(ctx context.Context, ref string) (taskRecord, []taskRe
 	return taskRecord{}, tasks, fmt.Errorf("no task %q; /tasks lists them", ref)
 }
 
+func rememberTask(file string, task taskRecord) error {
+	var tasks []taskRecord
+	if err := readJSON(file, &tasks); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	tasks = append(tasks, task)
+	return atomicJSON(file, tasks)
+}
+
 func (s *server) taskCommand(ctx context.Context, turn, text string) (string, error) {
 	args := strings.Fields(text)[1:]
 	if len(args) == 0 {
 		return s.tasksCommand(ctx)
+	}
+	if args[0] == "cancel" {
+		if len(args) != 2 {
+			return "", errors.New("usage: /task cancel <id>")
+		}
+		if cancelSubagent(args[1]) {
+			return "Cancelled task " + args[1] + ". The parent turn continues.", nil
+		}
+		return "", fmt.Errorf("task %s is not running", args[1])
 	}
 	ref := ""
 	if len(args) == 2 {
