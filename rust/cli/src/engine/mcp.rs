@@ -1726,10 +1726,50 @@ for line in sys.stdin:
         assert!(found.iter().any(|c| c.name == "aria-logistics"));
     }
 
+    /// Read one HTTP/1.1 request, including its body, before the test server replies.
+    /// A short read leaves bytes buffered; Windows then RSTs the socket on close and
+    /// the client observes an empty, unparseable response body.
+    fn read_http_request(stream: &mut std::net::TcpStream) -> bool {
+        use std::io::Read;
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        loop {
+            match stream.read(&mut tmp) {
+                Ok(0) => return false,
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    return false;
+                }
+                Err(_) => return false,
+            }
+            if let Some(header_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..header_end]);
+                let mut len = 0usize;
+                for line in headers.split("\r\n") {
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(v) = lower.strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                if buf.len() >= header_end + 4 + len {
+                    return !headers.is_empty();
+                }
+            }
+            if buf.len() > 1_048_576 {
+                return false;
+            }
+        }
+    }
+
     #[test]
     fn http_client_retries_transient_503_and_connects() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
+        use std::io::Write;
+        use std::net::{Shutdown, TcpListener};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
 
@@ -1743,9 +1783,14 @@ for line in sys.stdin:
             while !done_srv.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let mut buf = [0u8; 2048];
-                        let _ = stream.read(&mut buf);
+                        // Windows resets a socket that is closed with an unread
+                        // request still buffered, and that drops the response body.
+                        // Read the full request before answering, and ignore accepts
+                        // that never deliver one so they cannot consume the 200.
+                        if !read_http_request(&mut stream) {
+                            let _ = stream.shutdown(Shutdown::Both);
+                            continue;
+                        }
                         let resp = if idx == 0 {
                             "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
                         } else if idx == 1 {
@@ -1760,6 +1805,7 @@ for line in sys.stdin:
                         };
                         let _ = stream.write_all(resp.as_bytes());
                         let _ = stream.flush();
+                        let _ = stream.shutdown(Shutdown::Both);
                         idx += 1;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
