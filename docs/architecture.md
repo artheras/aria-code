@@ -110,6 +110,8 @@ and the Go runtime (`go/runtime/`):
     `aria-native proxy` (OpenAI + Anthropic context-hygiene gateway),
     `aria-native index` (`imports`, `symbols`, `changes`, `find-symbol` — which
     `go/runtime/code_intel.go` delegates to when `aria-native` is available),
+    workspace git read-only tools (`git_status`, `git_diff` — which `go/runtime/git_tools.go`
+    delegates to when `aria-native` is available),
     workspace `glob` (`go/runtime/search.go` delegates to `aria-native tool glob`
     when available), and the
     built-in `/eval` coding regression harness (`rust/cli/src/engine/eval.rs`).

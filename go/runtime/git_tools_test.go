@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -72,5 +73,37 @@ func TestGitReadOnlyTools(t *testing.T) {
 	escapeRes := gitDiffTool(ctx, s, map[string]any{"path": "../outside.txt"})
 	if escapeRes.Success {
 		t.Fatal("expected path traversal to fail")
+	}
+}
+
+func TestNativeGitToolsBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"ok":true,"data":{"status":"## main\n M main.go\n"}}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	s := &scope{workspace: t.TempDir()}
+	res := gitStatusTool(context.Background(), s, map[string]any{})
+	if !res.Success {
+		t.Fatalf("gitStatusTool failed: %s", res.Error)
+	}
+	if res.Data["source"] != "aria-native" {
+		t.Fatalf("expected aria-native bridge source, got %v", res.Data)
+	}
+	if count, _ := res.Data["changed_count"].(int); count != 1 {
+		t.Fatalf("expected changed_count 1, got %v", res.Data["changed_count"])
 	}
 }
