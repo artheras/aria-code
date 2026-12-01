@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 
-use super::{audit, license, report, skills, sql_readonly, tools};
+use super::{audit, license, proof, report, skills, sql_readonly, tools};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -24,7 +24,24 @@ fn is_read_only_tool(name: &str) -> bool {
             | "glob_files"
             | "project_scan"
             | "sql_query_readonly"
+            | "verify_proof"
     )
+}
+
+fn verify_proof_schema() -> Value {
+    json!({
+        "name": "verify_proof",
+        "description": "Verify an Aria ExecutionProof JSON bundle (.aria/proofs/latest.json or specified relative path) against its canonical SHA-256 and workspace files.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string", "description": "Optional relative path to a proof JSON file (defaults to .aria/proofs/latest.json)" }
+            }
+        },
+        "annotations": {
+            "readOnlyHint": true
+        }
+    })
 }
 
 fn export_report_schema() -> Value {
@@ -142,6 +159,7 @@ pub fn mcp_tools_list(allow_write: bool) -> Vec<Value> {
         })
         .unwrap_or_default();
     out.push(sql_query_readonly_schema());
+    out.push(verify_proof_schema());
     if allow_write {
         out.push(export_report_schema());
     }
@@ -279,6 +297,22 @@ pub fn handle_jsonrpc_request(req: &Value, workspace: &Path, allow_write: bool) 
                         args.get("max_rows").and_then(Value::as_u64).unwrap_or(100) as usize;
                     match sql_readonly::query_sqlite_readonly(workspace, db, sql, max_rows) {
                         Ok(data) => json!({ "ok": true, "data": data }),
+                        Err(err) => json!({ "ok": false, "error": err }),
+                    }
+                } else if name == "verify_proof" {
+                    let rel = args
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(".aria/proofs/latest.json");
+                    match tools::resolve_read_path(workspace, rel) {
+                        Ok(abs_path) => match proof::verify_proof_file(workspace, &abs_path) {
+                            Ok(report) => json!({
+                                "ok": report.valid,
+                                "report": proof::format_verification_report(&report),
+                            }),
+                            Err(err) => json!({ "ok": false, "error": err }),
+                        },
                         Err(err) => json!({ "ok": false, "error": err }),
                     }
                 } else if name == "export_report" {
@@ -687,5 +721,40 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("# Steps"));
+    }
+
+    #[test]
+    fn verifies_execution_proof_bundle_over_mcp() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::write(ws.join("main.rs"), "fn main() {}\n").unwrap();
+
+        let mut collector = proof::ProofCollector::default();
+        collector.record_tool_event(
+            ws,
+            "write_file",
+            &json!({"path": "main.rs"}),
+            &json!({"ok": true}),
+        );
+        collector
+            .finalize_and_save(ws, "native", "aria-native")
+            .unwrap();
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_proof",
+                "arguments": {}
+            }
+        });
+        let resp = handle_jsonrpc_request(&req, ws, false).unwrap();
+        assert_eq!(resp["result"]["isError"], false);
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["report"]["valid"], true);
+        assert_eq!(parsed["report"]["checked_files"], 1);
     }
 }
