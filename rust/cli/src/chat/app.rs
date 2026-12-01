@@ -1062,9 +1062,34 @@ impl App {
             self.editor.insert(&restored);
         }
         self.turn.clone().map(|id| {
+            if let Some(task) = self.active_subagent_task() {
+                self.status = self.tr("Cancelling task…", "正在取消任务…").into();
+                return json!({"type":"task.cancel","protocol":1,"turn_id":id,"task_id":task});
+            }
             self.status = self.tr("Cancelling…", "正在取消…").into();
             json!({"type":"turn.cancel","protocol":1,"turn_id":id})
         })
+    }
+    /// The newest status line names a subagent that has not finished.
+    fn active_subagent_task(&self) -> Option<String> {
+        let start = self.current_start();
+        for entry in self.entries.iter().skip(start).rev() {
+            if entry.role != "status" {
+                continue;
+            }
+            let Some(id) = subagent_task_id(&entry.text) else {
+                continue;
+            };
+            let lower = entry.text.to_ascii_lowercase();
+            if lower.contains("completed")
+                || lower.contains("failed")
+                || lower.contains("cancelled")
+            {
+                return None;
+            }
+            return Some(id);
+        }
+        None
     }
     pub fn respond(&mut self, choice: Option<i64>) -> Option<Value> {
         let d = self.dialog.as_mut()?;
@@ -1274,6 +1299,25 @@ impl App {
     }
 }
 
+fn subagent_task_id(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let marker = b"task ";
+    let mut i = 0;
+    while i + marker.len() + 8 <= bytes.len() {
+        if bytes[i..].starts_with(marker) {
+            let id = &text[i + marker.len()..i + marker.len() + 8];
+            if id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                let after = i + marker.len() + 8;
+                if after == text.len() || !bytes[after].is_ascii_hexdigit() {
+                    return Some(id.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1380,6 +1424,19 @@ mod tests {
         a.editor.insert("half a thought");
         a.next_queued().unwrap();
         assert_eq!(a.editor.text(), "half a thought");
+    }
+
+    #[test]
+    fn cancelling_during_a_subagent_stops_only_that_task() {
+        let mut a = running("do it");
+        let id = a.turn.clone().unwrap();
+        a.event(json!({"protocol":1,"type":"turn.status","turn_id":id,"state":"subagent","message":"task abcd1234 implementer started"})).unwrap();
+        let request = a.cancel().unwrap();
+        assert_eq!(request["type"], "task.cancel");
+        assert_eq!(request["task_id"], "abcd1234");
+        a.event(json!({"protocol":1,"type":"turn.status","turn_id":id,"state":"subagent","message":"task abcd1234 implementer completed"})).unwrap();
+        let again = a.cancel().unwrap();
+        assert_eq!(again["type"], "turn.cancel");
     }
 
     #[test]
