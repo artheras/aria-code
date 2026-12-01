@@ -1,6 +1,6 @@
 //! Native Rust multi-round tool-calling agent loop over Ollama `/api/chat`.
 
-use super::{cloud::CloudProvider, compact, hooks, mcp, permissions, policy, skills, tools};
+use super::{cloud::CloudProvider, compact, hooks, mcp, permissions, policy, proof, skills, tools};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader},
@@ -203,6 +203,7 @@ struct ToolLoopGuard {
     mutated: bool,
     verified: bool,
     nudge_sent: bool,
+    proof: proof::ProofCollector,
 }
 
 fn tool_mutates(name: &str, args: &Value) -> bool {
@@ -254,6 +255,7 @@ impl ToolLoopGuard {
             mutated: false,
             verified: false,
             nudge_sent: false,
+            proof: proof::ProofCollector::default(),
         }
     }
 
@@ -266,8 +268,13 @@ impl ToolLoopGuard {
         Some("You changed workspace files without running verify_workspace. Call verify_workspace, repair any failure, then answer.")
     }
 
-    /// Execute `Stop` hooks at turn completion and append any failure notes.
+    /// Execute `Stop` hooks at turn completion, persist ExecutionProof, and append any failure notes.
     fn finalize_turn(&self, workspace: &Path, mut answer: String) -> String {
+        if self.proof.has_evidence() {
+            let _ = self
+                .proof
+                .finalize_and_save(workspace, "native", "aria-native");
+        }
         let notes = self.hooks.run_stop(workspace, &answer);
         if !notes.is_empty() {
             if !answer.is_empty() {
@@ -424,6 +431,8 @@ impl ToolLoopGuard {
             }
         }
         on_tool(&call.name, &call.arguments, &output);
+        self.proof
+            .record_tool_event(workspace, &call.name, &call.arguments, &output);
         if tool_mutates(&call.name, &call.arguments) {
             if self.verified {
                 self.nudge_sent = false;
@@ -520,6 +529,8 @@ impl ToolLoopGuard {
             .zip(outputs)
             .map(|(call, output)| {
                 on_tool(&call.name, &call.arguments, &output);
+                self.proof
+                    .record_tool_event(workspace, &call.name, &call.arguments, &output);
                 clip_tool_output(&output, 16_000)
             })
             .collect()

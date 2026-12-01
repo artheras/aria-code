@@ -49,6 +49,7 @@ Usage:
   aria-native [-C DIR] pack usage [--json]
   aria-native [-C DIR] export INPUT.md OUTPUT.(html|pdf|docx|pptx|xlsx)
   aria-native [-C DIR] doctor [--json] [--network]
+  aria-native [-C DIR] proof verify [<PATH>|--latest] [--json]
   aria-native index imports|symbols < REQUEST.json
   aria-native completions bash|zsh|fish
   aria-native --version
@@ -171,6 +172,10 @@ enum Mode {
     Doctor {
         json: bool,
         network: bool,
+    },
+    ProofVerify {
+        path: Option<PathBuf>,
+        json: bool,
     },
     Scan,
     Setup {
@@ -378,6 +383,23 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     }
                 }
                 break Mode::Doctor { json, network };
+            }
+            Some("proof") => {
+                let sub = args.next();
+                if sub.as_deref().and_then(|s| s.to_str()) != Some("verify") {
+                    return Err("Usage: proof verify [<PATH>|--latest] [--json]".into());
+                }
+                let mut path: Option<PathBuf> = None;
+                let mut json = false;
+                for arg in args.by_ref() {
+                    match arg.to_str() {
+                        Some("--json") => json = true,
+                        Some("--latest") => path = None,
+                        Some(other) if !other.starts_with('-') => path = Some(PathBuf::from(other)),
+                        _ => return Err("Usage: proof verify [<PATH>|--latest] [--json]".into()),
+                    }
+                }
+                break Mode::ProofVerify { path, json };
             }
             Some("scan") => {
                 if args.next().is_some() {
@@ -1148,6 +1170,39 @@ fn run(options: Options) -> Result<i32, String> {
                 println!("{}", engine::doctor::format_doctor_report(&report, false));
             }
             Ok(if report.errors() > 0 { 1 } else { 0 })
+        }
+        Mode::ProofVerify { path, json } => {
+            let target = match path {
+                Some(p) if p.is_absolute() => p,
+                Some(p) => options.workspace.join(p),
+                None => options
+                    .workspace
+                    .join(".aria")
+                    .join("proofs")
+                    .join("latest.json"),
+            };
+            let report = engine::proof::verify_proof_file(&options.workspace, &target)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&engine::proof::format_verification_report(
+                        &report
+                    ))
+                    .map_err(|e| format!("Serializing proof report: {e}"))?
+                );
+            } else {
+                println!(
+                    "Proof verification: {} (hash_ok={}, checked_files={}, mismatches={})",
+                    if report.valid { "VALID" } else { "INVALID" },
+                    report.proof_hash_ok,
+                    report.checked_files,
+                    report.mismatches.len()
+                );
+                for m in &report.mismatches {
+                    println!("- {m}");
+                }
+            }
+            Ok(if report.valid { 0 } else { 1 })
         }
         Mode::Scan => {
             let report = engine::tools::project_scan(&options.workspace)?;

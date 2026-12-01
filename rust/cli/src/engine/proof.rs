@@ -1,0 +1,597 @@
+//! Proof-Carrying Execution (`ExecutionProof` bundle + offline verification).
+//!
+//! Records SHA-256 hashes of modified files, executed commands/tests, generated
+//! deliverables, and MCP tool invocations into `.aria/proofs/<run_id>.json` and
+//! a human-readable `.aria/proofs/<run_id>.html` audit report.
+
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChangeProof {
+    pub path: String,
+    pub op: String,
+    pub sha256_after: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandProof {
+    pub command: String,
+    pub exit_code: i64,
+    pub ok: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliverableProof {
+    pub path: String,
+    pub tool: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionProof {
+    pub schema_version: String,
+    pub run_id: String,
+    pub created_at_epoch_s: u64,
+    pub provider: String,
+    pub model: String,
+    pub workspace: String,
+    pub files_changed: Vec<FileChangeProof>,
+    pub commands_run: Vec<CommandProof>,
+    pub deliverables: Vec<DeliverableProof>,
+    pub mcp_tools_used: Vec<String>,
+    pub verified: bool,
+    pub proof_sha256: String,
+}
+
+impl ExecutionProof {
+    pub fn to_json_value(&self) -> Value {
+        json!({
+            "schema_version": self.schema_version,
+            "run_id": self.run_id,
+            "created_at_epoch_s": self.created_at_epoch_s,
+            "provider": self.provider,
+            "model": self.model,
+            "workspace": self.workspace,
+            "files_changed": self.files_changed.iter().map(|f| json!({
+                "path": f.path,
+                "op": f.op,
+                "sha256_after": f.sha256_after,
+                "bytes": f.bytes,
+            })).collect::<Vec<_>>(),
+            "commands_run": self.commands_run.iter().map(|c| json!({
+                "command": c.command,
+                "exit_code": c.exit_code,
+                "ok": c.ok,
+            })).collect::<Vec<_>>(),
+            "deliverables": self.deliverables.iter().map(|d| json!({
+                "path": d.path,
+                "tool": d.tool,
+                "sha256": d.sha256,
+                "bytes": d.bytes,
+            })).collect::<Vec<_>>(),
+            "mcp_tools_used": self.mcp_tools_used,
+            "verified": self.verified,
+            "proof_sha256": self.proof_sha256,
+        })
+    }
+
+    pub fn from_json_value(v: &Value) -> Result<Self, String> {
+        let files_changed = v
+            .get("files_changed")
+            .and_then(Value::as_array)
+            .ok_or("Missing files_changed array")?
+            .iter()
+            .map(|f| FileChangeProof {
+                path: f
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                op: f.get("op").and_then(Value::as_str).unwrap_or("").to_owned(),
+                sha256_after: f
+                    .get("sha256_after")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                bytes: f.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+            })
+            .collect();
+        let commands_run = v
+            .get("commands_run")
+            .and_then(Value::as_array)
+            .ok_or("Missing commands_run array")?
+            .iter()
+            .map(|c| CommandProof {
+                command: c
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                exit_code: c.get("exit_code").and_then(Value::as_i64).unwrap_or(1),
+                ok: c.get("ok").and_then(Value::as_bool).unwrap_or(false),
+            })
+            .collect();
+        let deliverables = v
+            .get("deliverables")
+            .and_then(Value::as_array)
+            .ok_or("Missing deliverables array")?
+            .iter()
+            .map(|d| DeliverableProof {
+                path: d
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                tool: d
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                sha256: d
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                bytes: d.get("bytes").and_then(Value::as_u64).unwrap_or(0),
+            })
+            .collect();
+        let mcp_tools_used = v
+            .get("mcp_tools_used")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(Self {
+            schema_version: v
+                .get("schema_version")
+                .and_then(Value::as_str)
+                .unwrap_or("1.0")
+                .to_owned(),
+            run_id: v
+                .get("run_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            created_at_epoch_s: v
+                .get("created_at_epoch_s")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            provider: v
+                .get("provider")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            model: v
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            workspace: v
+                .get("workspace")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            files_changed,
+            commands_run,
+            deliverables,
+            mcp_tools_used,
+            verified: v.get("verified").and_then(Value::as_bool).unwrap_or(false),
+            proof_sha256: v
+                .get("proof_sha256")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofVerificationReport {
+    pub valid: bool,
+    pub proof_path: String,
+    pub proof_hash_ok: bool,
+    pub checked_files: usize,
+    pub mismatches: Vec<String>,
+}
+
+fn now_epoch_s() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    format!("{:x}", hasher.finalize())
+}
+
+fn hash_workspace_file(workspace: &Path, rel_or_abs: &str) -> Option<(String, String, u64)> {
+    let candidate = Path::new(rel_or_abs);
+    let abs = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        workspace.join(candidate)
+    };
+    let data = fs::read(&abs).ok()?;
+    let rel = abs
+        .strip_prefix(workspace)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| rel_or_abs.replace('\\', "/"));
+    Some((rel, sha256_hex(&data), data.len() as u64))
+}
+
+fn compute_canonical_proof_hash(proof: &ExecutionProof) -> Result<String, String> {
+    let mut clone = proof.clone();
+    clone.proof_sha256.clear();
+    let raw = serde_json::to_vec(&clone.to_json_value())
+        .map_err(|e| format!("Serializing proof: {e}"))?;
+    Ok(sha256_hex(&raw))
+}
+
+#[derive(Default, Debug)]
+pub struct ProofCollector {
+    files_changed: Vec<FileChangeProof>,
+    commands_run: Vec<CommandProof>,
+    deliverables: Vec<DeliverableProof>,
+    mcp_tools_used: Vec<String>,
+    verified: bool,
+}
+
+impl ProofCollector {
+    pub fn has_evidence(&self) -> bool {
+        !self.files_changed.is_empty()
+            || !self.commands_run.is_empty()
+            || !self.deliverables.is_empty()
+    }
+
+    pub fn record_tool_event(
+        &mut self,
+        workspace: &Path,
+        tool_name: &str,
+        args: &Value,
+        output: &Value,
+    ) {
+        let ok = output.get("ok").and_then(Value::as_bool).unwrap_or(false)
+            || output
+                .get("success")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+        if tool_name.starts_with("mcp__") {
+            let name = tool_name.to_owned();
+            if !self.mcp_tools_used.contains(&name) {
+                self.mcp_tools_used.push(name);
+            }
+        }
+
+        if matches!(
+            tool_name,
+            "write_file" | "edit_file" | "multi_edit" | "restore_checkpoint"
+        ) && ok
+        {
+            if let Some(p) = args
+                .get("path")
+                .and_then(Value::as_str)
+                .or_else(|| output.get("path").and_then(Value::as_str))
+            {
+                if let Some((rel, digest, bytes)) = hash_workspace_file(workspace, p) {
+                    if let Some(existing) = self.files_changed.iter_mut().find(|f| f.path == rel) {
+                        existing.op = tool_name.to_owned();
+                        existing.sha256_after = digest;
+                        existing.bytes = bytes;
+                    } else {
+                        self.files_changed.push(FileChangeProof {
+                            path: rel,
+                            op: tool_name.to_owned(),
+                            sha256_after: digest,
+                            bytes,
+                        });
+                    }
+                }
+            }
+        }
+
+        if matches!(tool_name, "run_command" | "verify_workspace") {
+            let cmd = args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or(tool_name)
+                .to_owned();
+            let exit_code = output
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .unwrap_or(if ok { 0 } else { 1 });
+            self.commands_run.push(CommandProof {
+                command: cmd,
+                exit_code,
+                ok,
+            });
+            if tool_name == "verify_workspace" && ok {
+                self.verified = true;
+            }
+        }
+
+        if tool_name.contains("export")
+            || tool_name.contains("doc_build")
+            || tool_name.contains("career_prepare")
+            || tool_name == "report"
+        {
+            if let Some(p) = output
+                .get("output_path")
+                .and_then(Value::as_str)
+                .or_else(|| output.get("path").and_then(Value::as_str))
+                .or_else(|| args.get("output_path").and_then(Value::as_str))
+                .or_else(|| args.get("path").and_then(Value::as_str))
+            {
+                if let Some((rel, digest, bytes)) = hash_workspace_file(workspace, p) {
+                    if !self.deliverables.iter().any(|d| d.path == rel) {
+                        self.deliverables.push(DeliverableProof {
+                            path: rel,
+                            tool: tool_name.to_owned(),
+                            sha256: digest,
+                            bytes,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn finalize_and_save(
+        &self,
+        workspace: &Path,
+        provider: &str,
+        model: &str,
+    ) -> Result<(PathBuf, PathBuf, ExecutionProof), String> {
+        let ts = now_epoch_s();
+        let run_id = format!("proof-{ts}-{}", std::process::id());
+        let mut proof = ExecutionProof {
+            schema_version: "1.0".into(),
+            run_id: run_id.clone(),
+            created_at_epoch_s: ts,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            workspace: workspace.display().to_string(),
+            files_changed: self.files_changed.clone(),
+            commands_run: self.commands_run.clone(),
+            deliverables: self.deliverables.clone(),
+            mcp_tools_used: self.mcp_tools_used.clone(),
+            verified: self.verified,
+            proof_sha256: String::new(),
+        };
+        proof.proof_sha256 = compute_canonical_proof_hash(&proof)?;
+
+        let dir = workspace.join(".aria").join("proofs");
+        fs::create_dir_all(&dir).map_err(|e| format!("Creating proofs dir: {e}"))?;
+        let json_path = dir.join(format!("{run_id}.json"));
+        let html_path = dir.join(format!("{run_id}.html"));
+        let latest_path = dir.join("latest.json");
+
+        let json_bytes = serde_json::to_vec_pretty(&proof.to_json_value())
+            .map_err(|e| format!("Serializing ExecutionProof: {e}"))?;
+        fs::write(&json_path, &json_bytes).map_err(|e| format!("Writing proof JSON: {e}"))?;
+        fs::write(&latest_path, &json_bytes).map_err(|e| format!("Writing latest proof: {e}"))?;
+        fs::write(&html_path, render_proof_html(&proof))
+            .map_err(|e| format!("Writing proof HTML: {e}"))?;
+
+        Ok((json_path, html_path, proof))
+    }
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn render_proof_html(proof: &ExecutionProof) -> String {
+    let files_rows: String = proof
+        .files_changed
+        .iter()
+        .map(|f| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td></tr>",
+                escape_html(&f.path),
+                escape_html(&f.op),
+                f.bytes,
+                escape_html(&f.sha256_after[..16.min(f.sha256_after.len())])
+            )
+        })
+        .collect();
+    let cmd_rows: String = proof
+        .commands_run
+        .iter()
+        .map(|c| {
+            format!(
+                "<tr><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
+                escape_html(&c.command),
+                c.exit_code,
+                if c.ok { "PASS" } else { "FAIL" }
+            )
+        })
+        .collect();
+    let deliv_rows: String = proof
+        .deliverables
+        .iter()
+        .map(|d| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td></tr>",
+                escape_html(&d.path),
+                escape_html(&d.tool),
+                d.bytes,
+                escape_html(&d.sha256[..16.min(d.sha256.len())])
+            )
+        })
+        .collect();
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Aria Execution Proof {}</title>\
+         <style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:900px;margin:32px auto;padding:0 16px;color:#111827}}\
+         table{{width:100%;border-collapse:collapse;margin:12px 0 24px}}th,td{{border:1px solid #e5e7eb;padding:8px 10px;text-align:left}}\
+         th{{background:#f8fafc}}code{{background:#f1f5f9;padding:2px 6px;border-radius:4px}}</style></head>\
+         <body><h1>Aria Code Execution Proof</h1>\
+         <p><strong>Run ID:</strong> <code>{}</code> · <strong>Provider:</strong> {} / {} · <strong>Proof SHA-256:</strong> <code>{}</code></p>\
+         <h2>Modified Files ({})</h2><table><tr><th>Path</th><th>Op</th><th>Bytes</th><th>SHA-256 (prefix)</th></tr>{}</table>\
+         <h2>Commands &amp; Tests ({})</h2><table><tr><th>Command</th><th>Exit</th><th>Status</th></tr>{}</table>\
+         <h2>Deliverables ({})</h2><table><tr><th>Path</th><th>Tool</th><th>Bytes</th><th>SHA-256 (prefix)</th></tr>{}</table>\
+         </body></html>",
+        escape_html(&proof.run_id),
+        escape_html(&proof.run_id),
+        escape_html(&proof.provider),
+        escape_html(&proof.model),
+        escape_html(&proof.proof_sha256[..16.min(proof.proof_sha256.len())]),
+        proof.files_changed.len(),
+        files_rows,
+        proof.commands_run.len(),
+        cmd_rows,
+        proof.deliverables.len(),
+        deliv_rows
+    )
+}
+
+/// Verify an existing `ExecutionProof` JSON file against its canonical hash and workspace files.
+pub fn verify_proof_file(
+    workspace: &Path,
+    proof_path: &Path,
+) -> Result<ProofVerificationReport, String> {
+    let raw = fs::read_to_string(proof_path)
+        .map_err(|e| format!("Reading proof {}: {e}", proof_path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Parsing proof {}: {e}", proof_path.display()))?;
+    let proof = ExecutionProof::from_json_value(&val)?;
+
+    let expected_hash = compute_canonical_proof_hash(&proof)?;
+    let proof_hash_ok = expected_hash == proof.proof_sha256;
+    let mut mismatches = Vec::new();
+    if !proof_hash_ok {
+        mismatches.push(format!(
+            "proof_sha256 mismatch: recorded {}, computed {}",
+            proof.proof_sha256, expected_hash
+        ));
+    }
+
+    let mut checked_files = 0usize;
+    for f in &proof.files_changed {
+        checked_files += 1;
+        match hash_workspace_file(workspace, &f.path) {
+            Some((_, actual_hash, _)) if actual_hash == f.sha256_after => {}
+            Some((_, actual_hash, _)) => mismatches.push(format!(
+                "file {} modified after proof: expected {}, got {}",
+                f.path, f.sha256_after, actual_hash
+            )),
+            None => mismatches.push(format!("file {} missing from workspace", f.path)),
+        }
+    }
+    for d in &proof.deliverables {
+        checked_files += 1;
+        match hash_workspace_file(workspace, &d.path) {
+            Some((_, actual_hash, _)) if actual_hash == d.sha256 => {}
+            Some((_, actual_hash, _)) => mismatches.push(format!(
+                "deliverable {} modified after proof: expected {}, got {}",
+                d.path, d.sha256, actual_hash
+            )),
+            None => mismatches.push(format!("deliverable {} missing from workspace", d.path)),
+        }
+    }
+
+    Ok(ProofVerificationReport {
+        valid: proof_hash_ok && mismatches.is_empty(),
+        proof_path: proof_path.display().to_string(),
+        proof_hash_ok,
+        checked_files,
+        mismatches,
+    })
+}
+
+pub fn format_verification_report(report: &ProofVerificationReport) -> Value {
+    json!({
+        "valid": report.valid,
+        "proof_path": report.proof_path,
+        "proof_hash_ok": report.proof_hash_ok,
+        "checked_files": report.checked_files,
+        "mismatches": report.mismatches,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_saves_and_verifies_proof_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        fs::create_dir_all(ws.join("src")).unwrap();
+        fs::write(ws.join("src/app.rs"), "pub fn run() {}\n").unwrap();
+        fs::write(ws.join("report.xlsx"), b"xlsx-bytes").unwrap();
+
+        let mut collector = ProofCollector::default();
+        collector.record_tool_event(
+            ws,
+            "edit_file",
+            &json!({"path": "src/app.rs"}),
+            &json!({"ok": true}),
+        );
+        collector.record_tool_event(
+            ws,
+            "run_command",
+            &json!({"command": "cargo test"}),
+            &json!({"ok": true, "exit_code": 0}),
+        );
+        collector.record_tool_event(
+            ws,
+            "export_xlsx",
+            &json!({"output_path": "report.xlsx"}),
+            &json!({"ok": true, "output_path": "report.xlsx"}),
+        );
+
+        let (json_path, html_path, proof) = collector
+            .finalize_and_save(ws, "ollama", "qwen2.5-coder:7b")
+            .unwrap();
+        assert!(json_path.is_file());
+        assert!(html_path.is_file());
+        assert!(ws.join(".aria/proofs/latest.json").is_file());
+        assert_eq!(proof.files_changed.len(), 1);
+        assert_eq!(proof.deliverables.len(), 1);
+
+        let ok_report = verify_proof_file(ws, &json_path).unwrap();
+        assert!(ok_report.valid);
+        assert!(ok_report.proof_hash_ok);
+        assert_eq!(ok_report.checked_files, 2);
+
+        // Tamper with workspace file -> verification must fail
+        fs::write(ws.join("src/app.rs"), "pub fn run() { panic!(); }\n").unwrap();
+        let tampered_file = verify_proof_file(ws, &json_path).unwrap();
+        assert!(!tampered_file.valid);
+        assert!(tampered_file.proof_hash_ok);
+        assert_eq!(tampered_file.mismatches.len(), 1);
+
+        // Restore file, tamper with proof JSON -> proof_hash_ok must fail
+        fs::write(ws.join("src/app.rs"), "pub fn run() {}\n").unwrap();
+        let mut altered = proof;
+        altered.verified = !altered.verified;
+        fs::write(
+            &json_path,
+            serde_json::to_vec(&altered.to_json_value()).unwrap(),
+        )
+        .unwrap();
+        let tampered_json = verify_proof_file(ws, &json_path).unwrap();
+        assert!(!tampered_json.valid);
+        assert!(!tampered_json.proof_hash_ok);
+    }
+}
