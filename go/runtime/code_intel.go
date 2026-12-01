@@ -144,6 +144,34 @@ func findNativeBinary() string {
 	return path
 }
 
+// runNativeWorkspaceTool invokes `aria-native -C <workspace> tool <toolName> <jsonArgs>`
+// so Go runtime tools can share the Rust implementation as the single source of truth.
+func runNativeWorkspaceTool(ctx context.Context, workspace, toolName string, params map[string]any) (map[string]any, bool) {
+	bin := findNativeBinary()
+	if bin == "" {
+		return nil, false
+	}
+	rawArgs, err := json.Marshal(params)
+	if err != nil {
+		return nil, false
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, "-C", workspace, "tool", toolName, string(rawArgs))
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false
+	}
+	var parsed struct {
+		OK   bool           `json:"ok"`
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil || !parsed.OK || parsed.Data == nil {
+		return nil, false
+	}
+	return parsed.Data, true
+}
+
 // nativeFindSymbol delegates symbol lookup to `aria-native -C <root> index find-symbol`
 // so Rust remains the single source of truth when the native binary is installed.
 func nativeFindSymbol(ctx context.Context, root, name string) (toolResult, bool) {

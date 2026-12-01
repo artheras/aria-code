@@ -39,6 +39,25 @@ func fileGlob(ctx context.Context, s *scope, params map[string]any) toolResult {
 	if limit < 1 || limit > 1000 {
 		limit = 1000
 	}
+	if p.relative == "." {
+		if data, ok := runNativeWorkspaceTool(ctx, s.workspace, "glob", map[string]any{
+			"pattern":   pattern,
+			"max_files": limit,
+		}); ok {
+			if rawFiles, ok := data["files"].([]any); ok {
+				files := make([]string, 0, len(rawFiles))
+				for _, item := range rawFiles {
+					if rel, ok := item.(string); ok {
+						files = append(files, filepath.FromSlash(rel))
+					}
+				}
+				return toolResult{Success: true, Data: map[string]any{
+					"pattern": pattern, "root": p.absolute, "count": len(files),
+					"files": files, "source": "aria-native",
+				}}
+			}
+		}
+	}
 	files := []string{}
 	err = walk(ctx, p, pattern, 100000, func(rel string, _ fs.DirEntry) error {
 		info, err := safeEntry(s, p, rel)

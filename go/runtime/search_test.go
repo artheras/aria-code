@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -102,5 +103,40 @@ func TestNativeMultiEditCommitsAllOrNoneAndPreservesCRLF(t *testing.T) {
 	body, _ = os.ReadFile(path)
 	if string(body) != "final\r\nunchanged\r\n" {
 		t.Fatal("ordered edits or CRLF lost", string(body))
+	}
+}
+
+func TestNativeGlobBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"ok":true,"data":{"files":["src/a.rs","src/b.rs"]}}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	s, err := newScope(t.TempDir(), nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := fileGlob(context.Background(), s, map[string]any{"pattern": "**/*.rs"})
+	if !res.Success {
+		t.Fatalf("fileGlob failed: %s", res.Error)
+	}
+	if res.Data["source"] != "aria-native" {
+		t.Fatalf("expected aria-native bridge source, got %v", res.Data)
+	}
+	if res.Data["count"] != 2 {
+		t.Fatalf("expected count 2, got %v", res.Data["count"])
 	}
 }
