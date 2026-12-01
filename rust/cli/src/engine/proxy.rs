@@ -144,12 +144,15 @@ fn forward_to_upstream(
     req: ParsedHttpRequest,
     config: &ProxyConfig,
 ) -> Result<(), String> {
-    let is_chat_completions = req.method == "POST"
+    let is_openai_chat = req.method == "POST"
         && (req.path == "/v1/chat/completions" || req.path == "/chat/completions");
+    let is_anthropic_messages =
+        req.method == "POST" && (req.path == "/v1/messages" || req.path == "/messages");
+    let is_json_compacted = is_openai_chat || is_anthropic_messages;
 
     let mut evicted_stale = 0usize;
     let mut compacted = false;
-    let forward_body = if is_chat_completions {
+    let forward_body = if is_openai_chat {
         let mut parsed: Value = serde_json::from_slice(&req.body)
             .map_err(|e| format!("invalid JSON request body: {e}"))?;
         (evicted_stale, compacted) = compact::compact_openai_request_body(
@@ -157,6 +160,11 @@ fn forward_to_upstream(
             config.max_tokens,
             config.keep_recent,
         );
+        serde_json::to_vec(&parsed).map_err(|e| format!("serialize request body: {e}"))?
+    } else if is_anthropic_messages {
+        let mut parsed: Value = serde_json::from_slice(&req.body)
+            .map_err(|e| format!("invalid JSON request body: {e}"))?;
+        (evicted_stale, compacted) = compact::compact_anthropic_request_body(&mut parsed);
         serde_json::to_vec(&parsed).map_err(|e| format!("serialize request body: {e}"))?
     } else {
         req.body
@@ -169,22 +177,27 @@ fn forward_to_upstream(
         .build()
         .new_agent();
 
+    let should_forward_header = |k: &str| {
+        k.eq_ignore_ascii_case("authorization")
+            || k.eq_ignore_ascii_case("x-api-key")
+            || k.eq_ignore_ascii_case("anthropic-version")
+            || k.eq_ignore_ascii_case("anthropic-beta")
+            || k.eq_ignore_ascii_case("openai-organization")
+            || k.eq_ignore_ascii_case("openai-project")
+            || k.eq_ignore_ascii_case("accept")
+    };
+
     let apply_headers = |mut b: ureq::RequestBuilder<ureq::typestate::WithoutBody>| {
         let mut saw_ct = false;
         for (k, v) in &req.headers {
-            if k.eq_ignore_ascii_case("authorization")
-                || k.eq_ignore_ascii_case("x-api-key")
-                || k.eq_ignore_ascii_case("openai-organization")
-                || k.eq_ignore_ascii_case("openai-project")
-                || k.eq_ignore_ascii_case("accept")
-            {
+            if should_forward_header(k) {
                 b = b.header(k, v);
             } else if k.eq_ignore_ascii_case("content-type") {
                 saw_ct = true;
                 b = b.header(k, v);
             }
         }
-        if is_chat_completions && !saw_ct {
+        if is_json_compacted && !saw_ct {
             b = b.header("Content-Type", "application/json");
         }
         b
@@ -193,19 +206,14 @@ fn forward_to_upstream(
     let apply_body_headers = |mut b: ureq::RequestBuilder<ureq::typestate::WithBody>| {
         let mut saw_ct = false;
         for (k, v) in &req.headers {
-            if k.eq_ignore_ascii_case("authorization")
-                || k.eq_ignore_ascii_case("x-api-key")
-                || k.eq_ignore_ascii_case("openai-organization")
-                || k.eq_ignore_ascii_case("openai-project")
-                || k.eq_ignore_ascii_case("accept")
-            {
+            if should_forward_header(k) {
                 b = b.header(k, v);
             } else if k.eq_ignore_ascii_case("content-type") {
                 saw_ct = true;
                 b = b.header(k, v);
             }
         }
-        if is_chat_completions && !saw_ct {
+        if is_json_compacted && !saw_ct {
             b = b.header("Content-Type", "application/json");
         }
         b
@@ -234,6 +242,34 @@ fn forward_to_upstream(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/json")
         .to_owned();
+
+    if content_type
+        .to_ascii_lowercase()
+        .contains("text/event-stream")
+    {
+        let head = format!(
+            "HTTP/1.1 {status_code} OK\r\nContent-Type: {content_type}\r\nCache-Control: no-cache\r\nX-Aria-Evicted-Stale: {evicted_stale}\r\nX-Aria-Compacted: {compacted}\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(head.as_bytes())
+            .and_then(|_| stream.flush())
+            .map_err(|e| format!("write sse headers: {e}"))?;
+        let mut reader = upstream_resp.into_body().into_reader();
+        let mut buf = [0u8; 4096];
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("read sse upstream: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            stream
+                .write_all(&buf[..n])
+                .and_then(|_| stream.flush())
+                .map_err(|e| format!("write sse client: {e}"))?;
+        }
+        return Ok(());
+    }
 
     let mut resp_bytes = Vec::new();
     upstream_resp
@@ -425,5 +461,103 @@ mod tests {
         let forwarded = rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let evicted_msg = forwarded["messages"][2]["content"].as_str().unwrap();
         assert!(evicted_msg.starts_with("[evicted stale read_file for src/lib.rs"));
+    }
+
+    #[test]
+    fn proxy_evicts_stale_anthropic_messages_and_streams_sse() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel::<(Value, bool)>();
+
+        std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = upstream_listener.accept() {
+                let req = read_http_request(&mut conn).unwrap().unwrap();
+                let saw_version = req
+                    .headers
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case("anthropic-version") && v == "2023-06-01");
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap();
+                tx.send((parsed, saw_version)).unwrap();
+                let sse_body = "event: message_start\ndata: {\"type\":\"message_start\"}\n\n";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    sse_body.len()
+                );
+                let _ = conn.write_all(head.as_bytes());
+                let _ = conn.write_all(sse_body.as_bytes());
+                let _ = conn.flush();
+            }
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let cfg = ProxyConfig {
+            listen: proxy_addr.to_string(),
+            upstream: format!("http://{upstream_addr}/v1"),
+            max_tokens: 24_000,
+            keep_recent: 8,
+        };
+        std::thread::spawn(move || {
+            if let Ok((conn, _)) = proxy_listener.accept() {
+                handle_connection(conn, &cfg);
+            }
+        });
+
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+
+        let old_code = format!("fn old() {{\n{}\n}}", "let a = 1;\n".repeat(40));
+        let payload = json!({
+            "model": "claude-sonnet-4-5",
+            "stream": true,
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "tu_1", "name": "Read", "input": {"file_path": "src/lib.rs"}}]
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": old_code}]
+                },
+                {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "tu_2", "name": "Edit", "input": {"file_path": "src/lib.rs"}}]
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "tu_2", "content": "ok"}]
+                }
+            ]
+        });
+
+        let resp = agent
+            .post(&format!("http://{proxy_addr}/v1/messages"))
+            .header("x-api-key", "sk-ant-test")
+            .header("anthropic-version", "2023-06-01")
+            .header("Content-Type", "application/json")
+            .send(serde_json::to_vec(&payload).unwrap())
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers()
+                .get("X-Aria-Evicted-Stale")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let mut body_str = String::new();
+        resp.into_body()
+            .into_reader()
+            .read_to_string(&mut body_str)
+            .unwrap();
+        assert!(body_str.contains("event: message_start"));
+
+        let (forwarded, saw_version) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(saw_version);
+        let evicted_msg = forwarded["messages"][1]["content"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(evicted_msg.starts_with("[evicted stale Read for src/lib.rs"));
     }
 }

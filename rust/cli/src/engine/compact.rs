@@ -390,6 +390,170 @@ pub fn compact_openai_request_body(
     (evicted, compacted)
 }
 
+fn normalize_anthropic_tool_kind(name: &str) -> Option<&'static str> {
+    match name {
+        "read_file" | "Read" => Some("read"),
+        "write_file" | "edit_file" | "multi_edit" | "Write" | "Edit" | "MultiEdit" => Some("write"),
+        "search_code" | "glob_files" | "list_files" | "run_command" | "bash" | "Grep" | "Glob"
+        | "Bash" => Some("rerun"),
+        _ => None,
+    }
+}
+
+fn extract_input_path(input: &Value) -> Option<String> {
+    input
+        .get("path")
+        .or_else(|| input.get("file_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Evict stale `tool_result` blocks in an Anthropic `/v1/messages` JSON request body
+/// (supporting both Claude Code tool names like `Read`/`Edit`/`Bash` and snake_case tools).
+/// Returns the number of evicted `tool_result` blocks.
+pub fn compact_anthropic_request_body(body: &mut Value) -> (usize, bool) {
+    const MIN_EVICT_CHARS: usize = 200;
+    let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return (0, false);
+    };
+
+    // Map tool_use_id -> (msg_idx, tool_name, kind, path_opt, canonical_input)
+    let mut uses: HashMap<String, (usize, String, &'static str, Option<String>, String)> =
+        HashMap::new();
+    // Track prior tool_result locations: (msg_idx, block_idx, tool_name)
+    let mut prior_reads: HashMap<String, Vec<(usize, usize, String)>> = HashMap::new();
+    let mut prior_reruns: HashMap<(String, String), Vec<(usize, usize)>> = HashMap::new();
+    let mut pending: Vec<(usize, usize, String, String, usize)> = Vec::new();
+
+    for (msg_idx, msg) in msgs.iter().enumerate() {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+        let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+
+        if role == "assistant" {
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                    continue;
+                }
+                let Some(id) = block.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let name = block
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let Some(kind) = normalize_anthropic_tool_kind(&name) else {
+                    continue;
+                };
+                let input = block.get("input").unwrap_or(&Value::Null);
+                let path = extract_input_path(input);
+                let canonical = input.to_string();
+
+                if kind == "rerun" {
+                    let key = (name.clone(), canonical.clone());
+                    if let Some(prev) = prior_reruns.get(&key) {
+                        for &(pm, pb) in prev {
+                            pending.push((
+                                pm,
+                                pb,
+                                format!("{name} (identical re-run)"),
+                                name.clone(),
+                                msg_idx,
+                            ));
+                        }
+                    }
+                } else if let Some(ref p) = path {
+                    if let Some(prev) = prior_reads.get(p) {
+                        for (pm, pb, prev_name) in prev {
+                            pending.push((
+                                *pm,
+                                *pb,
+                                format!("{prev_name} for {p}"),
+                                name.clone(),
+                                msg_idx,
+                            ));
+                        }
+                    }
+                    if kind == "write" {
+                        prior_reads.remove(p);
+                    }
+                }
+
+                uses.insert(id.to_owned(), (msg_idx, name, kind, path, canonical));
+            }
+        } else if role == "user" {
+            for (block_idx, block) in blocks.iter().enumerate() {
+                if block.get("type").and_then(Value::as_str) != Some("tool_result") {
+                    continue;
+                }
+                let Some(use_id) = block.get("tool_use_id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some((_, name, kind, path_opt, canonical)) = uses.get(use_id) else {
+                    continue;
+                };
+                if *kind == "read" {
+                    if let Some(p) = path_opt {
+                        prior_reads.entry(p.clone()).or_default().push((
+                            msg_idx,
+                            block_idx,
+                            name.clone(),
+                        ));
+                    }
+                } else if *kind == "rerun" {
+                    prior_reruns
+                        .entry((name.clone(), canonical.clone()))
+                        .or_default()
+                        .push((msg_idx, block_idx));
+                }
+            }
+        }
+    }
+
+    let mut evicted = 0usize;
+    let mut seen = std::collections::HashSet::new();
+    for (msg_idx, block_idx, label, later_tool, later_msg_idx) in pending {
+        if !seen.insert((msg_idx, block_idx)) {
+            continue;
+        }
+        let Some(block) = msgs
+            .get_mut(msg_idx)
+            .and_then(|m| m.get_mut("content"))
+            .and_then(Value::as_array_mut)
+            .and_then(|arr| arr.get_mut(block_idx))
+        else {
+            continue;
+        };
+        let char_len = match block.get("content") {
+            Some(Value::String(s)) => {
+                if s.starts_with("[evicted stale ") {
+                    continue;
+                }
+                s.chars().count()
+            }
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .map(|s| s.chars().count())
+                .sum(),
+            _ => 0,
+        };
+        if char_len <= MIN_EVICT_CHARS {
+            continue;
+        }
+        block["content"] = json!(format!(
+            "[evicted stale {label}: superseded by later {later_tool} at message #{later_msg_idx}]"
+        ));
+        evicted += 1;
+    }
+
+    (evicted, false)
+}
+
 fn run_git_capture(workspace: &Path, args: &[&str]) -> String {
     Command::new("git")
         .args(args)
@@ -799,5 +963,40 @@ mod tests {
         let first_tool = body["messages"][2]["content"].as_str().unwrap();
         assert!(first_tool.starts_with("[evicted stale run_command (identical re-run)"));
         assert_eq!(body["messages"][4]["content"], "PASS test_a (0.12s)");
+    }
+
+    #[test]
+    fn evicts_stale_anthropic_tool_results_for_claude_code() {
+        let old_file = format!("fn main() {{\n{}\n}}", "println!(\"old\");\n".repeat(30));
+        let mut body = json!({
+            "model": "claude-sonnet-4-5",
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "tu_1", "name": "Read", "input": {"file_path": "src/main.rs"}}]
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": old_file}]
+                },
+                {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "tu_2", "name": "Edit", "input": {"file_path": "src/main.rs", "old_string": "old", "new_string": "new"}}]
+                },
+                {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "tool_use_id": "tu_2", "content": "ok"}]
+                }
+            ]
+        });
+
+        let (evicted, _) = compact_anthropic_request_body(&mut body);
+        assert_eq!(evicted, 1);
+        let replaced = body["messages"][1]["content"][0]["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            replaced.starts_with("[evicted stale Read for src/main.rs: superseded by later Edit")
+        );
     }
 }
