@@ -233,6 +233,78 @@ impl Drop for LspClient {
     }
 }
 
+/// Extract compact error/warning entries from a `textDocument/publishDiagnostics` notification.
+pub fn extract_diagnostics_from_notification(
+    msg: &Value,
+    expected_uri: &str,
+) -> Option<Vec<Value>> {
+    if msg.get("method").and_then(Value::as_str) != Some("textDocument/publishDiagnostics") {
+        return None;
+    }
+    let params = msg.get("params")?;
+    if params.get("uri").and_then(Value::as_str) != Some(expected_uri) {
+        return None;
+    }
+    let items = params.get("diagnostics").and_then(Value::as_array)?;
+    let out: Vec<Value> = items
+        .iter()
+        .filter_map(|d| {
+            let severity_num = d.get("severity").and_then(Value::as_u64).unwrap_or(1);
+            if severity_num > 2 {
+                return None;
+            }
+            let severity = if severity_num == 1 {
+                "error"
+            } else {
+                "warning"
+            };
+            let line = d
+                .pointer("/range/start/line")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                + 1;
+            let text = d
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(json!({
+                "severity": severity,
+                "line": line,
+                "message": text,
+            }))
+        })
+        .take(12)
+        .collect();
+    Some(out)
+}
+
+/// Best-effort post-edit diagnostics check using the workspace's installed LSP server.
+/// Returns `None` if no language server is configured/installed for `path`.
+pub fn collect_file_diagnostics(
+    workspace: &Path,
+    path: &Path,
+    max_messages: usize,
+) -> Option<Vec<Value>> {
+    let spec = server_for_path(path)?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut client = LspClient::start(&spec, workspace).ok()?;
+    client.did_open(path, spec.language_id, &text).ok()?;
+    let target_uri = file_uri(path);
+    for _ in 0..max_messages.max(1) {
+        let Ok(msg) = read_lsp_message(&mut client.stdout) else {
+            break;
+        };
+        if let Some(diags) = extract_diagnostics_from_notification(&msg, &target_uri) {
+            return Some(diags);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,5 +360,35 @@ mod tests {
             format_file_uri_from_str(r"\\?\C:\Users\dev\My Repo\main.rs"),
             "file:///C:/Users/dev/My%20Repo/main.rs"
         );
+    }
+
+    #[test]
+    fn extracts_publish_diagnostics_for_matching_uri() {
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": "file:///repo/src/lib.rs",
+                "diagnostics": [
+                    {
+                        "severity": 1,
+                        "range": { "start": { "line": 4, "character": 0 } },
+                        "message": "mismatched types"
+                    },
+                    {
+                        "severity": 3,
+                        "range": { "start": { "line": 8, "character": 0 } },
+                        "message": "unused hint"
+                    }
+                ]
+            }
+        });
+        assert!(extract_diagnostics_from_notification(&notif, "file:///other.rs").is_none());
+        let diags = extract_diagnostics_from_notification(&notif, "file:///repo/src/lib.rs")
+            .expect("matching diagnostics");
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0]["severity"], "error");
+        assert_eq!(diags[0]["line"], 5);
+        assert_eq!(diags[0]["message"], "mismatched types");
     }
 }

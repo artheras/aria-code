@@ -136,11 +136,21 @@ pub fn compact_messages_if_needed(
     candidates.truncate(18);
     candidates.sort_by_key(|c| c.0);
     let bullets: Vec<String> = candidates.into_iter().map(|c| c.2).collect();
-    let summary = format!(
-        "[Auto-compacted earlier context: {} message(s) collapsed to stay within token budget]\n{}",
-        dropped.len(),
-        bullets.join("\n")
-    );
+    let working_set = extract_working_set(dropped);
+    let summary = if working_set.is_empty() {
+        format!(
+            "[Auto-compacted earlier context: {} message(s) collapsed to stay within token budget]\n{}",
+            dropped.len(),
+            bullets.join("\n")
+        )
+    } else {
+        format!(
+            "[Auto-compacted earlier context: {} message(s) collapsed to stay within token budget]\n{}\n{}",
+            dropped.len(),
+            working_set,
+            bullets.join("\n")
+        )
+    };
     let mut next = Vec::with_capacity(keep + 2);
     if has_system {
         next.push(messages[0].clone());
@@ -149,6 +159,64 @@ pub fn compact_messages_if_needed(
     next.extend_from_slice(&messages[split_at..]);
     *messages = next;
     true
+}
+
+/// Extract a compact `[Working Set]` preserving edited file paths and the latest error snippet.
+fn extract_working_set(dropped: &[Value]) -> String {
+    let mut edited_files: Vec<String> = Vec::new();
+    let mut latest_error: Option<String> = None;
+
+    for msg in dropped {
+        if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
+            for call in calls {
+                let fn_obj = call.get("function");
+                let name = fn_obj
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if matches!(name, "write_file" | "edit_file" | "multi_edit") {
+                    if let Some(args) = fn_obj.and_then(|f| f.get("arguments")) {
+                        let parsed: Option<Value> = if let Some(s) = args.as_str() {
+                            serde_json::from_str(s).ok()
+                        } else {
+                            Some(args.clone())
+                        };
+                        if let Some(p) = parsed
+                            .as_ref()
+                            .and_then(|v| v.get("path"))
+                            .and_then(Value::as_str)
+                        {
+                            let p_str = p.to_owned();
+                            if !edited_files.contains(&p_str) {
+                                edited_files.push(p_str);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if msg.get("role").and_then(Value::as_str) == Some("tool") {
+            let txt = msg.get("content").and_then(Value::as_str).unwrap_or("");
+            let lc = txt.to_ascii_lowercase();
+            if lc.contains("\"ok\":false") || lc.contains("failed") || lc.contains("error") {
+                let clip: String = txt.chars().take(160).collect();
+                latest_error = Some(clip);
+            }
+        }
+    }
+
+    let mut parts = Vec::new();
+    if !edited_files.is_empty() {
+        parts.push(format!("Edited files: {}", edited_files.join(", ")));
+    }
+    if let Some(err) = latest_error {
+        parts.push(format!("Latest failure: {err}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("[Working Set] {}", parts.join(" | "))
+    }
 }
 
 #[cfg(test)]
@@ -173,6 +241,35 @@ mod tests {
             .unwrap()
             .contains("Auto-compacted earlier context: 6 message(s)"));
         assert!(msgs[5]["content"].as_str().unwrap().starts_with("turn 9:"));
+    }
+
+    #[test]
+    fn preserves_working_set_files_and_errors_across_compaction() {
+        let mut msgs = vec![
+            json!({"role": "system", "content": "sys"}),
+            json!({
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "function": {
+                        "name": "edit_file",
+                        "arguments": {"path": "src/lib.rs", "old_string": "a", "new_string": "b"}
+                    }
+                }]
+            }),
+            json!({"role": "tool", "content": "{\"ok\":false,\"error\":\"test failed in lib.rs\"}"}),
+        ];
+        for i in 0..8 {
+            msgs.push(json!({
+                "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "content": format!("msg {i}: {}", "y".repeat(300))
+            }));
+        }
+        assert!(compact_messages_if_needed(&mut msgs, 250, 3));
+        let summary = msgs[1]["content"].as_str().unwrap();
+        assert!(summary.contains("[Working Set]"));
+        assert!(summary.contains("Edited files: src/lib.rs"));
+        assert!(summary.contains("Latest failure:"));
     }
 
     #[test]

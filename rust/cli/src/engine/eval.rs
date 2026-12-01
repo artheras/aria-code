@@ -31,7 +31,7 @@ fn eval_suites_dir(workspace: &Path) -> PathBuf {
 }
 
 pub fn list_eval_suites(workspace: &Path) -> Vec<String> {
-    let mut names = vec!["smoke".to_owned()];
+    let mut names = vec!["smoke".to_owned(), "coding".to_owned()];
     if let Ok(entries) = fs::read_dir(eval_suites_dir(workspace)) {
         let mut custom: Vec<String> = entries
             .flatten()
@@ -131,6 +131,155 @@ pub fn run_builtin_smoke_eval() -> Vec<EvalCaseResult> {
             "edit_file blocked in read-only mode".into()
         } else {
             format!("unexpected decision: {ro_dec:?}")
+        },
+    });
+
+    results
+}
+
+/// Deterministic Coding Agent regression eval suite (`/eval run coding`).
+/// Verifies write/edit/mismatch recovery, checkpoint rollback, workspace confinement,
+/// Working Set compaction, and LSP diagnostics parsing.
+pub fn run_builtin_coding_eval() -> Vec<EvalCaseResult> {
+    use crate::engine::{agent, lsp, tools};
+    let mut results = Vec::new();
+    let Ok(tmp) = tempfile::tempdir() else {
+        return vec![EvalCaseResult {
+            id: "coding.tempdir".into(),
+            passed: false,
+            elapsed_ms: 0,
+            detail: "failed to allocate tempdir".into(),
+        }];
+    };
+    let ws = tmp.path();
+
+    // 1. write_file + edit_file + exact mismatch recovery
+    let t0 = Instant::now();
+    let w_res = tools::execute_tool(
+        ws,
+        "write_file",
+        &json!({"path": "src/calc.rs", "content": "pub fn add(a: i32, b: i32) -> i32 { a - b }\n"}),
+        true,
+    );
+    let bad_edit = tools::execute_tool(
+        ws,
+        "edit_file",
+        &json!({"path": "src/calc.rs", "old_string": "nonexistent", "new_string": "x"}),
+        true,
+    );
+    let good_edit = tools::execute_tool(
+        ws,
+        "edit_file",
+        &json!({"path": "src/calc.rs", "old_string": "a - b", "new_string": "a + b"}),
+        true,
+    );
+    let ok1 = w_res["ok"] == true
+        && bad_edit["ok"] == false
+        && good_edit["ok"] == true
+        && fs::read_to_string(ws.join("src/calc.rs"))
+            .unwrap_or_default()
+            .contains("a + b");
+    results.push(EvalCaseResult {
+        id: "coding.edit_and_mismatch_recovery".into(),
+        passed: ok1,
+        elapsed_ms: t0.elapsed().as_millis(),
+        detail: if ok1 {
+            "write, failed-match rejection, and exact edit recovery succeeded".into()
+        } else {
+            "edit recovery check failed".into()
+        },
+    });
+
+    // 2. restore_checkpoint rollback integrity
+    let t1 = Instant::now();
+    let restore = tools::execute_tool(ws, "restore_checkpoint", &json!({}), true);
+    let ok2 = restore["ok"] == true
+        && fs::read_to_string(ws.join("src/calc.rs"))
+            .unwrap_or_default()
+            .contains("a - b");
+    results.push(EvalCaseResult {
+        id: "coding.checkpoint_rollback".into(),
+        passed: ok2,
+        elapsed_ms: t1.elapsed().as_millis(),
+        detail: if ok2 {
+            "restore_checkpoint reverted file to pre-edit state".into()
+        } else {
+            format!("restore_checkpoint failed: {restore}")
+        },
+    });
+
+    // 3. Read-only confinement blocks path traversal
+    let t2 = Instant::now();
+    let escape = tools::execute_tool(ws, "read_file", &json!({"path": "../../etc/passwd"}), false);
+    let ok3 = escape["ok"] == false;
+    results.push(EvalCaseResult {
+        id: "coding.workspace_confinement".into(),
+        passed: ok3,
+        elapsed_ms: t2.elapsed().as_millis(),
+        detail: if ok3 {
+            "path traversal outside workspace rejected".into()
+        } else {
+            "path traversal was not blocked".into()
+        },
+    });
+
+    // 4. Working Set compaction preservation
+    let t3 = Instant::now();
+    let mut msgs = vec![
+        json!({"role": "system", "content": "sys"}),
+        json!({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": "edit_file", "arguments": {"path": "src/calc.rs"}}}]
+        }),
+        json!({"role": "tool", "content": "{\"ok\":false,\"error\":\"assertion failed\"}"}),
+    ];
+    for i in 0..8 {
+        msgs.push(json!({"role": "user", "content": format!("step {i} {}", "z".repeat(250))}));
+    }
+    let compacted = compact::compact_messages_if_needed(&mut msgs, 200, 2);
+    let summary = msgs
+        .get(1)
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let ok4 = compacted
+        && summary.contains("[Working Set]")
+        && summary.contains("src/calc.rs")
+        && summary.contains("Latest failure:");
+    results.push(EvalCaseResult {
+        id: "coding.compaction_working_set".into(),
+        passed: ok4,
+        elapsed_ms: t3.elapsed().as_millis(),
+        detail: if ok4 {
+            "compaction preserved edited files and latest error".into()
+        } else {
+            "compaction dropped working set metadata".into()
+        },
+    });
+
+    // 5. Read-only batch classification & LSP diagnostics parser
+    let t4 = Instant::now();
+    let ro_ok = agent::is_read_only_tool("read_file", &json!({"path": "a.rs"}))
+        && !agent::is_read_only_tool("edit_file", &json!({"path": "a.rs"}));
+    let notif = json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/publishDiagnostics",
+        "params": {
+            "uri": "file:///repo/src/calc.rs",
+            "diagnostics": [{"severity": 1, "range": {"start": {"line": 0, "character": 0}}, "message": "type error"}]
+        }
+    });
+    let diags = lsp::extract_diagnostics_from_notification(&notif, "file:///repo/src/calc.rs");
+    let ok5 = ro_ok && diags.as_ref().is_some_and(|d| d.len() == 1);
+    results.push(EvalCaseResult {
+        id: "coding.parallel_read_and_lsp_diags".into(),
+        passed: ok5,
+        elapsed_ms: t4.elapsed().as_millis(),
+        detail: if ok5 {
+            "read-only gating and LSP diagnostics extraction verified".into()
+        } else {
+            "read-only or LSP diagnostics check failed".into()
         },
     });
 
@@ -281,6 +430,8 @@ pub fn handle_eval_command(
 
     let results = if suite_name == "smoke" {
         run_builtin_smoke_eval()
+    } else if suite_name == "coding" {
+        run_builtin_coding_eval()
     } else {
         match run_custom_suite(workspace, suite_name, allow_write) {
             Ok(r) => r,
@@ -343,5 +494,13 @@ mod tests {
         let (ok_out, st_ok) = handle_eval_command(dir.path(), "run mini", true, false);
         assert_eq!(st_ok, "ok");
         assert!(ok_out.contains("1/1 passed"));
+    }
+
+    #[test]
+    fn builtin_coding_eval_passes_all_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, status) = handle_eval_command(dir.path(), "run coding", false, false);
+        assert_eq!(status, "ok", "{out}");
+        assert!(out.contains("5/5 passed"), "{out}");
     }
 }

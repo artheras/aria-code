@@ -388,6 +388,29 @@ impl ToolLoopGuard {
             .unwrap_or_else(|| {
                 tools::execute_tool(workspace, &call.name, &call.arguments, allow_write)
             });
+        if matches!(
+            call.name.as_str(),
+            "write_file" | "edit_file" | "multi_edit"
+        ) && output.get("ok").and_then(Value::as_bool) == Some(true)
+        {
+            if let Some(rel_path) = call.arguments.get("path").and_then(Value::as_str) {
+                let candidate = Path::new(rel_path);
+                let target_path = if candidate.is_absolute() {
+                    candidate.to_path_buf()
+                } else {
+                    workspace.join(candidate)
+                };
+                if let Some(diags) =
+                    crate::engine::lsp::collect_file_diagnostics(workspace, &target_path, 6)
+                {
+                    if !diags.is_empty() {
+                        if let Some(obj) = output.as_object_mut() {
+                            obj.insert("lsp_diagnostics".into(), json!(diags));
+                        }
+                    }
+                }
+            }
+        }
         crate::engine::roi::record_tool_execution(
             &call.name,
             tool_started.elapsed().as_millis() as u64,
@@ -427,6 +450,79 @@ impl ToolLoopGuard {
             }
         }
         clip_tool_output(&output, 16_000)
+    }
+
+    /// Execute a batch of tool calls, running pure read-only local tools concurrently.
+    fn execute_batch<FStart, FDone>(
+        &mut self,
+        workspace: &Path,
+        calls: &[ToolCall],
+        allow_write: bool,
+        mut on_tool_start: FStart,
+        mut on_tool: FDone,
+    ) -> Vec<String>
+    where
+        FStart: FnMut(&str, &Value),
+        FDone: FnMut(&str, &Value, &Value),
+    {
+        let can_parallel = calls.len() > 1
+            && calls
+                .iter()
+                .all(|c| is_read_only_tool(&c.name, &c.arguments) && !c.name.starts_with("mcp__"));
+        if !can_parallel {
+            return calls
+                .iter()
+                .map(|call| {
+                    self.execute_with_start(
+                        workspace,
+                        call,
+                        allow_write,
+                        &mut on_tool_start,
+                        &mut on_tool,
+                    )
+                })
+                .collect();
+        }
+
+        for call in calls {
+            on_tool_start(&call.name, &call.arguments);
+        }
+        let pre_checks: Vec<_> = calls
+            .iter()
+            .map(|c| self.hooks.run_pre_tool(workspace, &c.name, &c.arguments))
+            .collect();
+        let outputs: Vec<Value> = std::thread::scope(|s| {
+            let handles: Vec<_> = calls
+                .iter()
+                .zip(pre_checks.iter())
+                .map(|(call, pre)| {
+                    s.spawn(move || {
+                        if !pre.allowed {
+                            return json!({
+                                "ok": false,
+                                "error": pre.reason.clone().unwrap_or_else(|| "blocked by PreToolUse hook".into()),
+                            });
+                        }
+                        tools::execute_tool(workspace, &call.name, &call.arguments, false)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| json!({"ok": false, "error": "worker panicked"}))
+                })
+                .collect()
+        });
+        calls
+            .iter()
+            .zip(outputs)
+            .map(|(call, output)| {
+                on_tool(&call.name, &call.arguments, &output);
+                clip_tool_output(&output, 16_000)
+            })
+            .collect()
     }
 }
 
@@ -688,17 +784,17 @@ pub fn run_native_agent_with_history_streaming_steerable(
                 "function": { "name": c.name, "arguments": c.arguments }
             })).collect::<Vec<_>>()
         }));
-        for call in calls {
-            if should_cancel() {
-                return Err("cancelled".into());
-            }
-            let content_str = guard.execute_with_start(
-                workspace,
-                &call,
-                allow_write,
-                &mut on_tool_start,
-                &mut on_tool,
-            );
+        if should_cancel() {
+            return Err("cancelled".into());
+        }
+        let results = guard.execute_batch(
+            workspace,
+            &calls,
+            allow_write,
+            &mut on_tool_start,
+            &mut on_tool,
+        );
+        for content_str in results {
             messages.push(json!({
                 "role": "tool",
                 "content": content_str,
@@ -1008,9 +1104,9 @@ fn run_gemini_agent_with_history(
         }
         contents.push(json!({ "role": "model", "parts": model_parts }));
 
+        let results = guard.execute_batch(workspace, &calls, allow_write, |_, _| {}, &mut on_tool);
         let mut response_parts = Vec::new();
-        for call in calls {
-            let content_str = guard.execute(workspace, &call, allow_write, &mut on_tool);
+        for (call, content_str) in calls.into_iter().zip(results) {
             response_parts.push(json!({
                 "functionResponse": {
                     "name": call.name,
