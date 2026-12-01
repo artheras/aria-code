@@ -317,6 +317,7 @@ def test_telegram_bot_multi_turn_session_and_reset(monkeypatch):
             raise RuntimeError("backend down")
         return f"reply:{prompt}"
 
+    monkeypatch.setattr(engine, "find_engine", lambda: "/fake/aria-runtime")
     monkeypatch.setattr(engine, "run_turn", fake_run_turn)
 
     async def go():
