@@ -50,6 +50,7 @@ Usage:
   aria-native [-C DIR] pack usage [--json]
   aria-native [-C DIR] export INPUT.md OUTPUT.(html|pdf|docx|pptx|xlsx)
   aria-native [-C DIR] doctor [--json] [--network]
+  aria-native [-C DIR] eval [smoke|coding|list|run SUITE] [--allow-write] [--json]
   aria-native [-C DIR] proof verify [<PATH>|--latest] [--json]
   aria-native index imports|symbols < REQUEST.json
   aria-native completions bash|zsh|fish
@@ -174,6 +175,11 @@ enum Mode {
     Doctor {
         json: bool,
         network: bool,
+    },
+    Eval {
+        suite: String,
+        allow_write: bool,
+        json: bool,
     },
     ProofVerify {
         path: Option<PathBuf>,
@@ -393,6 +399,32 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     }
                 }
                 break Mode::Doctor { json, network };
+            }
+            Some("eval") => {
+                let mut parts: Vec<String> = Vec::new();
+                let mut allow_write = false;
+                let mut json = false;
+                for arg in args.by_ref() {
+                    match arg.to_str() {
+                        Some("--allow-write") => allow_write = true,
+                        Some("--json") => json = true,
+                        Some(other) if !other.starts_with('-') => parts.push(other.to_owned()),
+                        _ => return Err(
+                            "Usage: eval [smoke|coding|list|run SUITE] [--allow-write] [--json]"
+                                .into(),
+                        ),
+                    }
+                }
+                let suite = if parts.is_empty() {
+                    "smoke".to_owned()
+                } else {
+                    parts.join(" ")
+                };
+                break Mode::Eval {
+                    suite,
+                    allow_write,
+                    json,
+                };
             }
             Some("proof") => {
                 let sub = args.next();
@@ -1219,6 +1251,16 @@ fn run(options: Options) -> Result<i32, String> {
                 println!("{}", engine::doctor::format_doctor_report(&report, false));
             }
             Ok(if report.errors() > 0 { 1 } else { 0 })
+        }
+        Mode::Eval {
+            suite,
+            allow_write,
+            json,
+        } => {
+            let (out, ok) =
+                engine::eval::run_eval_cli(&options.workspace, &suite, allow_write, json);
+            println!("{out}");
+            Ok(if ok { 0 } else { 1 })
         }
         Mode::ProofVerify { path, json } => {
             let target = match path {
