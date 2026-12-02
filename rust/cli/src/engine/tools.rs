@@ -925,7 +925,8 @@ pub fn impact_structured(workspace: &Path, paths: &[String]) -> Result<Value, St
     let all_files = list_files(workspace, ".", 1000)?;
     let files: Vec<(String, String)> = all_files
         .into_iter()
-        .filter_map(|rel| {
+        .filter_map(|raw_rel| {
+            let rel = raw_rel.replace('\\', "/");
             let lang = infer_graph_language(&rel);
             (!lang.is_empty()).then(|| (rel, lang.to_owned()))
         })
