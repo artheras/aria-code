@@ -1,0 +1,13 @@
+{
+  "description": "Shared numerical contract for Rust (aria-quant) and Go (go/runtime/quant) Risk Parity & Minimum Variance portfolio optimization.",
+  "returns": [0.10, 0.06, 0.08],
+  "cov_matrix": [
+    [0.04, 0.01, 0.005],
+    [0.01, 0.02, 0.002],
+    [0.005, 0.002, 0.03]
+  ],
+  "risk_parity_weights": [0.26577496119816973, 0.3883503253345716, 0.34587471346725873],
+  "min_variance_weights": [0.13525008661712629, 0.5116669069929185, 0.3530830063899552],
+  "min_variance_volatility": 0.11086947593638599,
+  "tolerance": 1e-4
+}
