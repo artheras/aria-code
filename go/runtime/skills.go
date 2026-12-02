@@ -6,6 +6,7 @@ package main
 // runs a task with one, and "$name" in a prompt activates it for that turn.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -192,13 +193,48 @@ func discoverSkills(root, workspace string) []skill {
 	return found
 }
 
+func nativeReadSkill(workspace, name string) (skill, bool) {
+	if strings.TrimSpace(workspace) == "" || strings.TrimSpace(name) == "" {
+		return skill{}, false
+	}
+	data, ok := runNativeWorkspaceTool(context.Background(), workspace, "read_skill", map[string]any{
+		"name": strings.TrimPrefix(name, "$"),
+	})
+	if !ok {
+		return skill{}, false
+	}
+	sName, _ := data["name"].(string)
+	desc, _ := data["description"].(string)
+	path, _ := data["path"].(string)
+	content, _ := data["content"].(string)
+	if strings.TrimSpace(sName) == "" || strings.TrimSpace(content) == "" {
+		return skill{}, false
+	}
+	var allowed []string
+	if rawTools, ok := data["allowed_tools"].([]any); ok {
+		for _, item := range rawTools {
+			if t, ok := item.(string); ok && strings.TrimSpace(t) != "" {
+				allowed = append(allowed, strings.TrimSpace(t))
+			}
+		}
+	}
+	return skill{
+		name:         sName,
+		description:  desc,
+		instructions: content,
+		path:         path,
+		allowedTools: allowed,
+	}, true
+}
+
 func findSkill(root, workspace, name string) (skill, bool) {
+	target := strings.TrimPrefix(name, "$")
 	for _, s := range discoverSkills(root, workspace) {
-		if s.name == strings.TrimPrefix(name, "$") {
+		if s.name == target {
 			return s, true
 		}
 	}
-	return skill{}, false
+	return nativeReadSkill(workspace, target)
 }
 
 func skillBlock(s skill) string {

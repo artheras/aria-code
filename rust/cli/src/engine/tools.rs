@@ -1845,12 +1845,14 @@ fn execute_read_skill(workspace: &Path, args: &Value) -> Result<Value, String> {
         return Ok(json!({ "skills": list }));
     }
     let (info, content) = super::skills::load_skill_content(workspace, name)?;
+    let allowed_tools = super::skills::read_skill_policy_tools(&info.path);
     Ok(json!({
         "name": info.name,
         "description": info.description,
         "scope": info.scope,
         "path": info.path.to_string_lossy(),
         "content": content,
+        "allowed_tools": allowed_tools,
     }))
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -67,5 +68,36 @@ func TestVisionPrompt(t *testing.T) {
 	}
 	if _, err := visionPrompt(""); err == nil {
 		t.Fatal("empty accepted")
+	}
+}
+
+func TestNativeSkillBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"ok":true,"data":{"name":"financial-orchestration","description":"Finance playbook","path":"builtin://financial-orchestration/SKILL.md","content":"Use financial_quote first.","allowed_tools":["read_file"]}}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	sk, ok := findSkill(t.TempDir(), t.TempDir(), "financial-orchestration")
+	if !ok {
+		t.Fatal("expected findSkill to bridge to aria-native read_skill")
+	}
+	if sk.name != "financial-orchestration" || !strings.Contains(sk.instructions, "financial_quote") {
+		t.Fatalf("unexpected bridged skill: %+v", sk)
+	}
+	if len(sk.allowedTools) != 1 || sk.allowedTools[0] != "read_file" {
+		t.Fatalf("expected allowed_tools [read_file], got %v", sk.allowedTools)
 	}
 }
