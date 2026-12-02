@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -132,10 +133,30 @@ func findSymbolTool(ctx context.Context, s *scope, params map[string]any) toolRe
 	}}
 }
 
+func findNativeBinaryInDir(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	binName := "aria-native"
+	if runtime.GOOS == "windows" {
+		binName = "aria-native.exe"
+	}
+	candidate := filepath.Join(dir, binName)
+	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		return candidate
+	}
+	return ""
+}
+
 func findNativeBinary() string {
 	if configured := strings.TrimSpace(os.Getenv("ARIA_NATIVE_BINARY")); configured != "" {
 		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
 			return configured
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		if sibling := findNativeBinaryInDir(filepath.Dir(exe)); sibling != "" {
+			return sibling
 		}
 	}
 	path, err := exec.LookPath("aria-native")

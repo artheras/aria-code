@@ -130,3 +130,21 @@ func TestNativeFindSymbolBridgeContract(t *testing.T) {
 		t.Fatalf("unexpected definitions: %+v", defs)
 	}
 }
+
+func TestFindNativeBinaryChecksSiblingDir(t *testing.T) {
+	dir := t.TempDir()
+	binName := "aria-native"
+	if runtime.GOOS == "windows" {
+		binName = "aria-native.exe"
+	}
+	target := filepath.Join(dir, binName)
+	if err := os.WriteFile(target, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := findNativeBinaryInDir(dir); got != target {
+		t.Fatalf("expected %q, got %q", target, got)
+	}
+	if got := findNativeBinaryInDir(t.TempDir()); got != "" {
+		t.Fatalf("expected empty string for dir without binary, got %q", got)
+	}
+}
