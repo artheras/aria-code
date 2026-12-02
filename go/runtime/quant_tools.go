@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,8 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-
-	"github.com/artheras/aria-code/go/runtime/quant"
 )
 
 func findQuantBinary() string {
@@ -34,29 +33,85 @@ func findQuantBinary() string {
 	if path, err := exec.LookPath("aria-quant"); err == nil {
 		return path
 	}
+	for _, rel := range []string{
+		filepath.Join("..", "..", "rust", "target", "release", binName),
+		filepath.Join("..", "..", "rust", "target", "debug", binName),
+		filepath.Join("rust", "target", "release", binName),
+		filepath.Join("rust", "target", "debug", binName),
+	} {
+		if info, err := os.Stat(rel); err == nil && !info.IsDir() {
+			if abs, err := filepath.Abs(rel); err == nil {
+				return abs
+			}
+			return rel
+		}
+	}
 	return ""
 }
 
-func runNativeQuantTool(ctx context.Context, subcommand string, payload map[string]any) (map[string]any, bool) {
+func runNativeQuantTool(ctx context.Context, subcommand string, payload map[string]any) (map[string]any, error) {
 	bin := findQuantBinary()
 	if bin == "" {
-		return nil, false
+		return nil, errors.New("aria-quant binary not found; set ARIA_QUANT_BINARY or install aria-quant in PATH")
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return nil, false
+		return nil, err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(runCtx, bin, subcommand, string(raw)).Output()
+	cmd := exec.CommandContext(runCtx, bin, subcommand)
+	cmd.Stdin = bytes.NewReader(raw)
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, false
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
+			return nil, errors.New(strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return nil, fmt.Errorf("aria-quant %s failed: %w", subcommand, err)
 	}
 	var parsed map[string]any
 	if err := json.Unmarshal(out, &parsed); err != nil || parsed == nil {
-		return nil, false
+		return nil, fmt.Errorf("aria-quant %s returned invalid JSON", subcommand)
 	}
-	return parsed, true
+	return parsed, nil
+}
+
+func num(params map[string]any, key string) (float64, bool) {
+	val, exists := params[key]
+	if !exists {
+		return 0, false
+	}
+	return numVal(val)
+}
+
+func numVal(val any) (float64, bool) {
+	switch v := val.(type) {
+	case float64:
+		return v, true
+	case float32:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	default:
+		return 0, false
+	}
+}
+
+func toFloatSlice(v any) []float64 {
+	raw, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]float64, 0, len(raw))
+	for _, item := range raw {
+		if f, ok := numVal(item); ok {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
@@ -70,21 +125,11 @@ func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
 	q, _ := num(params, "q")
 	sigma, _ := num(params, "sigma")
 	if sigma <= 0 {
-		sigma = 0.20 // default 20% vol
+		sigma = 0.20
 	}
 	isCall, _ := params["is_call"].(bool)
 	if _, hasCall := params["is_call"]; !hasCall {
-		isCall = true // default Call
-	}
-
-	spec := quant.OptionSpec{
-		S:      s,
-		K:      k,
-		T:      t,
-		R:      r,
-		Sigma:  sigma,
-		IsCall: isCall,
-		Q:      q,
+		isCall = true
 	}
 
 	specMap := map[string]any{
@@ -96,69 +141,37 @@ func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
 		"sigma":   sigma,
 		"is_call": isCall,
 	}
-	data := map[string]any{"spec": specMap}
-
-	// Prefer Rust `aria-quant` SSOT when available, falling back to Go `quant`.
-	if greeksMap, ok := runNativeQuantTool(ctx, "price", specMap); ok {
-		data["greeks"] = greeksMap
-		data["source"] = "aria-quant"
-		if amer, _ := params["american"].(bool); amer {
-			if amerMap, ok := runNativeQuantTool(ctx, "american", specMap); ok {
-				if ap, ok := amerMap["american_price"]; ok {
-					data["american_price"] = ap
-				}
-			} else {
-				data["american_price"] = quant.PriceAmericanCRR(spec, 500)
-			}
-		}
-		if mktPrice, okMkt := num(params, "market_price"); okMkt && mktPrice > 0 {
-			ivReq := map[string]any{
-				"market_price": mktPrice, "s": s, "k": k, "t": t, "r": r, "q": q, "is_call": isCall,
-			}
-			if ivMap, ok := runNativeQuantTool(ctx, "implied-vol", ivReq); ok {
-				if ivVal, ok := ivMap["implied_volatility"]; ok {
-					data["implied_volatility"] = ivVal
-				}
-			} else if iv, err := quant.ImpliedVolatility(mktPrice, spec); err == nil {
-				data["implied_volatility"] = iv
-			} else {
-				data["implied_volatility_error"] = err.Error()
-			}
-		}
-		return toolResult{Success: true, Data: data}
+	greeksMap, err := runNativeQuantTool(ctx, "price", specMap)
+	if err != nil {
+		return failed(err)
 	}
-
-	// 1. Black-Scholes Greeks (Go fallback)
-	greeks := quant.CalculateGreeks(spec)
-	data["greeks"] = map[string]any{
-		"price": greeks.Price,
-		"delta": greeks.Delta,
-		"gamma": greeks.Gamma,
-		"vega":  greeks.Vega,
-		"theta": greeks.Theta,
-		"rho":   greeks.Rho,
-		"vanna": greeks.Vanna,
-		"volga": greeks.Volga,
+	data := map[string]any{
+		"spec":   specMap,
+		"greeks": greeksMap,
+		"source": "aria-quant",
 	}
-
-	// 2. American option price if requested
 	if amer, _ := params["american"].(bool); amer {
-		data["american_price"] = quant.PriceAmericanCRR(spec, 500)
+		amerMap, err := runNativeQuantTool(ctx, "american", specMap)
+		if err != nil {
+			return failed(err)
+		}
+		if ap, ok := amerMap["american_price"]; ok {
+			data["american_price"] = ap
+		}
 	}
-
-	// 3. Implied volatility if market_price is supplied
 	if mktPrice, okMkt := num(params, "market_price"); okMkt && mktPrice > 0 {
-		if iv, err := quant.ImpliedVolatility(mktPrice, spec); err == nil {
-			data["implied_volatility"] = iv
+		ivReq := map[string]any{
+			"market_price": mktPrice, "s": s, "k": k, "t": t, "r": r, "q": q, "is_call": isCall,
+		}
+		if ivMap, err := runNativeQuantTool(ctx, "implied-vol", ivReq); err == nil {
+			if ivVal, ok := ivMap["implied_volatility"]; ok {
+				data["implied_volatility"] = ivVal
+			}
 		} else {
 			data["implied_volatility_error"] = err.Error()
 		}
 	}
-
-	return toolResult{
-		Success: true,
-		Data:    data,
-	}
+	return toolResult{Success: true, Data: data}
 }
 
 func optimizePortfolioTool(ctx context.Context, params map[string]any) toolResult {
@@ -191,49 +204,23 @@ func optimizePortfolioTool(ctx context.Context, params map[string]any) toolResul
 		}
 	}
 
-	if nativeRes, ok := runNativeQuantTool(ctx, "portfolio", map[string]any{
+	nativeRes, err := runNativeQuantTool(ctx, "portfolio", map[string]any{
 		"assets":     assets,
 		"returns":    returns,
 		"cov_matrix": cov,
-	}); ok {
-		nativeRes["source"] = "aria-quant"
-		return toolResult{Success: true, Data: nativeRes}
+	})
+	if err != nil {
+		return failed(err)
 	}
-
-	rpWeights, errRP := quant.OptimizeRiskParity(cov)
-	if errRP != nil {
-		return failed(errRP)
+	for _, key := range []string{"risk_parity", "minimum_variance"} {
+		if alloc, ok := nativeRes[key].(map[string]any); ok {
+			if ws := toFloatSlice(alloc["weights"]); ws != nil {
+				alloc["weights"] = ws
+			}
+		}
 	}
-	rpVol := quant.PortfolioVolatility(rpWeights, cov)
-	rpRet := quant.PortfolioReturn(rpWeights, returns)
-
-	mvWeights, errMV := quant.OptimizeMinVariance(cov)
-	if errMV != nil {
-		return failed(errMV)
-	}
-	mvVol := quant.PortfolioVolatility(mvWeights, cov)
-	mvRet := quant.PortfolioReturn(mvWeights, returns)
-
-	allocations := map[string]any{
-		"assets": assets,
-		"risk_parity": map[string]any{
-			"weights":             rpWeights,
-			"expected_return":     rpRet,
-			"expected_volatility": rpVol,
-			"sharpe_ratio":        rpRet / mathMax(rpVol, 1e-8),
-		},
-		"minimum_variance": map[string]any{
-			"weights":             mvWeights,
-			"expected_return":     mvRet,
-			"expected_volatility": mvVol,
-			"sharpe_ratio":        mvRet / mathMax(mvVol, 1e-8),
-		},
-	}
-
-	return toolResult{
-		Success: true,
-		Data:    allocations,
-	}
+	nativeRes["source"] = "aria-quant"
+	return toolResult{Success: true, Data: nativeRes}
 }
 
 func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
@@ -241,7 +228,7 @@ func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
 	if !ok || len(barsRaw) == 0 {
 		return failed(errors.New("parameter 'bars' must be a non-empty array of bar objects {date, close, signal, ...}"))
 	}
-	bars := make([]quant.SignalBarInput, 0, len(barsRaw))
+	bars := make([]map[string]any, 0, len(barsRaw))
 	for i, item := range barsRaw {
 		m, ok := item.(map[string]any)
 		if !ok {
@@ -256,147 +243,76 @@ func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
 			dateStr = fmt.Sprintf("bar-%d", i)
 		}
 		openPrice, _ := num(m, "open")
+		if openPrice <= 0 {
+			openPrice = closePrice
+		}
 		highPrice, _ := num(m, "high")
+		if highPrice <= 0 {
+			highPrice = closePrice
+		}
 		lowPrice, _ := num(m, "low")
+		if lowPrice <= 0 {
+			lowPrice = closePrice
+		}
 		vol, _ := num(m, "volume")
 		signal, _ := num(m, "signal")
-		bars = append(bars, quant.SignalBarInput{
-			Date:   dateStr,
-			Open:   openPrice,
-			High:   highPrice,
-			Low:    lowPrice,
-			Close:  closePrice,
-			Volume: vol,
-			Signal: signal,
+		bars = append(bars, map[string]any{
+			"date":   dateStr,
+			"open":   openPrice,
+			"high":   highPrice,
+			"low":    lowPrice,
+			"close":  closePrice,
+			"volume": vol,
+			"signal": signal,
 		})
 	}
 
-	cfg := quant.SignalBacktestConfig{
-		InitialCapital: 100000.0,
-		CommissionBps:  5.0,
-		SlippageBps:    5.0,
-		RiskFreeRate:   0.02,
-		PeriodsPerYear: 252.0,
+	cfg := map[string]any{
+		"initial_capital":  100000.0,
+		"commission_bps":   5.0,
+		"slippage_bps":     5.0,
+		"allow_short":      false,
+		"risk_free_rate":   0.02,
+		"periods_per_year": 252.0,
 	}
 	if capVal, ok := num(params, "initial_capital"); ok && capVal > 0 {
-		cfg.InitialCapital = capVal
+		cfg["initial_capital"] = capVal
 	}
 	if comm, ok := num(params, "commission_bps"); ok && comm >= 0 {
-		cfg.CommissionBps = comm
+		cfg["commission_bps"] = comm
 	}
 	if slip, ok := num(params, "slippage_bps"); ok && slip >= 0 {
-		cfg.SlippageBps = slip
+		cfg["slippage_bps"] = slip
 	}
 	if allowShort, ok := params["allow_short"].(bool); ok {
-		cfg.AllowShort = allowShort
+		cfg["allow_short"] = allowShort
 	}
 	if rf, ok := num(params, "risk_free_rate"); ok {
-		cfg.RiskFreeRate = rf
+		cfg["risk_free_rate"] = rf
 	}
 	if ppy, ok := num(params, "periods_per_year"); ok && ppy > 0 {
-		cfg.PeriodsPerYear = ppy
+		cfg["periods_per_year"] = ppy
 	}
 
-	if nativeRes, ok := runNativeQuantTool(ctx, "backtest", map[string]any{
-		"bars": func() []map[string]any {
-			out := make([]map[string]any, 0, len(bars))
-			for _, b := range bars {
-				op, hi, lo := b.Open, b.High, b.Low
-				if op <= 0 {
-					op = b.Close
-				}
-				if hi <= 0 {
-					hi = b.Close
-				}
-				if lo <= 0 {
-					lo = b.Close
-				}
-				out = append(out, map[string]any{
-					"date": b.Date, "open": op, "high": hi, "low": lo,
-					"close": b.Close, "volume": b.Volume, "signal": b.Signal,
-				})
-			}
-			return out
-		}(),
-		"config": map[string]any{
-			"initial_capital":  cfg.InitialCapital,
-			"commission_bps":   cfg.CommissionBps,
-			"slippage_bps":     cfg.SlippageBps,
-			"allow_short":      cfg.AllowShort,
-			"risk_free_rate":   cfg.RiskFreeRate,
-			"periods_per_year": cfg.PeriodsPerYear,
-		},
-	}); ok {
-		if tt, okTT := nativeRes["total_trades"].(float64); okTT {
-			nativeRes["total_trades"] = int(tt)
+	nativeRes, err := runNativeQuantTool(ctx, "backtest", map[string]any{
+		"bars":   bars,
+		"config": cfg,
+	})
+	if err != nil {
+		return failed(err)
+	}
+	if tt, okTT := nativeRes["total_trades"].(float64); okTT {
+		nativeRes["total_trades"] = int(tt)
+	}
+	if rawTrades, okTr := nativeRes["trades"].([]any); okTr {
+		if len(rawTrades) > 50 {
+			rawTrades = rawTrades[len(rawTrades)-50:]
 		}
-		if rawTrades, okTr := nativeRes["trades"].([]any); okTr {
-			if len(rawTrades) > 50 {
-				rawTrades = rawTrades[len(rawTrades)-50:]
-			}
-			nativeRes["recent_trades"] = rawTrades
-			delete(nativeRes, "trades")
-		}
-		nativeRes["source"] = "aria-quant"
-		return toolResult{Success: true, Data: nativeRes}
+		nativeRes["recent_trades"] = rawTrades
+		delete(nativeRes, "trades")
 	}
-
-	res := quant.RunSignalBacktest(bars, cfg)
-	// Return concise summary + truncated curve/trades if huge to keep LLM context clean
-	maxTrades := 50
-	tradesOut := res.Trades
-	if len(tradesOut) > maxTrades {
-		tradesOut = tradesOut[len(tradesOut)-maxTrades:]
-	}
-	return toolResult{
-		Success: true,
-		Data: map[string]any{
-			"initial_capital":           res.InitialCapital,
-			"final_equity":              res.FinalEquity,
-			"total_return_pct":          res.TotalReturnPct,
-			"annualized_return_pct":     res.AnnualizedReturnPct,
-			"annualized_volatility_pct": res.AnnualizedVolatilityPct,
-			"sharpe_ratio":              res.SharpeRatio,
-			"sortino_ratio":             res.SortinoRatio,
-			"max_drawdown_pct":          res.MaxDrawdownPct,
-			"calmar_ratio":              res.CalmarRatio,
-			"win_rate_pct":              res.WinRatePct,
-			"profit_factor":             res.ProfitFactor,
-			"total_trades":              res.TotalTrades,
-			"total_commission":          res.TotalCommission,
-			"recent_trades":             tradesOut,
-		},
-	}
-}
-
-func num(params map[string]any, key string) (float64, bool) {
-	val, exists := params[key]
-	if !exists {
-		return 0, false
-	}
-	return numVal(val)
-}
-
-func numVal(val any) (float64, bool) {
-	switch v := val.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	default:
-		return 0, false
-	}
-}
-
-func mathMax(a, b float64) float64 {
-	if a > b {
-		return a
-	}
-	return b
+	nativeRes["source"] = "aria-quant"
+	return toolResult{Success: true, Data: nativeRes}
 }
 
 func dcfValuationTool(ctx context.Context, params map[string]any) toolResult {
@@ -426,10 +342,6 @@ func dcfValuationTool(ctx context.Context, params map[string]any) toolResult {
 	if v, ok := num(params, "diluted_shares"); ok {
 		shares = v
 	}
-	var curPx *float64
-	if v, ok := num(params, "current_price"); ok && v > 0 {
-		curPx = &v
-	}
 	payload := map[string]any{
 		"base_fcf":        baseFCF,
 		"growth_rates":    rates,
@@ -438,33 +350,15 @@ func dcfValuationTool(ctx context.Context, params map[string]any) toolResult {
 		"net_debt":        netDebt,
 		"diluted_shares":  shares,
 	}
-	if curPx != nil {
-		payload["current_price"] = *curPx
+	if v, ok := num(params, "current_price"); ok && v > 0 {
+		payload["current_price"] = v
 	}
-	if data, ok := runNativeQuantTool(ctx, "dcf", payload); ok {
-		data["source"] = "aria-quant"
-		return toolResult{Success: true, Data: data}
-	}
-	res, err := quant.DCFValuation(baseFCF, rates, wacc, tg, netDebt, shares, curPx)
+	data, err := runNativeQuantTool(ctx, "dcf", payload)
 	if err != nil {
 		return failed(err)
 	}
-	return toolResult{
-		Success: true,
-		Data: map[string]any{
-			"source":                     "deterministic Gordon-Growth DCF",
-			"projections":                res.Projections,
-			"pv_explicit_fcf":            res.PVExplicitFCF,
-			"terminal_value":             res.TerminalValue,
-			"pv_terminal_value":          res.PVTerminalValue,
-			"terminal_value_share_of_ev": res.TerminalValueShareEV,
-			"enterprise_value":           res.EnterpriseValue,
-			"equity_value":               res.EquityValue,
-			"implied_share_price":        res.ImpliedSharePrice,
-			"upside_vs_current_price":    res.UpsideVsCurrentPrice,
-			"sensitivity_matrix":         res.SensitivityMatrix,
-		},
-	}
+	data["source"] = "aria-quant"
+	return toolResult{Success: true, Data: data}
 }
 
 func riskMetricsTool(ctx context.Context, params map[string]any) toolResult {
@@ -493,50 +387,17 @@ func riskMetricsTool(ctx context.Context, params map[string]any) toolResult {
 	if v, ok := num(params, "risk_free_rate"); ok {
 		rf = v
 	}
-	res, err := quant.CalculateRiskMetrics(series, isReturns, ppy, rf)
+	out, err := runNativeQuantTool(ctx, "risk-metrics", map[string]any{
+		"series":           series,
+		"is_returns":       isReturns,
+		"periods_per_year": ppy,
+		"risk_free_rate":   rf,
+	})
 	if err != nil {
 		return failed(err)
 	}
-	out := map[string]any{
-		"observations":              res.Observations,
-		"total_return_pct":          res.TotalReturnPct,
-		"annualized_return_pct":     res.AnnualizedReturnPct,
-		"annualized_volatility_pct": res.AnnualizedVolPct,
-		"sharpe_ratio":              res.SharpeRatio,
-		"sortino_ratio":             res.SortinoRatio,
-		"max_drawdown_pct":          res.MaxDrawdownPct,
-		"calmar_ratio":              res.CalmarRatio,
-		"historical_var_95_pct":     res.HistoricalVaR95Pct,
-		"historical_cvar_95_pct":    res.HistoricalCVaR95Pct,
-		"historical_var_99_pct":     res.HistoricalVaR99Pct,
-		"historical_cvar_99_pct":    res.HistoricalCVaR99Pct,
-		"parametric_var_95_pct":     res.ParametricVaR95Pct,
-		"parametric_cvar_95_pct":    res.ParametricCVaR95Pct,
-		"monte_carlo_var_95_pct":    res.MonteCarloVaR95Pct,
-		"monte_carlo_cvar_95_pct":   res.MonteCarloCVaR95Pct,
-	}
-	if mcRes, ok := runNativeQuantTool(ctx, "monte-carlo", map[string]any{
-		"s0":        1.0,
-		"r":         res.AnnualizedReturnPct / 100.0,
-		"q":         0.0,
-		"sigma":     res.AnnualizedVolPct / 100.0,
-		"t":         1.0 / ppy,
-		"steps":     1,
-		"num_paths": 5000,
-		"seed":      42,
-	}); ok {
-		if v95, okV := mcRes["var_95"].(float64); okV {
-			out["monte_carlo_var_95_pct"] = v95 * 100.0
-		}
-		if cv95, okCV := mcRes["cvar_95"].(float64); okCV {
-			out["monte_carlo_cvar_95_pct"] = cv95 * 100.0
-		}
-		out["source"] = "aria-quant"
-	}
-	return toolResult{
-		Success: true,
-		Data:    out,
-	}
+	out["source"] = "aria-quant"
+	return toolResult{Success: true, Data: out}
 }
 
 func waccValuationTool(ctx context.Context, params map[string]any) toolResult {
@@ -550,7 +411,7 @@ func waccValuationTool(ctx context.Context, params map[string]any) toolResult {
 	if !okRF || !okBeta || !okERP || !okKD || !okTax || !okEq {
 		return failed(errors.New("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers"))
 	}
-	if data, ok := runNativeQuantTool(ctx, "wacc", map[string]any{
+	data, err := runNativeQuantTool(ctx, "wacc", map[string]any{
 		"risk_free_rate":      rf,
 		"beta":                beta,
 		"equity_risk_premium": erp,
@@ -558,24 +419,12 @@ func waccValuationTool(ctx context.Context, params map[string]any) toolResult {
 		"tax_rate":            tax,
 		"equity_value":        eq,
 		"debt_value":          debt,
-	}); ok {
-		data["source"] = "aria-quant"
-		return toolResult{Success: true, Data: data}
-	}
-	res, err := quant.ComputeWACC(rf, beta, erp, kd, tax, eq, debt)
+	})
 	if err != nil {
 		return failed(err)
 	}
-	return toolResult{
-		Success: true,
-		Data: map[string]any{
-			"cost_of_equity":         res.CostOfEquity,
-			"after_tax_cost_of_debt": res.AfterTaxDebt,
-			"equity_weight":          res.EquityWeight,
-			"debt_weight":            res.DebtWeight,
-			"wacc":                   res.WACC,
-		},
-	}
+	data["source"] = "aria-quant"
+	return toolResult{Success: true, Data: data}
 }
 
 func peerCompsTool(ctx context.Context, params map[string]any) toolResult {
@@ -583,31 +432,6 @@ func peerCompsTool(ctx context.Context, params map[string]any) toolResult {
 	if !ok || len(rawPeers) == 0 {
 		return failed(errors.New("peers must be a non-empty array of objects"))
 	}
-	peers := make([]quant.PeerMultipleInput, 0, len(rawPeers))
-	for _, item := range rawPeers {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		sym, _ := m["symbol"].(string)
-		p := quant.PeerMultipleInput{Symbol: sym}
-		if v, ok := numVal(m["ev_ebitda"]); ok && v > 0 {
-			val := v
-			p.EVEBITDA = &val
-		}
-		if v, ok := numVal(m["pe"]); ok && v > 0 {
-			val := v
-			p.PE = &val
-		}
-		if v, ok := numVal(m["ev_revenue"]); ok && v > 0 {
-			val := v
-			p.EVRevenue = &val
-		}
-		peers = append(peers, p)
-	}
-	targetEBITDA, okEBITDA := num(params, "target_ebitda")
-	targetNI, okNI := num(params, "target_net_income")
-	targetRev, okRev := num(params, "target_revenue")
 	netDebt, _ := num(params, "net_debt")
 	shares := 1.0
 	if v, ok := num(params, "diluted_shares"); ok && v > 0 {
@@ -618,30 +442,19 @@ func peerCompsTool(ctx context.Context, params map[string]any) toolResult {
 		"net_debt":       netDebt,
 		"diluted_shares": shares,
 	}
-	if okEBITDA {
-		payload["target_ebitda"] = targetEBITDA
+	if v, ok := num(params, "target_ebitda"); ok {
+		payload["target_ebitda"] = v
 	}
-	if okNI {
-		payload["target_net_income"] = targetNI
+	if v, ok := num(params, "target_net_income"); ok {
+		payload["target_net_income"] = v
 	}
-	if okRev {
-		payload["target_revenue"] = targetRev
+	if v, ok := num(params, "target_revenue"); ok {
+		payload["target_revenue"] = v
 	}
-	if data, ok := runNativeQuantTool(ctx, "peer-comps", payload); ok {
-		data["source"] = "aria-quant"
-		return toolResult{Success: true, Data: data}
-	}
-	res, err := quant.PeerCompsValuation(peers, targetEBITDA, targetNI, targetRev, netDebt, shares)
+	data, err := runNativeQuantTool(ctx, "peer-comps", payload)
 	if err != nil {
 		return failed(err)
 	}
-	return toolResult{
-		Success: true,
-		Data: map[string]any{
-			"peer_count": res.PeerCount,
-			"ev_ebitda":  res.EVEBITDA,
-			"pe":         res.PE,
-			"ev_revenue": res.EVRevenue,
-		},
-	}
+	data["source"] = "aria-quant"
+	return toolResult{Success: true, Data: data}
 }

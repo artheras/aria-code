@@ -1,10 +1,11 @@
 use aria_quant::{
-    calculate_greeks, check_order_compliance, compute_wacc, dcf_valuation, implied_volatility,
-    optimize_min_variance, optimize_risk_parity, peer_comps_valuation, portfolio_return,
-    portfolio_volatility, price_american_crr, run_backtest, simulate_gbm_parallel,
-    validate_point_in_time, validate_research_backtest, BacktestRequest, DCFInput,
-    MonteCarloConfig, OptionSpec, PeerCompsInput, PitCheckRequest, PortfolioAllocation,
-    PortfolioInput, ResearchValidationRequest, RiskPolicy, WACCInput,
+    calculate_greeks, calculate_risk_metrics, check_order_compliance, compute_wacc, dcf_valuation,
+    implied_volatility, optimize_min_variance, optimize_risk_parity, peer_comps_valuation,
+    portfolio_return, portfolio_volatility, price_american_crr, run_backtest, run_engine_backtest,
+    simulate_gbm_parallel, validate_point_in_time, validate_research_backtest, BacktestRequest,
+    DCFInput, EngineBacktestRequest, MonteCarloConfig, OptionSpec, PeerCompsInput, PitCheckRequest,
+    PortfolioAllocation, PortfolioInput, ResearchValidationRequest, RiskMetricsInput, RiskPolicy,
+    WACCInput,
 };
 use std::env;
 use std::io::{self, Read};
@@ -299,6 +300,38 @@ fn main() {
                 Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
                 Err(e) => {
                     eprintln!("Peer comps error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "strategy-backtest" => {
+            let req: EngineBacktestRequest = match serde_json::from_str(&raw_json) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("Invalid EngineBacktestRequest JSON: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            match run_engine_backtest(&req) {
+                Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                Err(e) => {
+                    eprintln!("Strategy backtest error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "risk-metrics" => {
+            let req: RiskMetricsInput = match serde_json::from_str(&raw_json) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("Invalid RiskMetricsInput JSON: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            match calculate_risk_metrics(&req) {
+                Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                Err(e) => {
+                    eprintln!("Risk metrics error: {}", e);
                     std::process::exit(1);
                 }
             }

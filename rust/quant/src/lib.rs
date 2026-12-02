@@ -1,6 +1,7 @@
 pub mod backtest;
 pub mod binomial_tree;
 pub mod black_scholes;
+pub mod engine_backtest;
 pub mod implied_vol;
 pub mod monte_carlo;
 pub mod pit;
@@ -14,6 +15,10 @@ pub use backtest::{
 };
 pub use binomial_tree::price_american_crr;
 pub use black_scholes::{calculate_greeks, norm_cdf, norm_pdf, Greeks, OptionSpec};
+pub use engine_backtest::{
+    run_engine_backtest, EngineBacktestRequest, EngineBacktestResult, EngineBar, EngineMetrics,
+    EnginePoint, EngineSeries, EngineTrade,
+};
 pub use implied_vol::implied_volatility;
 pub use monte_carlo::{simulate_gbm_parallel, MonteCarloConfig, MonteCarloResult};
 pub use pit::{validate_point_in_time, PitCheckRequest, PitCheckResult};
@@ -27,9 +32,9 @@ pub use validation::{
     validate_research_backtest, ResearchValidationReport, ResearchValidationRequest,
 };
 pub use valuation::{
-    compute_wacc, dcf_valuation, peer_comps_valuation, DCFInput, DCFProjection, DCFResult,
-    DCFSensitivityCell, MultipleValuation, PeerCompsInput, PeerCompsResult, PeerEntry, WACCInput,
-    WACCResult,
+    calculate_risk_metrics, compute_wacc, dcf_valuation, peer_comps_valuation, DCFInput,
+    DCFProjection, DCFResult, DCFSensitivityCell, MultipleValuation, PeerCompsInput,
+    PeerCompsResult, PeerEntry, RiskMetricsInput, RiskMetricsResult, WACCInput, WACCResult,
 };
 
 #[cfg(test)]

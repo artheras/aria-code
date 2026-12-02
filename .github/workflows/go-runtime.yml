@@ -140,6 +140,8 @@ jobs:
           cargo build --release --locked
       - name: Format, vet and race tests
         working-directory: go/runtime
+        env:
+          ARIA_QUANT_BINARY: ${{ github.workspace }}/rust/target/release/aria-quant${{ matrix.os == 'windows-latest' && '.exe' || '' }}
         run: |
           log="$RUNNER_TEMP/go-checks.log"
           annotate() { "$GITHUB_WORKSPACE/.github/scripts/annotate-failure.sh" "$1" "$log"; exit 1; }
@@ -157,6 +159,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/src
           ARIA_GO_RUNTIME_BINARY: ${{ runner.temp }}/aria-runtime${{ matrix.os == 'windows-latest' && '.exe' || '' }}
           ARIA_NATIVE_BINARY: ${{ github.workspace }}/rust/target/release/aria-native${{ matrix.os == 'windows-latest' && '.exe' || '' }}
+          ARIA_QUANT_BINARY: ${{ github.workspace }}/rust/target/release/aria-quant${{ matrix.os == 'windows-latest' && '.exe' || '' }}
         run: |
           python -m pip install pytest pytest-timeout PyYAML pyte httpx
           python -m pip install --no-deps -e "$GITHUB_WORKSPACE/vendor/erp-service"

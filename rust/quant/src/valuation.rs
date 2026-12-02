@@ -1,3 +1,5 @@
+use crate::black_scholes::norm_pdf;
+use crate::monte_carlo::{simulate_gbm_parallel, MonteCarloConfig};
 use serde::{Deserialize, Serialize};
 
 fn round_to(val: f64, decimals: i32) -> f64 {
@@ -417,6 +419,178 @@ pub fn peer_comps_valuation(input: &PeerCompsInput) -> Result<PeerCompsResult, S
             input.net_debt,
             input.diluted_shares,
         ),
+    })
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RiskMetricsInput {
+    pub series: Vec<f64>,
+    #[serde(default)]
+    pub is_returns: bool,
+    #[serde(default = "default_ppy")]
+    pub periods_per_year: f64,
+    #[serde(default = "default_rf")]
+    pub risk_free_rate: f64,
+}
+
+fn default_ppy() -> f64 {
+    252.0
+}
+
+fn default_rf() -> f64 {
+    0.02
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RiskMetricsResult {
+    pub observations: usize,
+    pub total_return_pct: f64,
+    pub annualized_return_pct: f64,
+    pub annualized_volatility_pct: f64,
+    pub sharpe_ratio: f64,
+    pub sortino_ratio: f64,
+    pub max_drawdown_pct: f64,
+    pub calmar_ratio: f64,
+    pub historical_var_95_pct: f64,
+    pub historical_cvar_95_pct: f64,
+    pub historical_var_99_pct: f64,
+    pub historical_cvar_99_pct: f64,
+    pub parametric_var_95_pct: f64,
+    pub parametric_cvar_95_pct: f64,
+    pub monte_carlo_var_95_pct: f64,
+    pub monte_carlo_cvar_95_pct: f64,
+}
+
+fn historical_var_cvar(sorted_returns: &[f64], alpha: f64) -> (f64, f64) {
+    if sorted_returns.is_empty() {
+        return (0.0, 0.0);
+    }
+    let idx =
+        ((alpha * sorted_returns.len() as f64).floor() as usize).min(sorted_returns.len() - 1);
+    let var = -sorted_returns[idx];
+    let tail = &sorted_returns[..=idx];
+    let cvar = -(tail.iter().sum::<f64>() / tail.len() as f64);
+    (var.max(0.0), cvar.max(0.0))
+}
+
+pub fn calculate_risk_metrics(input: &RiskMetricsInput) -> Result<RiskMetricsResult, String> {
+    if input.series.len() < 2 {
+        return Err("at least 2 observations are required".to_string());
+    }
+    let ppy = if input.periods_per_year > 0.0 {
+        input.periods_per_year
+    } else {
+        252.0
+    };
+
+    let returns: Vec<f64> = if input.is_returns {
+        input.series.clone()
+    } else {
+        let mut r = Vec::with_capacity(input.series.len() - 1);
+        for i in 1..input.series.len() {
+            if input.series[i - 1] <= 0.0 {
+                return Err("equity_curve values must be positive".to_string());
+            }
+            r.push(input.series[i] / input.series[i - 1] - 1.0);
+        }
+        r
+    };
+
+    let n = returns.len();
+    let mut equity = 1.0_f64;
+    let mut peak = 1.0_f64;
+    let mut max_dd = 0.0_f64;
+    for &r in &returns {
+        equity *= 1.0 + r;
+        if equity > peak {
+            peak = equity;
+        }
+        let dd = (peak - equity) / peak;
+        if dd > max_dd {
+            max_dd = dd;
+        }
+    }
+
+    let total_ret = equity - 1.0;
+    let years = (n as f64) / ppy;
+    let ann_ret = if years > 0.0 && equity > 0.0 {
+        equity.powf(1.0 / years) - 1.0
+    } else {
+        0.0
+    };
+
+    let mean = returns.iter().sum::<f64>() / (n as f64);
+    let var = if n > 1 {
+        returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / ((n - 1) as f64)
+    } else {
+        0.0
+    };
+    let std_dev = var.sqrt();
+    let ann_vol = std_dev * ppy.sqrt();
+
+    let rf_period = input.risk_free_rate / ppy;
+    let sharpe = if ann_vol > 0.0 {
+        (ann_ret - input.risk_free_rate) / ann_vol
+    } else {
+        0.0
+    };
+
+    let downside_sq: f64 = returns
+        .iter()
+        .map(|&r| {
+            let d = r - rf_period;
+            if d < 0.0 {
+                d * d
+            } else {
+                0.0
+            }
+        })
+        .sum();
+    let downside_dev = (downside_sq / (n as f64)).sqrt() * ppy.sqrt();
+    let sortino = if downside_dev > 0.0 {
+        (ann_ret - input.risk_free_rate) / downside_dev
+    } else {
+        0.0
+    };
+    let calmar = if max_dd > 0.0 { ann_ret / max_dd } else { 0.0 };
+
+    let mut sorted = returns.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let (h_var_95, h_cvar_95) = historical_var_cvar(&sorted, 0.05);
+    let (h_var_99, h_cvar_99) = historical_var_cvar(&sorted, 0.01);
+
+    let z95 = 1.6448536269514722_f64;
+    let p_var_95 = (-(mean - z95 * std_dev)).max(0.0);
+    let p_cvar_95 = (-(mean - std_dev * norm_pdf(z95) / 0.05)).max(0.0);
+
+    let mc = simulate_gbm_parallel(&MonteCarloConfig {
+        s0: 1.0,
+        r: ann_ret,
+        q: 0.0,
+        sigma: ann_vol,
+        t: 1.0 / ppy,
+        steps: 1,
+        num_paths: 5000,
+        seed: Some(42),
+    });
+
+    Ok(RiskMetricsResult {
+        observations: n,
+        total_return_pct: round_to(total_ret * 100.0, 2),
+        annualized_return_pct: round_to(ann_ret * 100.0, 2),
+        annualized_volatility_pct: round_to(ann_vol * 100.0, 2),
+        sharpe_ratio: round_to(sharpe, 3),
+        sortino_ratio: round_to(sortino, 3),
+        max_drawdown_pct: round_to(max_dd * 100.0, 2),
+        calmar_ratio: round_to(calmar, 3),
+        historical_var_95_pct: round_to(h_var_95 * 100.0, 2),
+        historical_cvar_95_pct: round_to(h_cvar_95 * 100.0, 2),
+        historical_var_99_pct: round_to(h_var_99 * 100.0, 2),
+        historical_cvar_99_pct: round_to(h_cvar_99 * 100.0, 2),
+        parametric_var_95_pct: round_to(p_var_95 * 100.0, 2),
+        parametric_cvar_95_pct: round_to(p_cvar_95 * 100.0, 2),
+        monte_carlo_var_95_pct: round_to(mc.var_95 * 100.0, 2),
+        monte_carlo_cvar_95_pct: round_to(mc.cvar_95 * 100.0, 2),
     })
 }
 

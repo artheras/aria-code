@@ -6,8 +6,6 @@ import (
 	"os"
 	"reflect"
 	"testing"
-
-	"github.com/artheras/aria-code/go/runtime/quant"
 )
 
 func TestBacktestParityFixturesFromExistingPythonEngine(t *testing.T) {
@@ -16,9 +14,9 @@ func TestBacktestParityFixturesFromExistingPythonEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fixtures []struct {
-		Name     string        `json:"name"`
-		Input    backtestInput `json:"input"`
-		Expected quant.Result  `json:"expected"`
+		Name     string         `json:"name"`
+		Input    backtestInput  `json:"input"`
+		Expected backtestResult `json:"expected"`
 	}
 	if err := json.Unmarshal(body, &fixtures); err != nil {
 		t.Fatal(err)
