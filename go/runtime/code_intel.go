@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -601,23 +602,9 @@ func formatDiagnostics(result toolResult) string {
 		}
 		b.WriteString(file)
 		b.WriteByte(':')
-		b.WriteString(itoa(line))
+		b.WriteString(strconv.Itoa(line))
 		b.WriteString(": ")
 		b.WriteString(message)
 	}
 	return b.String()
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var digits [12]byte
-	i := len(digits)
-	for n > 0 {
-		i--
-		digits[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(digits[i:])
 }
