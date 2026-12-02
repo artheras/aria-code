@@ -37,7 +37,7 @@ Usage:
   aria-native physical [jsonl|agent-jsonl|mcp|serve --listen 127.0.0.1:8765]
   aria-native mcp-tools PROGRAM [ARGS...]
   aria-native mcp-serve [--allow-write] [--http ADDR]
-  aria-native proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N]
+  aria-native proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N] [--print-config TARGET]
   aria-native [-C DIR] pack init [DIR] [--name NAME] [--category coding|logistics|finance|custom]
   aria-native [-C DIR] pack create [DIR] --idea TEXT [--name NAME] [--category CAT]
   aria-native [-C DIR] pack validate|test [PATH] [--json]
@@ -214,6 +214,7 @@ enum Mode {
         upstream: Option<String>,
         max_tokens: Option<usize>,
         keep_recent: Option<usize>,
+        print_config: Option<String>,
     },
     Pack(PackAction),
     Export {
@@ -497,7 +498,8 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 let mut upstream: Option<String> = None;
                 let mut max_tokens: Option<usize> = None;
                 let mut keep_recent: Option<usize> = None;
-                let usage = "Usage: proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N]";
+                let mut print_config: Option<String> = None;
+                let usage = "Usage: proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N] [--print-config claude|cursor|cline|openai|all]";
                 while let Some(arg) = args.next() {
                     match arg.to_str() {
                         Some("--listen") => listen = Some(utf8(args.next(), usage)?),
@@ -510,6 +512,9 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                             let val = utf8(args.next(), usage)?;
                             keep_recent = Some(val.parse::<usize>().map_err(|_| usage)?);
                         }
+                        Some("--print-config") => {
+                            print_config = Some(utf8(args.next(), usage)?);
+                        }
                         _ => return Err(usage.into()),
                     }
                 }
@@ -518,6 +523,7 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     upstream,
                     max_tokens,
                     keep_recent,
+                    print_config,
                 };
             }
             Some("pack") => {
@@ -1325,6 +1331,7 @@ fn run(options: Options) -> Result<i32, String> {
             upstream,
             max_tokens,
             keep_recent,
+            print_config,
         } => {
             let mut cfg = engine::proxy::ProxyConfig::default();
             if let Some(l) = listen {
@@ -1338,6 +1345,13 @@ fn run(options: Options) -> Result<i32, String> {
             }
             if let Some(k) = keep_recent {
                 cfg.keep_recent = k;
+            }
+            if let Some(target) = print_config {
+                println!(
+                    "{}",
+                    engine::proxy::render_client_config(&target, &cfg.listen)?
+                );
+                return Ok(0);
             }
             engine::proxy::serve_proxy(&cfg)?;
             Ok(0)

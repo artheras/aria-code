@@ -4,6 +4,14 @@ All notable changes to Aria Code are documented here.
 
 ---
 
+## [Unreleased]
+
+- feat(proxy): add `aria-native proxy` OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) context-hygiene proxy with stale tool-result eviction, oversized single-output head+tail guard, real-time SSE streaming, `GET /stats`, and `--print-config claude|cursor|cline|openai|all`
+- feat(mcp-serve): add cross-platform clean-slate handoff tools (`save_context_handoff`, `get_clean_handoff`) and OAuth 2.1 PKCE (`S256`) HTTP endpoints (`/.well-known/oauth-authorization-server`, `/oauth/authorize`, `/oauth/token`)
+- feat(native): expose top-level `aria-native doctor [--json] [--network]` and expand `/eval run coding` to 11 deterministic Coding Agent regression cases
+- feat(ssot): converge Go `code_intel.go` (`findSymbolTool`), `git_tools.go` (`gitStatusTool`, `gitDiffTool`), `search.go` (`fileGlob`, `searchCode`), and `files.go` (`fileList`) onto `aria-native` as the Rust single source of truth, backed by shared `tests/fixtures/stale_eviction_contract.json`
+- feat(bots): add per-chat multi-turn session resume and `/new` / `/reset` commands to `telegram_bot.py`
+
 ## [0.170.0] — 2026-11-26
 
 - Fix native CLI mascot/version/theme fields, worker CLI/help routing, and transient MCP 503 retries
