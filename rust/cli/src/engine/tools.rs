@@ -884,6 +884,122 @@ pub fn find_symbol_structured(workspace: &Path, symbol: &str) -> Result<Value, S
     }))
 }
 
+fn infer_graph_language(rel: &str) -> &'static str {
+    let lower = rel.to_ascii_lowercase();
+    if lower.ends_with(".py") {
+        "python"
+    } else if lower.ends_with(".go") {
+        "go"
+    } else if lower.ends_with(".rs") {
+        "rust"
+    } else if lower.ends_with(".ts")
+        || lower.ends_with(".tsx")
+        || lower.ends_with(".js")
+        || lower.ends_with(".jsx")
+        || lower.ends_with(".mjs")
+        || lower.ends_with(".cjs")
+    {
+        "javascript"
+    } else {
+        ""
+    }
+}
+
+fn is_test_path(rel: &str) -> bool {
+    let norm = rel.replace('\\', "/").to_ascii_lowercase();
+    let base = norm.rsplit('/').next().unwrap_or(&norm);
+    norm.starts_with("tests/")
+        || norm.contains("/tests/")
+        || base.starts_with("test_")
+        || base.ends_with("_test.py")
+        || base.ends_with("_test.go")
+        || base.ends_with(".test.ts")
+        || base.ends_with(".test.js")
+        || base.ends_with(".spec.ts")
+        || base.ends_with(".spec.js")
+}
+
+/// Structured cross-file impact analysis used as the Rust SSOT for `index impact`.
+pub fn impact_structured(workspace: &Path, paths: &[String]) -> Result<Value, String> {
+    let base = workspace.canonicalize().map_err(|e| e.to_string())?;
+    let all_files = list_files(workspace, ".", 1000)?;
+    let files: Vec<(String, String)> = all_files
+        .into_iter()
+        .filter_map(|rel| {
+            let lang = infer_graph_language(&rel);
+            (!lang.is_empty()).then(|| (rel, lang.to_owned()))
+        })
+        .collect();
+    let parse: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let resolved = aria_graph::resolve(&aria_graph::Request {
+        root: base.to_string_lossy().into_owned(),
+        files: files.clone(),
+        parse,
+    });
+
+    let mut importers: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for (src, deps) in resolved.imports {
+        for dep in deps {
+            importers.entry(dep).or_default().push(src.clone());
+        }
+    }
+
+    let mut roots: Vec<String> = Vec::new();
+    for raw in paths {
+        let trimmed = raw.trim().replace('\\', "/");
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = trimmed.strip_prefix("./").unwrap_or(&trimmed).to_owned();
+        if !roots.contains(&norm) {
+            roots.push(norm);
+        }
+    }
+
+    let mut direct: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut visited: std::collections::BTreeSet<String> = roots.iter().cloned().collect();
+    let mut frontier = roots.clone();
+    for hop in 0..2 {
+        let mut next = Vec::new();
+        for node in frontier {
+            if let Some(users) = importers.get(&node) {
+                for u in users {
+                    if hop == 0 && !roots.contains(u) {
+                        direct.insert(u.clone());
+                    }
+                    if visited.insert(u.clone()) {
+                        next.push(u.clone());
+                    }
+                }
+            }
+        }
+        frontier = next;
+        if frontier.is_empty() {
+            break;
+        }
+    }
+
+    let tests: Vec<String> = visited
+        .iter()
+        .filter(|p| is_test_path(p))
+        .cloned()
+        .collect();
+    let direct_vec: Vec<String> = direct.into_iter().collect();
+    let summary = format!(
+        "impact: {} changed, {} direct, {} tests",
+        roots.len(),
+        direct_vec.len(),
+        tests.len()
+    );
+    Ok(json!({
+        "paths": roots,
+        "direct": direct_vec,
+        "tests": tests,
+        "impact_summary": summary,
+    }))
+}
+
 /// Run the workspace's detected test/verification command (Cargo, pytest, npm, or Go).
 pub fn verify_workspace(workspace: &Path, target: Option<&str>) -> Result<Value, String> {
     let base = workspace
@@ -2473,5 +2589,27 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Run cargo test first."));
+    }
+
+    #[test]
+    fn impact_structured_finds_importing_test_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("pricing.py"), "def quote(): return 1\n").unwrap();
+        fs::create_dir_all(dir.path().join("tests")).unwrap();
+        fs::write(
+            dir.path().join("tests/test_pricing.py"),
+            "import pricing\ndef test_q(): assert pricing.quote() == 1\n",
+        )
+        .unwrap();
+
+        let res = impact_structured(dir.path(), &["pricing.py".into()]).unwrap();
+        let tests = res["tests"].as_array().unwrap();
+        assert!(tests
+            .iter()
+            .any(|v| v.as_str() == Some("tests/test_pricing.py")));
+        assert!(res["impact_summary"]
+            .as_str()
+            .unwrap()
+            .contains("impact: 1 changed"));
     }
 }

@@ -95,6 +95,7 @@ enum IndexKind {
     Symbols,
     Changes,
     FindSymbol,
+    Impact,
 }
 
 #[derive(Debug)]
@@ -316,8 +317,9 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                         Some("symbols") => IndexKind::Symbols,
                         Some("changes") => IndexKind::Changes,
                         Some("find-symbol") => IndexKind::FindSymbol,
+                        Some("impact") => IndexKind::Impact,
                         _ => return Err(
-                            "index requires a subcommand: imports, symbols, changes or find-symbol"
+                            "index requires a subcommand: imports, symbols, changes, find-symbol or impact"
                                 .into(),
                         ),
                     };
@@ -1315,6 +1317,20 @@ fn run(options: Options) -> Result<i32, String> {
                     let req: serde_json::Value = serde_json::from_str(&raw).map_err(invalid)?;
                     let sym = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let res = engine::tools::find_symbol_structured(&options.workspace, sym)?;
+                    serde_json::to_string(&res)
+                }
+                IndexKind::Impact => {
+                    let req: serde_json::Value = serde_json::from_str(&raw).map_err(invalid)?;
+                    let paths: Vec<String> = req
+                        .get("paths")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| item.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let res = engine::tools::impact_structured(&options.workspace, &paths)?;
                     serde_json::to_string(&res)
                 }
             }
@@ -2340,6 +2356,10 @@ mod tests {
         assert!(matches!(
             options(&["index", "changes"]).unwrap().mode,
             Mode::Index(IndexKind::Changes)
+        ));
+        assert!(matches!(
+            options(&["index", "impact"]).unwrap().mode,
+            Mode::Index(IndexKind::Impact)
         ));
     }
     #[test]

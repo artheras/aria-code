@@ -1,13 +1,43 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+func nativeImpactSummary(ctx context.Context, workspace string, paths []string) (string, []string, bool) {
+	bin := findNativeBinary()
+	if bin == "" || len(paths) == 0 {
+		return "", nil, false
+	}
+	payload, err := json.Marshal(map[string]any{"paths": paths})
+	if err != nil {
+		return "", nil, false
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, "-C", workspace, "index", "impact")
+	cmd.Stdin = bytes.NewReader(payload)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", nil, false
+	}
+	var parsed struct {
+		ImpactSummary string   `json:"impact_summary"`
+		Tests         []string `json:"tests"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil || strings.TrimSpace(parsed.ImpactSummary) == "" {
+		return "", nil, false
+	}
+	return parsed.ImpactSummary, parsed.Tests, true
+}
 
 // verifyChangesTool inspects affected symbols/files via the project graph,
 // infers targeted verification commands, runs them with a bounded timeout,
@@ -28,14 +58,19 @@ func verifyChangesTool(ctx context.Context, s scope, params map[string]any) tool
 	var impactSummary string
 	var affectedTests []string
 	if len(paths) > 0 {
-		g := loadCachedProjectGraph(s.workspace)
-		if g == nil {
-			g, _ = buildProjectGraph(ctx, s.workspace)
-		}
-		if g != nil {
-			imp := g.impact(paths)
-			impactSummary = imp.reportLine()
-			affectedTests = imp.tests
+		if summary, tests, ok := nativeImpactSummary(ctx, s.workspace, paths); ok {
+			impactSummary = summary
+			affectedTests = tests
+		} else {
+			g := loadCachedProjectGraph(s.workspace)
+			if g == nil {
+				g, _ = buildProjectGraph(ctx, s.workspace)
+			}
+			if g != nil {
+				imp := g.impact(paths)
+				impactSummary = imp.reportLine()
+				affectedTests = imp.tests
+			}
 		}
 	}
 
