@@ -2,11 +2,62 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
 
 	"github.com/artheras/aria-code/go/runtime/quant"
 )
+
+func findQuantBinary() string {
+	if configured := strings.TrimSpace(os.Getenv("ARIA_QUANT_BINARY")); configured != "" {
+		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
+			return configured
+		}
+	}
+	binName := "aria-quant"
+	if runtime.GOOS == "windows" {
+		binName = "aria-quant.exe"
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), binName)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	if path, err := exec.LookPath("aria-quant"); err == nil {
+		return path
+	}
+	return ""
+}
+
+func runNativeQuantTool(ctx context.Context, subcommand string, payload map[string]any) (map[string]any, bool) {
+	bin := findQuantBinary()
+	if bin == "" {
+		return nil, false
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(runCtx, bin, subcommand, string(raw)).Output()
+	if err != nil {
+		return nil, false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil || parsed == nil {
+		return nil, false
+	}
+	return parsed, true
+}
 
 func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
 	s, okS := num(params, "s")
@@ -36,19 +87,48 @@ func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
 		Q:      q,
 	}
 
-	data := map[string]any{
-		"spec": map[string]any{
-			"s":       s,
-			"k":       k,
-			"t":       t,
-			"r":       r,
-			"q":       q,
-			"sigma":   sigma,
-			"is_call": isCall,
-		},
+	specMap := map[string]any{
+		"s":       s,
+		"k":       k,
+		"t":       t,
+		"r":       r,
+		"q":       q,
+		"sigma":   sigma,
+		"is_call": isCall,
+	}
+	data := map[string]any{"spec": specMap}
+
+	// Prefer Rust `aria-quant` SSOT when available, falling back to Go `quant`.
+	if greeksMap, ok := runNativeQuantTool(ctx, "price", specMap); ok {
+		data["greeks"] = greeksMap
+		data["source"] = "aria-quant"
+		if amer, _ := params["american"].(bool); amer {
+			if amerMap, ok := runNativeQuantTool(ctx, "american", specMap); ok {
+				if ap, ok := amerMap["american_price"]; ok {
+					data["american_price"] = ap
+				}
+			} else {
+				data["american_price"] = quant.PriceAmericanCRR(spec, 500)
+			}
+		}
+		if mktPrice, okMkt := num(params, "market_price"); okMkt && mktPrice > 0 {
+			ivReq := map[string]any{
+				"market_price": mktPrice, "s": s, "k": k, "t": t, "r": r, "q": q, "is_call": isCall,
+			}
+			if ivMap, ok := runNativeQuantTool(ctx, "implied-vol", ivReq); ok {
+				if ivVal, ok := ivMap["implied_volatility"]; ok {
+					data["implied_volatility"] = ivVal
+				}
+			} else if iv, err := quant.ImpliedVolatility(mktPrice, spec); err == nil {
+				data["implied_volatility"] = iv
+			} else {
+				data["implied_volatility_error"] = err.Error()
+			}
+		}
+		return toolResult{Success: true, Data: data}
 	}
 
-	// 1. Black-Scholes Greeks
+	// 1. Black-Scholes Greeks (Go fallback)
 	greeks := quant.CalculateGreeks(spec)
 	data["greeks"] = map[string]any{
 		"price": greeks.Price,
@@ -109,6 +189,15 @@ func optimizePortfolioTool(ctx context.Context, params map[string]any) toolResul
 			cVal, _ := numVal(rowRaw[j])
 			cov[i][j] = cVal
 		}
+	}
+
+	if nativeRes, ok := runNativeQuantTool(ctx, "portfolio", map[string]any{
+		"assets":     assets,
+		"returns":    returns,
+		"cov_matrix": cov,
+	}); ok {
+		nativeRes["source"] = "aria-quant"
+		return toolResult{Success: true, Data: nativeRes}
 	}
 
 	rpWeights, errRP := quant.OptimizeRiskParity(cov)
@@ -206,6 +295,50 @@ func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
 	}
 	if ppy, ok := num(params, "periods_per_year"); ok && ppy > 0 {
 		cfg.PeriodsPerYear = ppy
+	}
+
+	if nativeRes, ok := runNativeQuantTool(ctx, "backtest", map[string]any{
+		"bars": func() []map[string]any {
+			out := make([]map[string]any, 0, len(bars))
+			for _, b := range bars {
+				op, hi, lo := b.Open, b.High, b.Low
+				if op <= 0 {
+					op = b.Close
+				}
+				if hi <= 0 {
+					hi = b.Close
+				}
+				if lo <= 0 {
+					lo = b.Close
+				}
+				out = append(out, map[string]any{
+					"date": b.Date, "open": op, "high": hi, "low": lo,
+					"close": b.Close, "volume": b.Volume, "signal": b.Signal,
+				})
+			}
+			return out
+		}(),
+		"config": map[string]any{
+			"initial_capital":  cfg.InitialCapital,
+			"commission_bps":   cfg.CommissionBps,
+			"slippage_bps":     cfg.SlippageBps,
+			"allow_short":      cfg.AllowShort,
+			"risk_free_rate":   cfg.RiskFreeRate,
+			"periods_per_year": cfg.PeriodsPerYear,
+		},
+	}); ok {
+		if tt, okTT := nativeRes["total_trades"].(float64); okTT {
+			nativeRes["total_trades"] = int(tt)
+		}
+		if rawTrades, okTr := nativeRes["trades"].([]any); okTr {
+			if len(rawTrades) > 50 {
+				rawTrades = rawTrades[len(rawTrades)-50:]
+			}
+			nativeRes["recent_trades"] = rawTrades
+			delete(nativeRes, "trades")
+		}
+		nativeRes["source"] = "aria-quant"
+		return toolResult{Success: true, Data: nativeRes}
 	}
 
 	res := quant.RunSignalBacktest(bars, cfg)
@@ -319,7 +452,7 @@ func dcfValuationTool(_ context.Context, params map[string]any) toolResult {
 	}
 }
 
-func riskMetricsTool(_ context.Context, params map[string]any) toolResult {
+func riskMetricsTool(ctx context.Context, params map[string]any) toolResult {
 	isReturns := false
 	rawSeries, ok := params["equity_curve"].([]any)
 	if !ok || len(rawSeries) == 0 {
@@ -349,26 +482,45 @@ func riskMetricsTool(_ context.Context, params map[string]any) toolResult {
 	if err != nil {
 		return failed(err)
 	}
+	out := map[string]any{
+		"observations":              res.Observations,
+		"total_return_pct":          res.TotalReturnPct,
+		"annualized_return_pct":     res.AnnualizedReturnPct,
+		"annualized_volatility_pct": res.AnnualizedVolPct,
+		"sharpe_ratio":              res.SharpeRatio,
+		"sortino_ratio":             res.SortinoRatio,
+		"max_drawdown_pct":          res.MaxDrawdownPct,
+		"calmar_ratio":              res.CalmarRatio,
+		"historical_var_95_pct":     res.HistoricalVaR95Pct,
+		"historical_cvar_95_pct":    res.HistoricalCVaR95Pct,
+		"historical_var_99_pct":     res.HistoricalVaR99Pct,
+		"historical_cvar_99_pct":    res.HistoricalCVaR99Pct,
+		"parametric_var_95_pct":     res.ParametricVaR95Pct,
+		"parametric_cvar_95_pct":    res.ParametricCVaR95Pct,
+		"monte_carlo_var_95_pct":    res.MonteCarloVaR95Pct,
+		"monte_carlo_cvar_95_pct":   res.MonteCarloCVaR95Pct,
+	}
+	if mcRes, ok := runNativeQuantTool(ctx, "monte-carlo", map[string]any{
+		"s0":        1.0,
+		"r":         res.AnnualizedReturnPct / 100.0,
+		"q":         0.0,
+		"sigma":     res.AnnualizedVolPct / 100.0,
+		"t":         1.0 / ppy,
+		"steps":     1,
+		"num_paths": 5000,
+		"seed":      42,
+	}); ok {
+		if v95, okV := mcRes["var_95"].(float64); okV {
+			out["monte_carlo_var_95_pct"] = v95 * 100.0
+		}
+		if cv95, okCV := mcRes["cvar_95"].(float64); okCV {
+			out["monte_carlo_cvar_95_pct"] = cv95 * 100.0
+		}
+		out["source"] = "aria-quant"
+	}
 	return toolResult{
 		Success: true,
-		Data: map[string]any{
-			"observations":              res.Observations,
-			"total_return_pct":          res.TotalReturnPct,
-			"annualized_return_pct":     res.AnnualizedReturnPct,
-			"annualized_volatility_pct": res.AnnualizedVolPct,
-			"sharpe_ratio":              res.SharpeRatio,
-			"sortino_ratio":             res.SortinoRatio,
-			"max_drawdown_pct":          res.MaxDrawdownPct,
-			"calmar_ratio":              res.CalmarRatio,
-			"historical_var_95_pct":     res.HistoricalVaR95Pct,
-			"historical_cvar_95_pct":    res.HistoricalCVaR95Pct,
-			"historical_var_99_pct":     res.HistoricalVaR99Pct,
-			"historical_cvar_99_pct":    res.HistoricalCVaR99Pct,
-			"parametric_var_95_pct":     res.ParametricVaR95Pct,
-			"parametric_cvar_95_pct":    res.ParametricCVaR95Pct,
-			"monte_carlo_var_95_pct":    res.MonteCarloVaR95Pct,
-			"monte_carlo_cvar_95_pct":   res.MonteCarloCVaR95Pct,
-		},
+		Data:    out,
 	}
 }
 

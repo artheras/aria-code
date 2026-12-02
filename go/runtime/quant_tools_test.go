@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"math"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -109,5 +112,65 @@ func TestRunBacktestTool(t *testing.T) {
 	trades, ok := res.Data["total_trades"].(int)
 	if !ok || trades < 2 {
 		t.Fatalf("expected at least 2 trades, got %v", res.Data["total_trades"])
+	}
+}
+
+func TestNativeQuantBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"price":10.4506,"delta":0.6368,"gamma":0.0188,"vega":37.52,"theta":-6.41,"rho":53.23,"vanna":0.0,"volga":0.0}`
+	var fakeQuant string
+	if runtime.GOOS == "windows" {
+		fakeQuant = filepath.Join(binDir, "aria-quant.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeQuant, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeQuant = filepath.Join(binDir, "aria-quant")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeQuant, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_QUANT_BINARY", fakeQuant)
+
+	res := priceOptionTool(context.Background(), map[string]any{
+		"s": 100.0, "k": 100.0, "t": 1.0, "r": 0.05, "sigma": 0.20, "is_call": true,
+	})
+	if !res.Success {
+		t.Fatalf("priceOptionTool failed: %s", res.Error)
+	}
+	if res.Data["source"] != "aria-quant" {
+		t.Fatalf("expected aria-quant bridge source, got %#v", res.Data)
+	}
+	greeks, _ := res.Data["greeks"].(map[string]any)
+	if price, _ := greeks["price"].(float64); math.Abs(price-10.4506) > 0.001 {
+		t.Fatalf("expected bridged price 10.4506, got %v", greeks["price"])
+	}
+
+	portRes := optimizePortfolioTool(context.Background(), map[string]any{
+		"assets":     []any{"A", "B"},
+		"returns":    []any{0.08, 0.12},
+		"cov_matrix": []any{[]any{0.04, 0.01}, []any{0.01, 0.09}},
+	})
+	if !portRes.Success || portRes.Data["source"] != "aria-quant" {
+		t.Fatalf("expected optimizePortfolioTool aria-quant bridge, got %#v", portRes)
+	}
+
+	btRes := runBacktestTool(context.Background(), map[string]any{
+		"bars": []any{
+			map[string]any{"date": "2026-01-01", "close": 100.0, "signal": 1.0},
+			map[string]any{"date": "2026-01-02", "close": 105.0, "signal": 0.0},
+		},
+	})
+	if !btRes.Success || btRes.Data["source"] != "aria-quant" {
+		t.Fatalf("expected runBacktestTool aria-quant bridge, got %#v", btRes)
+	}
+
+	rmRes := riskMetricsTool(context.Background(), map[string]any{
+		"returns": []any{0.01, -0.02, 0.015, -0.005, 0.02},
+	})
+	if !rmRes.Success || rmRes.Data["source"] != "aria-quant" {
+		t.Fatalf("expected riskMetricsTool aria-quant bridge, got %#v", rmRes)
 	}
 }
