@@ -141,7 +141,40 @@ pub fn discover_skills(workspace: &Path) -> Vec<SkillInfo> {
     for folder in [".claude", ".agents", ".aria"] {
         collect_skills_from_dir(&workspace.join(folder).join("skills"), "project", &mut map);
     }
+    if let Some(extra) = std::env::var_os("ARIA_SKILLS_PATH").filter(|v| !v.is_empty()) {
+        for dir in std::env::split_paths(&extra) {
+            collect_skills_from_dir(&dir, "env", &mut map);
+        }
+    }
     map.into_values().collect()
+}
+
+/// Read `allowed_tools` from `skill-policy.json` beside `SKILL.md`, if present.
+pub fn read_skill_policy_tools(skill_md_path: &Path) -> Vec<String> {
+    let Some(dir) = skill_md_path.parent() else {
+        return Vec::new();
+    };
+    let policy_path = dir.join("skill-policy.json");
+    let Ok(bytes) = fs::read(policy_path) else {
+        return Vec::new();
+    };
+    if bytes.len() > 64 * 1024 {
+        return Vec::new();
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Vec::new();
+    };
+    val.get("allowed_tools")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .take(64)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Built-in ecosystem MCP orchestration skills (`financial-orchestration`, `erp-orchestration`,
@@ -493,5 +526,27 @@ mod tests {
         assert!(blocked.is_err());
         let allowed = validate_skill_shell_hooks(tmp.path(), "safe-skill", body);
         assert!(allowed.is_ok());
+    }
+
+    #[test]
+    fn reads_skill_policy_allowed_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let skill_dir = tmp.path().join(".aria").join("skills").join("audit");
+        fs::create_dir_all(&skill_dir).unwrap();
+        let skill_md = skill_dir.join("SKILL.md");
+        fs::write(
+            &skill_md,
+            "---\nname: audit\ndescription: Audit\n---\nBody\n",
+        )
+        .unwrap();
+        fs::write(
+            skill_dir.join("skill-policy.json"),
+            r#"{"allowed_tools": [" read_file ", "", "search_code"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_skill_policy_tools(&skill_md),
+            vec!["read_file", "search_code"]
+        );
     }
 }
