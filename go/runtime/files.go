@@ -405,6 +405,42 @@ func fileList(ctx context.Context, s *scope, params map[string]any) toolResult {
 	if info.Mode().IsRegular() {
 		items = append(items, map[string]any{"name": filepath.Base(p.absolute), "type": "file", "size": info.Size()})
 	} else if info.IsDir() {
+		if p.relative == "." && pattern == "*" {
+			if data, ok := runNativeWorkspaceTool(ctx, s.workspace, "list_files", map[string]any{
+				"path":        ".",
+				"max_entries": 100,
+			}); ok {
+				if rawEntries, ok := data["entries"].([]any); ok {
+					for _, entry := range rawEntries {
+						rel, ok := entry.(string)
+						if !ok || rel == "" {
+							continue
+						}
+						if strings.HasSuffix(rel, "/") {
+							items = append(items, map[string]any{
+								"name": filepath.FromSlash(strings.TrimSuffix(rel, "/")),
+								"type": "dir",
+								"size": int64(0),
+							})
+						} else {
+							var sz int64
+							if st, err := os.Stat(filepath.Join(p.absolute, filepath.FromSlash(rel))); err == nil {
+								sz = st.Size()
+							}
+							items = append(items, map[string]any{
+								"name": filepath.FromSlash(rel),
+								"type": "file",
+								"size": sz,
+							})
+						}
+					}
+					return toolResult{Success: true, Data: map[string]any{
+						"path": p.absolute, "pattern": pattern, "count": len(items),
+						"items": items, "source": "aria-native",
+					}}
+				}
+			}
+		}
 		err = walk(ctx, p, pattern, 100, func(rel string, entry fs.DirEntry) error {
 			info, err := safeEntry(s, p, rel)
 			if err != nil {

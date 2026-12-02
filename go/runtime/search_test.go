@@ -140,3 +140,39 @@ func TestNativeGlobBridgeContract(t *testing.T) {
 		t.Fatalf("expected count 2, got %v", res.Data["count"])
 	}
 }
+
+func TestNativeSearchCodeBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"ok":true,"data":{"hits":["src/main.rs:42: fn target_fn() {}"]}}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	s, err := newScope(t.TempDir(), nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := searchCode(context.Background(), s, map[string]any{"pattern": "target_fn"})
+	if !res.Success {
+		t.Fatalf("searchCode failed: %s", res.Error)
+	}
+	if res.Data["source"] != "aria-native" {
+		t.Fatalf("expected aria-native bridge source, got %v", res.Data)
+	}
+	matches, _ := res.Data["matches"].([]map[string]any)
+	if len(matches) != 1 || matches[0]["line"] != 42 {
+		t.Fatalf("unexpected matches: %+v", matches)
+	}
+}

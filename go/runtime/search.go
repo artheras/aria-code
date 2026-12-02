@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -106,6 +107,47 @@ func searchCode(ctx context.Context, s *scope, params map[string]any) toolResult
 	sourceOnly := glob == ""
 	if sourceOnly {
 		glob = "**/*"
+	}
+	if p.relative == "." && sourceOnly {
+		if data, ok := runNativeWorkspaceTool(ctx, s.workspace, "search_code", map[string]any{
+			"pattern": pattern,
+			"path":    ".",
+		}); ok {
+			if rawHits, ok := data["hits"].([]any); ok {
+				for _, item := range rawHits {
+					hitStr, ok := item.(string)
+					if !ok {
+						continue
+					}
+					firstColon := strings.IndexByte(hitStr, ':')
+					if firstColon <= 0 {
+						continue
+					}
+					rest := hitStr[firstColon+1:]
+					secondColon := strings.IndexByte(rest, ':')
+					if secondColon <= 0 {
+						continue
+					}
+					lineNum, err := strconv.Atoi(rest[:secondColon])
+					if err != nil {
+						continue
+					}
+					text := strings.TrimSpace(rest[secondColon+1:])
+					matches = append(matches, map[string]any{
+						"file":    filepath.FromSlash(hitStr[:firstColon]),
+						"line":    lineNum,
+						"content": capText(text, 200),
+					})
+					if len(matches) >= 50 {
+						break
+					}
+				}
+				return toolResult{Success: true, Data: map[string]any{
+					"pattern": pattern, "path": p.absolute, "count": len(matches),
+					"matches": matches, "source": "aria-native",
+				}}
+			}
+		}
 	}
 	err = walk(ctx, p, glob, 100000, func(rel string, entry fs.DirEntry) error {
 		if entry.IsDir() {
