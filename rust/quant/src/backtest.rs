@@ -303,3 +303,38 @@ pub fn run_backtest(bars: &[BarInput], cfg: &BacktestConfig) -> BacktestResult {
         trades,
     }
 }
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[test]
+    fn contract_matches_shared_backtest_fixture() {
+        let fx: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/quant_backtest_contract.json"
+        ))
+        .unwrap();
+        let bars: Vec<BarInput> = serde_json::from_value(fx["bars"].clone()).unwrap();
+        let cfg = BacktestConfig {
+            initial_capital: fx["initial_capital"].as_f64().unwrap(),
+            commission_bps: fx["commission_bps"].as_f64().unwrap(),
+            slippage_bps: fx["slippage_bps"].as_f64().unwrap(),
+            allow_short: fx["allow_short"].as_bool().unwrap(),
+            periods_per_year: fx["periods_per_year"].as_f64().unwrap(),
+            ..BacktestConfig::default()
+        };
+        let res = run_backtest(&bars, &cfg);
+        let tol = fx["tolerance"].as_f64().unwrap();
+        assert_eq!(
+            res.total_trades,
+            fx["expected_total_trades"].as_u64().unwrap() as usize
+        );
+        assert!((res.final_equity - fx["expected_final_equity"].as_f64().unwrap()).abs() <= tol);
+        assert!(
+            (res.total_return_pct - fx["expected_total_return_pct"].as_f64().unwrap()).abs() <= tol
+        );
+        assert!(
+            (res.total_commission - fx["expected_total_commission"].as_f64().unwrap()).abs() <= tol
+        );
+    }
+}

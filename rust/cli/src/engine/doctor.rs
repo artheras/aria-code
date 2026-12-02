@@ -231,6 +231,53 @@ fn check_mcp_config(home: Option<&Path>) -> DoctorCheck {
     }
 }
 
+fn extract_toml_version(raw: &str) -> Option<String> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("version") {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let v = val.trim().trim_matches('"').trim_matches('\'').trim();
+                if !v.is_empty() {
+                    return Some(v.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn check_release_version_parity(workspace: &Path) -> Option<DoctorCheck> {
+    let py_path = workspace.join("pyproject.toml");
+    let pkg_path = workspace.join("package.json");
+    if !py_path.is_file() || !pkg_path.is_file() {
+        return None;
+    }
+    let py_ver = fs::read_to_string(&py_path)
+        .ok()
+        .and_then(|s| extract_toml_version(&s));
+    let npm_ver = fs::read_to_string(&pkg_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_owned));
+    match (py_ver, npm_ver) {
+        (Some(py), Some(npm)) if py == npm => Some(DoctorCheck {
+            name: "release_version_parity".into(),
+            status: CheckStatus::Ok,
+            detail: format!("pyproject.toml and package.json aligned at v{py}"),
+            suggestion: String::new(),
+        }),
+        (Some(py), Some(npm)) => Some(DoctorCheck {
+            name: "release_version_parity".into(),
+            status: CheckStatus::Warn,
+            detail: format!("pyproject.toml={py} vs package.json={npm}"),
+            suggestion: "Align package.json and pyproject.toml versions before tagging a release"
+                .into(),
+        }),
+        _ => None,
+    }
+}
+
 fn probe_local_ollama() -> DoctorCheck {
     let host = std::env::var("OLLAMA_HOST")
         .ok()
@@ -326,6 +373,9 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
     checks.push(check_providers());
     let home = if cfg!(test) { None } else { aria_home_dir() };
     checks.push(check_mcp_config(home.as_deref()));
+    if let Some(ver_check) = check_release_version_parity(workspace) {
+        checks.push(ver_check);
+    }
 
     // 5. Auto-discovered ecosystem MCP services
     let discovered = discover_ecosystem_mcp_servers(workspace);

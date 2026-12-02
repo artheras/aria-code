@@ -461,6 +461,130 @@ pub fn compact_openai_request_body(
     (evicted + truncated, compacted)
 }
 
+/// Evict stale `function_call_output` items and clip oversized outputs in-place
+/// for an OpenAI Responses API (`POST /v1/responses`) JSON request body.
+/// Returns `(evicted_or_truncated_count, false)`.
+pub fn compact_openai_responses_body(body: &mut Value) -> (usize, bool) {
+    const MIN_EVICT_CHARS: usize = 200;
+    let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) else {
+        return (0, false);
+    };
+
+    // Map call_id -> (item_idx, tool_name, kind, path_opt, canonical_args)
+    let mut calls: HashMap<String, (usize, String, &'static str, Option<String>, String)> =
+        HashMap::new();
+    let mut prior_reads: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    let mut prior_reruns: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    let mut pending: Vec<(usize, String, String, usize)> = Vec::new();
+
+    for (idx, item) in items.iter().enumerate() {
+        let kind_str = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind_str == "function_call" {
+            let Some(call_id) = item.get("call_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let Some(tool_kind) = normalize_anthropic_tool_kind(&name) else {
+                continue;
+            };
+            let raw_args = item.get("arguments").cloned().unwrap_or(Value::Null);
+            let parsed_args = if let Some(s) = raw_args.as_str() {
+                serde_json::from_str::<Value>(s).unwrap_or(Value::Null)
+            } else {
+                raw_args
+            };
+            let path = extract_input_path(&parsed_args);
+            let canonical = parsed_args.to_string();
+
+            if tool_kind == "rerun" {
+                let key = (name.clone(), canonical.clone());
+                if let Some(prev) = prior_reruns.get(&key) {
+                    for &prev_idx in prev {
+                        pending.push((
+                            prev_idx,
+                            format!("{name} (identical re-run)"),
+                            name.clone(),
+                            idx,
+                        ));
+                    }
+                }
+            } else if let Some(ref p) = path {
+                if let Some(prev) = prior_reads.get(p) {
+                    for (prev_idx, prev_name) in prev {
+                        pending.push((
+                            *prev_idx,
+                            format!("{prev_name} for {p}"),
+                            name.clone(),
+                            idx,
+                        ));
+                    }
+                }
+                if tool_kind == "write" {
+                    prior_reads.remove(p);
+                }
+            }
+            calls.insert(call_id.to_owned(), (idx, name, tool_kind, path, canonical));
+        } else if kind_str == "function_call_output" {
+            let Some(call_id) = item.get("call_id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some((_, name, tool_kind, path_opt, canonical)) = calls.get(call_id) else {
+                continue;
+            };
+            if *tool_kind == "read" {
+                if let Some(p) = path_opt {
+                    prior_reads
+                        .entry(p.clone())
+                        .or_default()
+                        .push((idx, name.clone()));
+                }
+            } else if *tool_kind == "rerun" {
+                prior_reruns
+                    .entry((name.clone(), canonical.clone()))
+                    .or_default()
+                    .push(idx);
+            }
+        }
+    }
+
+    let mut count = 0usize;
+    let mut seen = std::collections::HashSet::new();
+    for (idx, label, later_tool, later_idx) in pending {
+        if !seen.insert(idx) {
+            continue;
+        }
+        let Some(output) = items[idx].get("output").and_then(Value::as_str) else {
+            continue;
+        };
+        if output.chars().count() <= MIN_EVICT_CHARS || output.starts_with("[evicted stale ") {
+            continue;
+        }
+        items[idx]["output"] = json!(format!(
+            "[evicted stale {label}: superseded by later {later_tool} at item #{later_idx}]"
+        ));
+        count += 1;
+    }
+
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("function_call_output") {
+            continue;
+        }
+        let Some(output) = item.get("output").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(clipped) = clip_oversized_text(output, OVERSIZED_TOOL_OUTPUT_CHARS) {
+            item["output"] = json!(clipped);
+            count += 1;
+        }
+    }
+
+    (count, false)
+}
+
 fn normalize_anthropic_tool_kind(name: &str) -> Option<&'static str> {
     match name {
         "read_file" | "Read" => Some("read"),

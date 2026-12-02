@@ -1,0 +1,19 @@
+{
+  "description": "Shared numerical contract for Rust (aria-quant) and Go (go/runtime/quant) event-driven signal backtest.",
+  "bars": [
+    {"date": "2026-01-01", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0, "signal": 1.0},
+    {"date": "2026-01-02", "open": 100.0, "high": 106.0, "low": 100.0, "close": 105.0, "signal": 1.0},
+    {"date": "2026-01-03", "open": 105.0, "high": 112.0, "low": 104.0, "close": 110.0, "signal": 1.0},
+    {"date": "2026-01-04", "open": 110.0, "high": 115.0, "low": 109.0, "close": 114.0, "signal": 0.0}
+  ],
+  "initial_capital": 100000.0,
+  "commission_bps": 5.0,
+  "slippage_bps": 2.0,
+  "allow_short": false,
+  "periods_per_year": 252.0,
+  "expected_final_equity": 113844.20474285707,
+  "expected_total_return_pct": 13.844204742857066,
+  "expected_total_trades": 3,
+  "expected_total_commission": 106.99560017151428,
+  "tolerance": 1e-4
+}
