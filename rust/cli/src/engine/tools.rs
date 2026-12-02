@@ -363,13 +363,24 @@ pub fn restore_checkpoint(workspace: &Path) -> Result<Value, String> {
     let target = resolve_workspace_path(&base, rel)?;
     let existed = entry["existed"].as_bool().unwrap_or(false);
     if existed {
-        let content = entry["content"]
-            .as_str()
-            .ok_or("Corrupt checkpoint entry: missing content")?;
-        if let Some(parent) = target.parent() {
-            let _ = fs::create_dir_all(parent);
+        if let Some(b64) = entry["content_b64"].as_str() {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(b64)
+                .map_err(|e| format!("Corrupt checkpoint base64: {e}"))?;
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::write(&target, bytes).map_err(|e| format!("Restore failed: {e}"))?;
+        } else {
+            let content = entry["content"]
+                .as_str()
+                .ok_or("Corrupt checkpoint entry: missing content")?;
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::write(&target, content).map_err(|e| format!("Restore failed: {e}"))?;
         }
-        fs::write(&target, content).map_err(|e| format!("Restore failed: {e}"))?;
     } else if target.exists() {
         fs::remove_file(&target).map_err(|e| format!("Remove failed: {e}"))?;
     }
@@ -1915,6 +1926,27 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
         "web_search" => execute_web_search(args),
         "web_fetch" => execute_web_fetch(args),
         "read_skill" => execute_read_skill(workspace, args),
+        "compact" => {
+            let mut messages = args
+                .get("messages")
+                .and_then(Value::as_array)
+                .cloned()
+                .ok_or_else(|| "compact requires a messages array".to_owned());
+            match messages {
+                Ok(ref mut msgs) => {
+                    let max_tokens = args
+                        .get("max_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(16_384) as usize;
+                    let keep_recent =
+                        args.get("keep_recent").and_then(Value::as_u64).unwrap_or(8) as usize;
+                    let compacted =
+                        super::compact::compact_messages_if_needed(msgs, max_tokens, keep_recent);
+                    Ok(json!({ "compacted": compacted, "messages": msgs }))
+                }
+                Err(e) => Err(e),
+            }
+        }
         other => Err(format!("Unknown native tool: {other}")),
     };
     match result {
@@ -2614,5 +2646,41 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("impact: 1 changed"));
+    }
+
+    #[test]
+    fn restore_checkpoint_handles_b64_and_compact_tool_works() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let cp_dir = dir.path().join(".aria").join("checkpoints");
+        fs::create_dir_all(&cp_dir).unwrap();
+        let raw_bytes = b"line1\r\nline2\r\n";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(raw_bytes);
+        fs::write(
+            cp_dir.join("history.json"),
+            serde_json::to_string(
+                &json!([{"path": "crlf.txt", "existed": true, "content_b64": b64}]),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(dir.path().join("crlf.txt"), "mutated").unwrap();
+
+        let restored = restore_checkpoint(dir.path()).unwrap();
+        assert_eq!(restored["restored"], "crlf.txt");
+        assert_eq!(fs::read(dir.path().join("crlf.txt")).unwrap(), raw_bytes);
+
+        let mut msgs = Vec::new();
+        for i in 0..12 {
+            msgs.push(json!({"role": if i % 2 == 0 { "user" } else { "assistant" }, "content": "x".repeat(400)}));
+        }
+        let compacted = execute_tool(
+            dir.path(),
+            "compact",
+            &json!({"messages": msgs, "max_tokens": 200, "keep_recent": 4}),
+            false,
+        );
+        assert_eq!(compacted["ok"], true);
+        assert_eq!(compacted["data"]["compacted"], true);
     }
 }

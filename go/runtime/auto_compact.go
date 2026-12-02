@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/genai"
 )
@@ -48,12 +50,21 @@ func compactThreshold(cfg config) float64 {
 	return raw
 }
 
+// estimateTextTokens mirrors Rust `engine::compact::estimate_tokens` (~3.5 chars/token).
+func estimateTextTokens(text string) int {
+	chars := utf8.RuneCountInString(text)
+	if chars == 0 {
+		return 0
+	}
+	return (chars*10 + 34) / 35
+}
+
 func shouldAutoCompact(contents []*genai.Content, prompt string, cfg config) bool {
 	if !cfg.boolean("auto_compact_context", true) || len(contents) < autoCompactMinMessages {
 		return false
 	}
 	window := contextWindow(cfg)
-	tokens := estimateTokens(contents) + len(prompt)/4
+	tokens := estimateTokens(contents) + estimateTextTokens(prompt)
 	return float64(tokens)/float64(window) >= compactThreshold(cfg)
 }
 
@@ -62,7 +73,15 @@ func (s *server) maybeAutoCompact(turn, prompt string) bool {
 		return false
 	}
 	before := estimateTokens(s.contents)
-	next := compactContents(s.contents)
+	var next []*genai.Content
+	if s.scope != nil && s.scope.workspace != "" {
+		if bridged, ok := nativeCompactContents(context.Background(), s.scope.workspace, s.contents, contextWindow(s.cfg), autoCompactTail); ok {
+			next = bridged
+		}
+	}
+	if next == nil {
+		next = compactContents(s.contents)
+	}
 	if estimateTokens(next) >= before {
 		return false
 	}
@@ -84,6 +103,65 @@ func (s *server) maybeAutoCompact(turn, prompt string) bool {
 		"message": "Context was close to the window, so earlier turns were summarised locally",
 	})
 	return true
+}
+
+func nativeCompactContents(ctx context.Context, workspace string, contents []*genai.Content, maxTokens, keepRecent int) ([]*genai.Content, bool) {
+	if len(contents) <= keepRecent {
+		return nil, false
+	}
+	msgs := make([]map[string]any, 0, len(contents))
+	for _, c := range contents {
+		if c == nil {
+			continue
+		}
+		for _, p := range c.Parts {
+			if p != nil && (p.FunctionCall != nil || p.FunctionResponse != nil) {
+				return nil, false
+			}
+		}
+		role := "user"
+		if c.Role == genai.RoleModel {
+			role = "assistant"
+		}
+		msgs = append(msgs, map[string]any{
+			"role":    role,
+			"content": contentText(c),
+		})
+	}
+	data, ok := runNativeWorkspaceTool(ctx, workspace, "compact", map[string]any{
+		"messages":    msgs,
+		"max_tokens":  maxTokens,
+		"keep_recent": keepRecent,
+	})
+	if !ok {
+		return nil, false
+	}
+	compacted, _ := data["compacted"].(bool)
+	if !compacted {
+		return nil, false
+	}
+	rawMsgs, ok := data["messages"].([]any)
+	if !ok {
+		return nil, false
+	}
+	out := make([]*genai.Content, 0, len(rawMsgs))
+	for _, item := range rawMsgs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		roleStr, _ := m["role"].(string)
+		text, _ := m["content"].(string)
+		var role genai.Role = genai.RoleUser
+		if roleStr == "assistant" {
+			role = genai.RoleModel
+		}
+		out = append(out, genai.NewContentFromText(text, role))
+	}
+	if len(out) == 0 {
+		return nil, false
+	}
+	return out, true
 }
 
 func compactContents(contents []*genai.Content) []*genai.Content {
