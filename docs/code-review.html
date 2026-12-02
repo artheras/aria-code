@@ -11,39 +11,55 @@
   <meta property="og:title" content="Automated CI Code Review (P0–P3) — Aria Code">
   <meta property="og:description" content="Prioritised P0–P3 pull request findings with file/line evidence and fail-on gates in CI.">
   <meta property="og:url" content="https://artheras.github.io/aria-code/code-review.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Automated CI Code Review with Prioritised P0-P3 Findings",
     "url": "https://artheras.github.io/aria-code/code-review.html",
-    "author": { "@type": "Organization", "name": "Artheras" },
+    "author": { "@type": "Organization", "name": "Arthera" },
     "about": ["CI Code Review", "Pull Request Gate", "Static Analysis"]
   }
   </script>
-  <style>
-    :root { color-scheme: dark light; --bg: #0b0f17; --fg: #e6edf3; --muted: #9aa7b4; --card: #121826; --border: #232d42; --accent: #58a6ff; }
-    @media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #111827; --muted: #4b5563; --card: #f8fafc; --border: #e5e7eb; --accent: #0969da; } }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.65; }
-    main { max-width: 840px; margin: 0 auto; padding: 48px 20px 72px; }
-    pre { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 0.9rem; }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .nav { margin-bottom: 24px; font-size: 0.92rem; color: var(--muted); }
-  </style>
 </head>
 <body>
-  <main>
-    <div class="nav"><a href="./">← Aria Code Home</a> · <a href="./context-hygiene.html">Context Hygiene</a> · <a href="./mcp-server.html">MCP Server</a></div>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="./"><span class="brand-mark">A</span><span>Aria Code</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="./code-review.html">Code Review</a>
+        <a href="./context-hygiene.html">Context Hygiene</a>
+        <a href="./mcp-server.html">MCP Server</a>
+        <a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz &#8599;</a>
+        <a class="nav-cta" href="https://github.com/artheras/aria-code">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="article-wrap">
+    <div class="eyebrow"><span class="eyebrow-dot"></span>CI Code Review</div>
     <h1>Automated CI Code Review (P0–P3)</h1>
     <p>Run <code>/review</code> interactively in the terminal or gate pull requests in CI with deterministic severity thresholds:</p>
-    <pre><code>aria-code review --base main --fail-on P1</code></pre>
+    <pre><code>aria-code review --base main --fail-on P1
+# Zero-LLM deterministic Rust security &amp; hygiene review:
+aria-native review --base main --json --fail-on P1</code></pre>
     <ul>
       <li><strong>P0 / P1 Blocking Findings</strong>: Security boundaries, data loss, race conditions, and broken invariants with exact file and line numbers.</li>
       <li><strong>P2 / P3 Improvements</strong>: Maintainability, missing edge-case tests, and clarity notes without noisy false-positive blockers.</li>
       <li><strong>Provider Flexibility</strong>: Works with local Ollama, Google Vertex AI / Gemini, OpenAI, Anthropic, or OpenRouter.</li>
     </ul>
-    <p><a href="https://github.com/artheras/aria-code/blob/main/docs/code-review.md">Read the full Code Review documentation on GitHub →</a></p>
+    <p><a class="callout-link" href="https://github.com/artheras/aria-code/blob/main/docs/code-review.md">Read the full Code Review documentation on GitHub &rarr;</a></p>
   </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>Aria Code · Apache-2.0 · Built by Arthera</span>
+      <nav class="footer-links"><a href="./">Home</a><a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz</a><a href="https://github.com/artheras/aria-code">GitHub</a></nav>
+    </div>
+  </footer>
 </body>
 </html>
