@@ -5,6 +5,15 @@
   "keywords": [
     "ai",
     "llm",
+    "coding-agent",
+    "mcp",
+    "mcp-server",
+    "code-review",
+    "context-hygiene",
+    "claude-code",
+    "cursor",
+    "gemini",
+    "rust",
     "finance",
     "trading",
     "terminal",
@@ -41,7 +50,8 @@
   "preferGlobal": true,
   "files": [
     "bin/",
-    "lib/"
+    "lib/",
+    "README.md"
   ],
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",

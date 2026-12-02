@@ -7,10 +7,10 @@
 
 <h1 align="center">Aria Code</h1>
 
-<p align="center">写代码、做金融分析、管物流运营的开源 AI 助手。<br>
+<p align="center">写代码、做金融分析、管物流运营的开源终端 AI Agent、MCP Server 与上下文防污染网关。<br>
 数字算给你看，客户数据分开管，要花钱的动作由人来批。</p>
 
-<p align="center">简体中文 · <a href="README.md">English</a></p>
+<p align="center">简体中文 · <a href="README.md">English</a> · <a href="https://artheras.github.io/aria-code/">文档</a></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@artheras/aria-code"><img src="https://img.shields.io/npm/v/@artheras/aria-code/latest?style=flat-square&logo=npm&label=npm" alt="npm 版本"></a>
@@ -19,6 +19,8 @@
   <a href="https://github.com/artheras/aria-code/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/artheras/aria-code/ci.yml?branch=main&style=flat-square&logo=githubactions&label=CI" alt="CI 状态"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-64748b?style=flat-square" alt="Apache License 2.0"></a>
 </p>
+
+<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.170.0"</code></p>
 
 <p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.170.0 TUI 界面演示：原生工具执行、紧凑 Diff 摘要与安全包络验证" width="860"></p>
 
