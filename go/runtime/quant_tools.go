@@ -191,6 +191,15 @@ func optimizePortfolioTool(ctx context.Context, params map[string]any) toolResul
 		}
 	}
 
+	if nativeRes, ok := runNativeQuantTool(ctx, "portfolio", map[string]any{
+		"assets":     assets,
+		"returns":    returns,
+		"cov_matrix": cov,
+	}); ok {
+		nativeRes["source"] = "aria-quant"
+		return toolResult{Success: true, Data: nativeRes}
+	}
+
 	rpWeights, errRP := quant.OptimizeRiskParity(cov)
 	if errRP != nil {
 		return failed(errRP)
@@ -286,6 +295,50 @@ func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
 	}
 	if ppy, ok := num(params, "periods_per_year"); ok && ppy > 0 {
 		cfg.PeriodsPerYear = ppy
+	}
+
+	if nativeRes, ok := runNativeQuantTool(ctx, "backtest", map[string]any{
+		"bars": func() []map[string]any {
+			out := make([]map[string]any, 0, len(bars))
+			for _, b := range bars {
+				op, hi, lo := b.Open, b.High, b.Low
+				if op <= 0 {
+					op = b.Close
+				}
+				if hi <= 0 {
+					hi = b.Close
+				}
+				if lo <= 0 {
+					lo = b.Close
+				}
+				out = append(out, map[string]any{
+					"date": b.Date, "open": op, "high": hi, "low": lo,
+					"close": b.Close, "volume": b.Volume, "signal": b.Signal,
+				})
+			}
+			return out
+		}(),
+		"config": map[string]any{
+			"initial_capital":  cfg.InitialCapital,
+			"commission_bps":   cfg.CommissionBps,
+			"slippage_bps":     cfg.SlippageBps,
+			"allow_short":      cfg.AllowShort,
+			"risk_free_rate":   cfg.RiskFreeRate,
+			"periods_per_year": cfg.PeriodsPerYear,
+		},
+	}); ok {
+		if tt, okTT := nativeRes["total_trades"].(float64); okTT {
+			nativeRes["total_trades"] = int(tt)
+		}
+		if rawTrades, okTr := nativeRes["trades"].([]any); okTr {
+			if len(rawTrades) > 50 {
+				rawTrades = rawTrades[len(rawTrades)-50:]
+			}
+			nativeRes["recent_trades"] = rawTrades
+			delete(nativeRes, "trades")
+		}
+		nativeRes["source"] = "aria-quant"
+		return toolResult{Success: true, Data: nativeRes}
 	}
 
 	res := quant.RunSignalBacktest(bars, cfg)
@@ -399,7 +452,7 @@ func dcfValuationTool(_ context.Context, params map[string]any) toolResult {
 	}
 }
 
-func riskMetricsTool(_ context.Context, params map[string]any) toolResult {
+func riskMetricsTool(ctx context.Context, params map[string]any) toolResult {
 	isReturns := false
 	rawSeries, ok := params["equity_curve"].([]any)
 	if !ok || len(rawSeries) == 0 {
@@ -429,26 +482,45 @@ func riskMetricsTool(_ context.Context, params map[string]any) toolResult {
 	if err != nil {
 		return failed(err)
 	}
+	out := map[string]any{
+		"observations":              res.Observations,
+		"total_return_pct":          res.TotalReturnPct,
+		"annualized_return_pct":     res.AnnualizedReturnPct,
+		"annualized_volatility_pct": res.AnnualizedVolPct,
+		"sharpe_ratio":              res.SharpeRatio,
+		"sortino_ratio":             res.SortinoRatio,
+		"max_drawdown_pct":          res.MaxDrawdownPct,
+		"calmar_ratio":              res.CalmarRatio,
+		"historical_var_95_pct":     res.HistoricalVaR95Pct,
+		"historical_cvar_95_pct":    res.HistoricalCVaR95Pct,
+		"historical_var_99_pct":     res.HistoricalVaR99Pct,
+		"historical_cvar_99_pct":    res.HistoricalCVaR99Pct,
+		"parametric_var_95_pct":     res.ParametricVaR95Pct,
+		"parametric_cvar_95_pct":    res.ParametricCVaR95Pct,
+		"monte_carlo_var_95_pct":    res.MonteCarloVaR95Pct,
+		"monte_carlo_cvar_95_pct":   res.MonteCarloCVaR95Pct,
+	}
+	if mcRes, ok := runNativeQuantTool(ctx, "monte-carlo", map[string]any{
+		"s0":        1.0,
+		"r":         res.AnnualizedReturnPct / 100.0,
+		"q":         0.0,
+		"sigma":     res.AnnualizedVolPct / 100.0,
+		"t":         1.0 / ppy,
+		"steps":     1,
+		"num_paths": 5000,
+		"seed":      42,
+	}); ok {
+		if v95, okV := mcRes["var_95"].(float64); okV {
+			out["monte_carlo_var_95_pct"] = v95 * 100.0
+		}
+		if cv95, okCV := mcRes["cvar_95"].(float64); okCV {
+			out["monte_carlo_cvar_95_pct"] = cv95 * 100.0
+		}
+		out["source"] = "aria-quant"
+	}
 	return toolResult{
 		Success: true,
-		Data: map[string]any{
-			"observations":              res.Observations,
-			"total_return_pct":          res.TotalReturnPct,
-			"annualized_return_pct":     res.AnnualizedReturnPct,
-			"annualized_volatility_pct": res.AnnualizedVolPct,
-			"sharpe_ratio":              res.SharpeRatio,
-			"sortino_ratio":             res.SortinoRatio,
-			"max_drawdown_pct":          res.MaxDrawdownPct,
-			"calmar_ratio":              res.CalmarRatio,
-			"historical_var_95_pct":     res.HistoricalVaR95Pct,
-			"historical_cvar_95_pct":    res.HistoricalCVaR95Pct,
-			"historical_var_99_pct":     res.HistoricalVaR99Pct,
-			"historical_cvar_99_pct":    res.HistoricalCVaR99Pct,
-			"parametric_var_95_pct":     res.ParametricVaR95Pct,
-			"parametric_cvar_95_pct":    res.ParametricCVaR95Pct,
-			"monte_carlo_var_95_pct":    res.MonteCarloVaR95Pct,
-			"monte_carlo_cvar_95_pct":   res.MonteCarloCVaR95Pct,
-		},
+		Data:    out,
 	}
 }
 

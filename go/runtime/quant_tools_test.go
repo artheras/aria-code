@@ -147,4 +147,30 @@ func TestNativeQuantBridgeContract(t *testing.T) {
 	if price, _ := greeks["price"].(float64); math.Abs(price-10.4506) > 0.001 {
 		t.Fatalf("expected bridged price 10.4506, got %v", greeks["price"])
 	}
+
+	portRes := optimizePortfolioTool(context.Background(), map[string]any{
+		"assets":     []any{"A", "B"},
+		"returns":    []any{0.08, 0.12},
+		"cov_matrix": []any{[]any{0.04, 0.01}, []any{0.01, 0.09}},
+	})
+	if !portRes.Success || portRes.Data["source"] != "aria-quant" {
+		t.Fatalf("expected optimizePortfolioTool aria-quant bridge, got %#v", portRes)
+	}
+
+	btRes := runBacktestTool(context.Background(), map[string]any{
+		"bars": []any{
+			map[string]any{"date": "2026-01-01", "close": 100.0, "signal": 1.0},
+			map[string]any{"date": "2026-01-02", "close": 105.0, "signal": 0.0},
+		},
+	})
+	if !btRes.Success || btRes.Data["source"] != "aria-quant" {
+		t.Fatalf("expected runBacktestTool aria-quant bridge, got %#v", btRes)
+	}
+
+	rmRes := riskMetricsTool(context.Background(), map[string]any{
+		"returns": []any{0.01, -0.02, 0.015, -0.005, 0.02},
+	})
+	if !rmRes.Success || rmRes.Data["source"] != "aria-quant" {
+		t.Fatalf("expected riskMetricsTool aria-quant bridge, got %#v", rmRes)
+	}
 }
