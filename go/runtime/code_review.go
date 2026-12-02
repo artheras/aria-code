@@ -21,6 +21,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -688,6 +689,63 @@ func reviewHistoryNote(r codeReviewResult) string {
 	return strings.Join(rows, "\n")
 }
 
+// nativeReviewFindings runs `aria-native review --json` when installed so Go's
+// code review shares Rust's deterministic static/security findings as SSOT.
+func nativeReviewFindings(ctx context.Context, root string, target reviewTarget) []codeReviewFinding {
+	bin := findNativeBinary()
+	if bin == "" || strings.TrimSpace(root) == "" {
+		return nil
+	}
+	args := []string{"-C", root, "review", "--json"}
+	switch target.kind {
+	case "staged":
+		args = append(args, "--staged")
+	case "base":
+		args = append(args, "--base", target.value)
+	case "commit":
+		args = append(args, "--commit", target.value)
+	case "file":
+		args = append(args, target.value)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(runCtx, bin, args...).Output()
+	if err != nil {
+		return nil
+	}
+	var parsed struct {
+		Findings []struct {
+			Priority string `json:"priority"`
+			Title    string `json:"title"`
+			File     string `json:"file"`
+			Line     int    `json:"line"`
+			Detail   string `json:"detail"`
+		} `json:"findings"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return nil
+	}
+	findings := make([]codeReviewFinding, 0, len(parsed.Findings))
+	for _, f := range parsed.Findings {
+		pri, err := parseReviewPriority(f.Priority)
+		if err != nil {
+			continue
+		}
+		p := pri
+		findings = append(findings, codeReviewFinding{
+			Title:      f.Title,
+			Body:       f.Detail,
+			Priority:   &p,
+			Confidence: 1.0,
+			FilePath:   f.File,
+			Start:      f.Line,
+			End:        f.Line,
+			InChange:   true,
+		})
+	}
+	return findings
+}
+
 // runCodeReview asks one isolated model call: no history, no tools.
 func runCodeReview(ctx context.Context, provider modelProvider, in codeReviewInput, lang string) (codeReviewResult, error) {
 	if strings.TrimSpace(in.diff) == "" {
@@ -700,7 +758,21 @@ func runCodeReview(ctx context.Context, provider modelProvider, in codeReviewInp
 	if err != nil {
 		return codeReviewResult{}, err
 	}
-	return parseCodeReview(contentText(reply), &in), nil
+	result := parseCodeReview(contentText(reply), &in)
+	if result.structured {
+		seen := map[string]bool{}
+		for _, f := range result.findings {
+			seen[fmt.Sprintf("%s:%d", f.FilePath, f.Start)] = true
+		}
+		for _, nf := range nativeReviewFindings(ctx, in.root, in.target) {
+			key := fmt.Sprintf("%s:%d", nf.FilePath, nf.Start)
+			if !seen[key] {
+				seen[key] = true
+				result.findings = append(result.findings, nf)
+			}
+		}
+	}
+	return result, nil
 }
 
 // reviewProvider is review_model when set, otherwise the session's model.
