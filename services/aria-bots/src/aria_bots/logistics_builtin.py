@@ -257,6 +257,7 @@ def _audit_waybill_rows(records: List[Dict[str, Any]]) -> Dict[str, Any]:
                     "rate_per_kg": round(rate, 4) if rate is not None else None,
                     "lane_median_rate_per_kg": round(median_rate, 4),
                     "reason": "; ".join(reasons),
+                    "detail": "; ".join(reasons),
                 })
 
     # Score carriers per lane (excluding flagged billing anomalies from normal rate comparison)
@@ -312,6 +313,7 @@ def _audit_waybill_rows(records: List[Dict[str, Any]]) -> Dict[str, Any]:
                     "from_on_time_rate": cur["on_time_rate"],
                     "to_on_time_rate": best_alt["on_time_rate"],
                     "estimated_savings": round(max(0.0, est_saving), 2),
+                    "estimated_saving": round(max(0.0, est_saving), 2),
                 })
 
     overall_ot = round(sum(1 for v in on_time_known if v) * 100.0 / len(on_time_known), 2) if on_time_known else None
@@ -423,6 +425,7 @@ def tool_plan_inventory_policy(params: Dict[str, Any]) -> Dict[str, Any]:
             items.append({
                 "sku": sku,
                 "days_of_history": len(demand),
+                "history_days": len(demand),
                 "inventory_position": round(position, 2),
                 "action": "insufficient_history",
                 "status": "insufficient_history",
@@ -438,8 +441,11 @@ def tool_plan_inventory_policy(params: Dict[str, Any]) -> Dict[str, Any]:
             items.append({
                 "sku": sku,
                 "days_of_history": len(demand),
+                "history_days": len(demand),
                 "mean_daily_demand": 0.0,
+                "on_hand": round(on_hand, 2),
                 "inventory_position": round(position, 2),
+                "movement": "dead",
                 "action": "dead_stock",
                 "xyz_class": "Z",
                 "safety_stock": 0.0,
@@ -466,9 +472,12 @@ def tool_plan_inventory_policy(params: Dict[str, Any]) -> Dict[str, Any]:
         items.append({
             "sku": sku,
             "days_of_history": len(demand),
+            "history_days": len(demand),
             "mean_daily_demand": round(mean_d, 2),
             "demand_std": round(std_d, 2),
+            "on_hand": round(on_hand, 2),
             "inventory_position": round(position, 2),
+            "days_of_cover": round(position / mean_d, 1) if mean_d > 0 else 0.0,
             "annual_consumption_value": round(annual_value, 2),
             "xyz_class": xyz,
             "action": action,

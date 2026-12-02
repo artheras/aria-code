@@ -115,14 +115,14 @@ def build_digest(owner_id: str, feeds: Dict[str, Dict[str, str]]) -> Digest:
                 if reorder:
                     sections.append(_section("建议补货", [
                         f"{i['sku']}：订 {i['suggested_order_qty']}（现有可用 {i['inventory_position']:g}，"
-                        f"补货点 {i['reorder_point']}，约可撑 {i['days_of_cover']} 天）" for i in reorder])
+                        f"补货点 {i['reorder_point']}，约可撑 {i.get('days_of_cover', '?')} 天）" for i in reorder])
                         + "\n在群里 @Aria 发送 /补货，可发起采购单草稿审批。")
                 if thin:
                     sections.append(_section("历史不足、未给建议", [
-                        f"{i['sku']}：仅 {i['history_days']} 天出库记录" for i in thin]))
+                        f"{i['sku']}：仅 {i.get('history_days', i.get('days_of_history', 0))} 天出库记录" for i in thin]))
                 if dead:
                     sections.append(_section("呆滞库存", [
-                        f"{i['sku']}：在库 {i['on_hand']:g}" for i in dead]))
+                        f"{i['sku']}：在库 {i.get('on_hand', i.get('inventory_position', 0)):g}" for i in dead]))
                 digest.items += len(reorder) + len(thin) + len(dead)
             else:
                 digest.problems.append(f"inventory: {result.get('error')}")
@@ -134,11 +134,11 @@ def build_digest(owner_id: str, feeds: Dict[str, Dict[str, str]]) -> Digest:
                 anomalies, savings = data.get("anomalies") or [], data.get("savings") or []
                 if anomalies:
                     sections.append(_section("运费待核对", [
-                        f"{a['waybill_no']}（{a['carrier']} {a['lane']}）：{a['detail']}" for a in anomalies]))
+                        f"{a['waybill_no']}（{a['carrier']} {a['lane']}）：{a.get('detail', a.get('reason', ''))}" for a in anomalies]))
                 if savings:
                     sections.append(_section("可节省的线路", [
                         f"{s['lane']}：{s['from_carrier']} → {s['to_carrier']}，"
-                        f"按近期运量约省 {s['estimated_saving']:g}（准时率不低于现承运商）" for s in savings]))
+                        f"按近期运量约省 {s.get('estimated_saving', s.get('estimated_savings', 0)):g}（准时率不低于现承运商）" for s in savings]))
                 digest.items += len(anomalies) + len(savings)
             else:
                 digest.problems.append(f"waybills: {result.get('error')}")
