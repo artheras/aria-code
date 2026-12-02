@@ -335,6 +335,55 @@ fn probe_local_ollama() -> DoctorCheck {
     }
 }
 
+fn check_go_runtime(workspace: &Path) -> DoctorCheck {
+    let bin_name = if cfg!(windows) {
+        "aria-runtime.exe"
+    } else {
+        "aria-runtime"
+    };
+    if let Some(env_path) = std::env::var_os("ARIA_RUNTIME").filter(|v| !v.is_empty()) {
+        let candidate = PathBuf::from(&env_path);
+        if candidate.is_file() {
+            return DoctorCheck {
+                name: "go_runtime".into(),
+                status: CheckStatus::Ok,
+                detail: format!("ARIA_RUNTIME={}", candidate.display()),
+                suggestion: String::new(),
+            };
+        }
+    }
+    let local_candidate = workspace.join("go").join("runtime").join(bin_name);
+    if local_candidate.is_file() {
+        return DoctorCheck {
+            name: "go_runtime".into(),
+            status: CheckStatus::Ok,
+            detail: format!("local binary {}", local_candidate.display()),
+            suggestion: String::new(),
+        };
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return DoctorCheck {
+                    name: "go_runtime".into(),
+                    status: CheckStatus::Ok,
+                    detail: format!("PATH binary {}", candidate.display()),
+                    suggestion: String::new(),
+                };
+            }
+        }
+    }
+    DoctorCheck {
+        name: "go_runtime".into(),
+        status: CheckStatus::Warn,
+        detail: "aria-runtime not found on ARIA_RUNTIME, workspace, or PATH".into(),
+        suggestion:
+            "Build Go runtime (`cd go/runtime && go build -o aria-runtime .`) or set ARIA_RUNTIME"
+                .into(),
+    }
+}
+
 pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
     let mut checks = Vec::new();
 
@@ -393,6 +442,7 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
             suggestion: "Install Node.js >= 20 to run services/aria-computer-use".into(),
         },
     });
+    checks.push(check_go_runtime(workspace));
 
     // 4. Providers & MCP config
     checks.push(check_providers());
@@ -520,11 +570,29 @@ mod tests {
         assert_eq!(report.errors(), 0);
         assert!(report.checks.iter().any(|c| c.name == "rust_cli"));
         assert!(report.checks.iter().any(|c| c.name == "workspace"));
+        assert!(report.checks.iter().any(|c| c.name == "go_runtime"));
         assert!(report.checks.iter().any(|c| c.name == "ecosystem_mcp"));
 
         let (json_out, status) = handle_doctor_command(dir.path(), "--json", false);
         assert_eq!(status, "completed");
         let parsed: Value = serde_json::from_str(&json_out).expect("valid json");
         assert!(parsed["checks"].as_array().is_some());
+    }
+
+    #[test]
+    fn check_go_runtime_detects_local_workspace_binary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rt_dir = dir.path().join("go").join("runtime");
+        fs::create_dir_all(&rt_dir).expect("mkdir");
+        let bin_name = if cfg!(windows) {
+            "aria-runtime.exe"
+        } else {
+            "aria-runtime"
+        };
+        fs::write(rt_dir.join(bin_name), b"stub").expect("write stub");
+        let check = check_go_runtime(dir.path());
+        assert_eq!(check.name, "go_runtime");
+        assert_eq!(check.status, CheckStatus::Ok);
+        assert!(check.detail.contains("local binary"));
     }
 }
