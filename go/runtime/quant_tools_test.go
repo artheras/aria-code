@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"math"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -109,5 +112,39 @@ func TestRunBacktestTool(t *testing.T) {
 	trades, ok := res.Data["total_trades"].(int)
 	if !ok || trades < 2 {
 		t.Fatalf("expected at least 2 trades, got %v", res.Data["total_trades"])
+	}
+}
+
+func TestNativeQuantBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"price":10.4506,"delta":0.6368,"gamma":0.0188,"vega":37.52,"theta":-6.41,"rho":53.23,"vanna":0.0,"volga":0.0}`
+	var fakeQuant string
+	if runtime.GOOS == "windows" {
+		fakeQuant = filepath.Join(binDir, "aria-quant.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeQuant, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeQuant = filepath.Join(binDir, "aria-quant")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeQuant, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_QUANT_BINARY", fakeQuant)
+
+	res := priceOptionTool(context.Background(), map[string]any{
+		"s": 100.0, "k": 100.0, "t": 1.0, "r": 0.05, "sigma": 0.20, "is_call": true,
+	})
+	if !res.Success {
+		t.Fatalf("priceOptionTool failed: %s", res.Error)
+	}
+	if res.Data["source"] != "aria-quant" {
+		t.Fatalf("expected aria-quant bridge source, got %#v", res.Data)
+	}
+	greeks, _ := res.Data["greeks"].(map[string]any)
+	if price, _ := greeks["price"].(float64); math.Abs(price-10.4506) > 0.001 {
+		t.Fatalf("expected bridged price 10.4506, got %v", greeks["price"])
 	}
 }

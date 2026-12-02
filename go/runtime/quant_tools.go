@@ -2,11 +2,62 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
 
 	"github.com/artheras/aria-code/go/runtime/quant"
 )
+
+func findQuantBinary() string {
+	if configured := strings.TrimSpace(os.Getenv("ARIA_QUANT_BINARY")); configured != "" {
+		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
+			return configured
+		}
+	}
+	binName := "aria-quant"
+	if runtime.GOOS == "windows" {
+		binName = "aria-quant.exe"
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidate := filepath.Join(filepath.Dir(exe), binName)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	if path, err := exec.LookPath("aria-quant"); err == nil {
+		return path
+	}
+	return ""
+}
+
+func runNativeQuantTool(ctx context.Context, subcommand string, payload map[string]any) (map[string]any, bool) {
+	bin := findQuantBinary()
+	if bin == "" {
+		return nil, false
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(runCtx, bin, subcommand, string(raw)).Output()
+	if err != nil {
+		return nil, false
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(out, &parsed); err != nil || parsed == nil {
+		return nil, false
+	}
+	return parsed, true
+}
 
 func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
 	s, okS := num(params, "s")
@@ -36,19 +87,48 @@ func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
 		Q:      q,
 	}
 
-	data := map[string]any{
-		"spec": map[string]any{
-			"s":       s,
-			"k":       k,
-			"t":       t,
-			"r":       r,
-			"q":       q,
-			"sigma":   sigma,
-			"is_call": isCall,
-		},
+	specMap := map[string]any{
+		"s":       s,
+		"k":       k,
+		"t":       t,
+		"r":       r,
+		"q":       q,
+		"sigma":   sigma,
+		"is_call": isCall,
+	}
+	data := map[string]any{"spec": specMap}
+
+	// Prefer Rust `aria-quant` SSOT when available, falling back to Go `quant`.
+	if greeksMap, ok := runNativeQuantTool(ctx, "price", specMap); ok {
+		data["greeks"] = greeksMap
+		data["source"] = "aria-quant"
+		if amer, _ := params["american"].(bool); amer {
+			if amerMap, ok := runNativeQuantTool(ctx, "american", specMap); ok {
+				if ap, ok := amerMap["american_price"]; ok {
+					data["american_price"] = ap
+				}
+			} else {
+				data["american_price"] = quant.PriceAmericanCRR(spec, 500)
+			}
+		}
+		if mktPrice, okMkt := num(params, "market_price"); okMkt && mktPrice > 0 {
+			ivReq := map[string]any{
+				"market_price": mktPrice, "s": s, "k": k, "t": t, "r": r, "q": q, "is_call": isCall,
+			}
+			if ivMap, ok := runNativeQuantTool(ctx, "implied-vol", ivReq); ok {
+				if ivVal, ok := ivMap["implied_volatility"]; ok {
+					data["implied_volatility"] = ivVal
+				}
+			} else if iv, err := quant.ImpliedVolatility(mktPrice, spec); err == nil {
+				data["implied_volatility"] = iv
+			} else {
+				data["implied_volatility_error"] = err.Error()
+			}
+		}
+		return toolResult{Success: true, Data: data}
 	}
 
-	// 1. Black-Scholes Greeks
+	// 1. Black-Scholes Greeks (Go fallback)
 	greeks := quant.CalculateGreeks(spec)
 	data["greeks"] = map[string]any{
 		"price": greeks.Price,
