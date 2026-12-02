@@ -178,6 +178,11 @@ enum Mode {
         json: bool,
         network: bool,
     },
+    Review {
+        target_arg: String,
+        json: bool,
+        fail_on: Option<u8>,
+    },
     Eval {
         suite: String,
         allow_write: bool,
@@ -417,6 +422,33 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     }
                 }
                 break Mode::Doctor { json, network };
+            }
+            Some("review") => {
+                let mut parts: Vec<String> = Vec::new();
+                let mut json = false;
+                let mut fail_on: Option<u8> = None;
+                while let Some(arg) = args.next() {
+                    let text = arg
+                        .into_string()
+                        .map_err(|_| "review arguments must be UTF-8")?;
+                    match text.as_str() {
+                        "--json" => json = true,
+                        "--fail-on" => {
+                            let val = args
+                                .next()
+                                .ok_or("--fail-on requires P0, P1, P2, or P3")?
+                                .into_string()
+                                .map_err(|_| "--fail-on value must be UTF-8")?;
+                            fail_on = Some(engine::review::parse_fail_on(&val)?);
+                        }
+                        other => parts.push(other.to_owned()),
+                    }
+                }
+                break Mode::Review {
+                    target_arg: parts.join(" "),
+                    json,
+                    fail_on,
+                };
             }
             Some("eval") => {
                 let mut parts: Vec<String> = Vec::new();
@@ -1334,6 +1366,33 @@ fn run(options: Options) -> Result<i32, String> {
                 println!("{}", engine::doctor::format_doctor_report(&report, false));
             }
             Ok(if report.errors() > 0 { 1 } else { 0 })
+        }
+        Mode::Review {
+            target_arg,
+            json,
+            fail_on,
+        } => {
+            let (target, arg_json) = engine::review::parse_review_args(&target_arg)?;
+            let want_json = json || arg_json;
+            let diff = engine::review::collect_diff(&options.workspace, &target)?;
+            let report = engine::review::analyze_diff(target.describe(), &diff);
+            if want_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report.to_json())
+                        .map_err(|e| format!("Serializing review report: {e}"))?
+                );
+            } else {
+                println!("{}", engine::review::format_review_report(&report, false));
+            }
+            if let Some(threshold) = fail_on {
+                if let Some(worst) = report.worst_priority() {
+                    if worst <= threshold {
+                        return Ok(1);
+                    }
+                }
+            }
+            Ok(0)
         }
         Mode::Eval {
             suite,
@@ -2343,6 +2402,21 @@ mod tests {
             options(&["handoff", "load", "--json"]).unwrap().mode,
             Mode::HandoffLoad { json: true, .. }
         ));
+    }
+
+    #[test]
+    fn review_subcommand_parses_flags_and_fail_on() {
+        assert!(matches!(
+            options(&["review", "--base", "main", "--json", "--fail-on", "P1"])
+                .unwrap()
+                .mode,
+            Mode::Review {
+                json: true,
+                fail_on: Some(1),
+                ..
+            }
+        ));
+        assert!(options(&["review", "--fail-on", "P9"]).is_err());
     }
 
     #[test]

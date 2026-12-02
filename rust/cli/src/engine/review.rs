@@ -68,6 +68,13 @@ impl ReviewReport {
         }
     }
 
+    pub fn worst_priority(&self) -> Option<u8> {
+        self.findings
+            .iter()
+            .filter_map(|f| parse_fail_on(f.priority).ok())
+            .min()
+    }
+
     pub fn to_json(&self) -> Value {
         let items: Vec<Value> = self
             .findings
@@ -90,6 +97,18 @@ impl ReviewReport {
             "removed": self.removed,
             "findings": items,
         })
+    }
+}
+
+pub fn parse_fail_on(raw: &str) -> Result<u8, String> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "P0" | "0" => Ok(0),
+        "P1" | "1" => Ok(1),
+        "P2" | "2" => Ok(2),
+        "P3" | "3" => Ok(3),
+        other => Err(format!(
+            "Invalid --fail-on priority '{other}': expected P0, P1, P2, or P3"
+        )),
     }
 }
 
@@ -135,7 +154,7 @@ fn run_git(workspace: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn collect_diff(workspace: &Path, target: &ReviewTarget) -> Result<String, String> {
+pub fn collect_diff(workspace: &Path, target: &ReviewTarget) -> Result<String, String> {
     match target {
         ReviewTarget::Staged => run_git(workspace, &["diff", "--cached", "--unified=3"]),
         ReviewTarget::Base(branch) => {
