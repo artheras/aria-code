@@ -34,6 +34,12 @@ func withQuantProvenance(method string, body map[string]any) map[string]any {
 }
 
 func capUTF8(text string, max int) string {
+	if max <= 0 {
+		if text == "" {
+			return ""
+		}
+		return "\n[truncated]"
+	}
 	if len(text) <= max {
 		return text
 	}
