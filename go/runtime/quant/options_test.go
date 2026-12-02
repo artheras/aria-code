@@ -1,7 +1,10 @@
 package quant
 
 import (
+	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -115,4 +118,35 @@ func TestPortfolioOptimization(t *testing.T) {
 		t.Fatalf("min variance portfolio volatility (%f) should be <= risk parity volatility (%f)", mvVol, rpVol)
 	}
 	_ = PortfolioReturn(mvWeights, returns)
+}
+
+func TestSharedBlackScholesContract(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "fixtures", "quant_bs_contract.json"))
+	if err != nil {
+		t.Fatalf("read shared quant contract: %v", err)
+	}
+	var fx struct {
+		Spec          OptionSpec `json:"spec"`
+		ExpectedPrice float64    `json:"expected_price"`
+		ExpectedDelta float64    `json:"expected_delta"`
+		ExpectedGamma float64    `json:"expected_gamma"`
+		ExpectedVega  float64    `json:"expected_vega"`
+		Tolerance     float64    `json:"tolerance"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("parse shared quant contract: %v", err)
+	}
+	g := CalculateGreeks(fx.Spec)
+	if math.Abs(g.Price-fx.ExpectedPrice) > fx.Tolerance {
+		t.Fatalf("price mismatch: got %v, want %v", g.Price, fx.ExpectedPrice)
+	}
+	if math.Abs(g.Delta-fx.ExpectedDelta) > fx.Tolerance {
+		t.Fatalf("delta mismatch: got %v, want %v", g.Delta, fx.ExpectedDelta)
+	}
+	if math.Abs(g.Gamma-fx.ExpectedGamma) > fx.Tolerance {
+		t.Fatalf("gamma mismatch: got %v, want %v", g.Gamma, fx.ExpectedGamma)
+	}
+	if math.Abs(g.Vega-fx.ExpectedVega) > fx.Tolerance {
+		t.Fatalf("vega mismatch: got %v, want %v", g.Vega, fx.ExpectedVega)
+	}
 }

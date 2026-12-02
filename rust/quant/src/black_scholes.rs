@@ -92,3 +92,23 @@ pub fn calculate_greeks(spec: &OptionSpec) -> Greeks {
         volga,
     }
 }
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+
+    #[test]
+    fn contract_matches_shared_bs_fixture() {
+        let fx: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/quant_bs_contract.json"
+        ))
+        .unwrap();
+        let spec: OptionSpec = serde_json::from_value(fx["spec"].clone()).unwrap();
+        let tol = fx["tolerance"].as_f64().unwrap();
+        let g = calculate_greeks(&spec);
+        assert!((g.price - fx["expected_price"].as_f64().unwrap()).abs() <= tol);
+        assert!((g.delta - fx["expected_delta"].as_f64().unwrap()).abs() <= tol);
+        assert!((g.gamma - fx["expected_gamma"].as_f64().unwrap()).abs() <= tol);
+        assert!((g.vega - fx["expected_vega"].as_f64().unwrap()).abs() <= tol);
+    }
+}

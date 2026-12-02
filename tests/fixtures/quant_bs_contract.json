@@ -1,0 +1,17 @@
+{
+  "description": "Shared numerical contract for Rust (aria-quant) and Go (go/runtime/quant) Black-Scholes pricing and Greeks.",
+  "spec": {
+    "s": 100.0,
+    "k": 100.0,
+    "t": 1.0,
+    "r": 0.05,
+    "sigma": 0.20,
+    "is_call": true,
+    "q": 0.0
+  },
+  "expected_price": 10.450575619322287,
+  "expected_delta": 0.636830590455137,
+  "expected_gamma": 0.018762017345846895,
+  "expected_vega": 37.52403469169379,
+  "tolerance": 1e-6
+}
