@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Context-Hygiene Proxy &amp; Session Handoff for Claude Code, Cursor &amp; Codex — Aria Code</title>
+  <meta name="description" content="Prevent context rot in Claude Code, Cursor, Cline, and OpenAI/Anthropic coding agents using aria-native proxy and cross-platform session handoff (aria-native handoff / MCP).">
+  <meta name="keywords" content="context rot proxy, Claude Code proxy, Cursor context compression, AI session handoff, aria-native proxy, MCP handoff">
+  <link rel="canonical" href="https://artheras.github.io/aria-code/context-hygiene.html">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Context-Hygiene Proxy &amp; Cross-Platform Handoff — Aria Code">
+  <meta property="og:description" content="Transparent token-budget compaction, duplicate-read deduplication, and clean session handoffs for Claude Code, Cursor, Cline, and Codex.">
+  <meta property="og:url" content="https://artheras.github.io/aria-code/context-hygiene.html">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Context-Hygiene Proxy & Cross-Platform Handoff for AI Coding Agents",
+    "url": "https://artheras.github.io/aria-code/context-hygiene.html",
+    "author": { "@type": "Organization", "name": "Artheras" },
+    "about": ["Context Hygiene", "Claude Code Proxy", "MCP Session Handoff"]
+  }
+  </script>
+  <style>
+    :root { color-scheme: dark light; --bg: #0b0f17; --fg: #e6edf3; --muted: #9aa7b4; --card: #121826; --border: #232d42; --accent: #58a6ff; }
+    @media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #111827; --muted: #4b5563; --card: #f8fafc; --border: #e5e7eb; --accent: #0969da; } }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.65; }
+    main { max-width: 840px; margin: 0 auto; padding: 48px 20px 72px; }
+    pre { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 0.9rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .nav { margin-bottom: 24px; font-size: 0.92rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="nav"><a href="./">← Aria Code Home</a> · <a href="./code-review.html">CI Code Review</a> · <a href="./mcp-server.html">MCP Server</a></div>
+    <h1>Context-Hygiene Proxy &amp; Cross-Platform Handoff</h1>
+    <p>Long-running coding sessions accumulate stale file reads, repeated tool outputs, and conflicting instructions—causing <strong>context rot</strong>. Aria Code's Rust binary (<code>aria-native</code>) solves this for any OpenAI- or Anthropic-compatible client.</p>
+    <h2>1. Transparent Proxy for Claude Code, Cursor &amp; Cline</h2>
+    <pre><code>aria-native proxy --listen 127.0.0.1:8787 --max-tokens 60000 --keep-recent 6</code></pre>
+    <p>Point <code>ANTHROPIC_BASE_URL</code> or <code>OPENAI_BASE_URL</code> at the local proxy to deduplicate repeated file reads and compact stale turns before tokens hit the upstream model.</p>
+    <h2>2. Clean Session Handoff Across Agents</h2>
+    <pre><code>aria-native handoff save --goal "Fix auth PKCE" --platform claude-code --decision "Use S256" --next "Run cargo test"
+aria-native handoff load --json</code></pre>
+    <p>Or expose <code>save_context_handoff</code> and <code>get_clean_handoff</code> directly over MCP via <code>aria-native mcp-serve --allow-write</code>.</p>
+    <p><a href="https://github.com/artheras/aria-code/blob/main/docs/context-hygiene.md">Read the full Context Hygiene guide on GitHub →</a></p>
+  </main>
+</body>
+</html>

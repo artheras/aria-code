@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Native Rust MCP Server &amp; SKILL.md Ecosystem — Aria Code</title>
+  <meta name="description" content="Run aria-native mcp-serve to expose sandboxed workspace search, symbol index, execution proofs, read-only SQL, and SKILL.md workflows over MCP stdio/HTTP.">
+  <meta name="keywords" content="Rust MCP server, aria-native mcp-serve, SKILL.md, Model Context Protocol, workspace tools MCP, execution proof MCP">
+  <link rel="canonical" href="https://artheras.github.io/aria-code/mcp-server.html">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Native Rust MCP Server &amp; SKILL.md — Aria Code">
+  <meta property="og:description" content="Zero-Python Rust MCP server for workspace tools, SKILL.md discovery, read-only SQL, and execution proofs.">
+  <meta property="og:url" content="https://artheras.github.io/aria-code/mcp-server.html">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Native Rust MCP Server and SKILL.md Ecosystem",
+    "url": "https://artheras.github.io/aria-code/mcp-server.html",
+    "author": { "@type": "Organization", "name": "Artheras" },
+    "about": ["Model Context Protocol", "Rust MCP Server", "Agent Skills"]
+  }
+  </script>
+  <style>
+    :root { color-scheme: dark light; --bg: #0b0f17; --fg: #e6edf3; --muted: #9aa7b4; --card: #121826; --border: #232d42; --accent: #58a6ff; }
+    @media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #111827; --muted: #4b5563; --card: #f8fafc; --border: #e5e7eb; --accent: #0969da; } }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.65; }
+    main { max-width: 840px; margin: 0 auto; padding: 48px 20px 72px; }
+    pre { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 0.9rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .nav { margin-bottom: 24px; font-size: 0.92rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="nav"><a href="./">← Aria Code Home</a> · <a href="./context-hygiene.html">Context Hygiene</a> · <a href="./code-review.html">CI Code Review</a></div>
+    <h1>Native Rust MCP Server &amp; <code>SKILL.md</code> Ecosystem</h1>
+    <p><code>aria-native mcp-serve</code> exposes Aria Code's sandboxed workspace tools to Claude Code, Cursor, Codex, and any MCP-compatible host—with zero Python startup overhead.</p>
+    <pre><code>aria-native -C /path/to/repo mcp-serve
+# Enable write tools / HTTP transport + OAuth PKCE:
+aria-native -C /path/to/repo mcp-serve --allow-write --http 127.0.0.1:8090</code></pre>
+    <ul>
+      <li><strong>Workspace &amp; Git Tools</strong>: <code>read_file</code>, <code>list_files</code>, <code>glob</code>, <code>search_code</code>, <code>find_symbol</code>, <code>repo_map</code>, <code>git_status</code>, <code>git_diff</code>, <code>git_log</code>.</li>
+      <li><strong>Verification &amp; Hygiene</strong>: <code>verify_workspace</code>, <code>verify_proof</code>, <code>save_context_handoff</code>, <code>get_clean_handoff</code>.</li>
+      <li><strong>Portable <code>SKILL.md</code></strong>: Discovers skills from <code>.aria/skills</code>, <code>.claude/skills</code>, <code>.codex/skills</code>, and <code>.cursor/skills</code>.</li>
+    </ul>
+    <p><a href="https://github.com/artheras/aria-code/blob/main/docs/architecture.md">Explore the Architecture on GitHub →</a></p>
+  </main>
+</body>
+</html>

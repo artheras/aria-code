@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Automated CI Code Review (P0–P3) — Aria Code</title>
+  <meta name="description" content="Gate pull requests in CI with prioritised P0–P3 code review findings, exact file and line citations, and deterministic verdicts using aria-code review.">
+  <meta name="keywords" content="AI code review CI, automated PR review, P0 P1 code review gate, aria-code review, GitHub Actions code review">
+  <link rel="canonical" href="https://artheras.github.io/aria-code/code-review.html">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Automated CI Code Review (P0–P3) — Aria Code">
+  <meta property="og:description" content="Prioritised P0–P3 pull request findings with file/line evidence and fail-on gates in CI.">
+  <meta property="og:url" content="https://artheras.github.io/aria-code/code-review.html">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Automated CI Code Review with Prioritised P0-P3 Findings",
+    "url": "https://artheras.github.io/aria-code/code-review.html",
+    "author": { "@type": "Organization", "name": "Artheras" },
+    "about": ["CI Code Review", "Pull Request Gate", "Static Analysis"]
+  }
+  </script>
+  <style>
+    :root { color-scheme: dark light; --bg: #0b0f17; --fg: #e6edf3; --muted: #9aa7b4; --card: #121826; --border: #232d42; --accent: #58a6ff; }
+    @media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #111827; --muted: #4b5563; --card: #f8fafc; --border: #e5e7eb; --accent: #0969da; } }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.65; }
+    main { max-width: 840px; margin: 0 auto; padding: 48px 20px 72px; }
+    pre { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 0.9rem; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .nav { margin-bottom: 24px; font-size: 0.92rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="nav"><a href="./">← Aria Code Home</a> · <a href="./context-hygiene.html">Context Hygiene</a> · <a href="./mcp-server.html">MCP Server</a></div>
+    <h1>Automated CI Code Review (P0–P3)</h1>
+    <p>Run <code>/review</code> interactively in the terminal or gate pull requests in CI with deterministic severity thresholds:</p>
+    <pre><code>aria-code review --base main --fail-on P1</code></pre>
+    <ul>
+      <li><strong>P0 / P1 Blocking Findings</strong>: Security boundaries, data loss, race conditions, and broken invariants with exact file and line numbers.</li>
+      <li><strong>P2 / P3 Improvements</strong>: Maintainability, missing edge-case tests, and clarity notes without noisy false-positive blockers.</li>
+      <li><strong>Provider Flexibility</strong>: Works with local Ollama, Google Vertex AI / Gemini, OpenAI, Anthropic, or OpenRouter.</li>
+    </ul>
+    <p><a href="https://github.com/artheras/aria-code/blob/main/docs/code-review.md">Read the full Code Review documentation on GitHub →</a></p>
+  </main>
+</body>
+</html>
