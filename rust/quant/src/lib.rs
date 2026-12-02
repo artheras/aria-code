@@ -7,6 +7,7 @@ pub mod pit;
 pub mod portfolio;
 pub mod risk_policy;
 pub mod validation;
+pub mod valuation;
 
 pub use backtest::{
     run_backtest, BacktestConfig, BacktestRequest, BacktestResult, BarInput, TradeRecord,
@@ -24,6 +25,11 @@ pub use risk_policy::{check_order_compliance, resolve_risk_policy, RiskCheckOutc
 pub use validation::{
     deflated_sharpe_ratio, expected_max_sharpe, minimum_backtest_length_years,
     validate_research_backtest, ResearchValidationReport, ResearchValidationRequest,
+};
+pub use valuation::{
+    compute_wacc, dcf_valuation, peer_comps_valuation, DCFInput, DCFProjection, DCFResult,
+    DCFSensitivityCell, MultipleValuation, PeerCompsInput, PeerCompsResult, PeerEntry, WACCInput,
+    WACCResult,
 };
 
 #[cfg(test)]

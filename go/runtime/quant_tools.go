@@ -399,7 +399,7 @@ func mathMax(a, b float64) float64 {
 	return b
 }
 
-func dcfValuationTool(_ context.Context, params map[string]any) toolResult {
+func dcfValuationTool(ctx context.Context, params map[string]any) toolResult {
 	baseFCF, okFCF := num(params, "base_fcf")
 	wacc, okWacc := num(params, "wacc")
 	if !okFCF || !okWacc {
@@ -429,6 +429,21 @@ func dcfValuationTool(_ context.Context, params map[string]any) toolResult {
 	var curPx *float64
 	if v, ok := num(params, "current_price"); ok && v > 0 {
 		curPx = &v
+	}
+	payload := map[string]any{
+		"base_fcf":        baseFCF,
+		"growth_rates":    rates,
+		"wacc":            wacc,
+		"terminal_growth": tg,
+		"net_debt":        netDebt,
+		"diluted_shares":  shares,
+	}
+	if curPx != nil {
+		payload["current_price"] = *curPx
+	}
+	if data, ok := runNativeQuantTool(ctx, "dcf", payload); ok {
+		data["source"] = "aria-quant"
+		return toolResult{Success: true, Data: data}
 	}
 	res, err := quant.DCFValuation(baseFCF, rates, wacc, tg, netDebt, shares, curPx)
 	if err != nil {
@@ -524,7 +539,7 @@ func riskMetricsTool(ctx context.Context, params map[string]any) toolResult {
 	}
 }
 
-func waccValuationTool(_ context.Context, params map[string]any) toolResult {
+func waccValuationTool(ctx context.Context, params map[string]any) toolResult {
 	rf, okRF := num(params, "risk_free_rate")
 	beta, okBeta := num(params, "beta")
 	erp, okERP := num(params, "equity_risk_premium")
@@ -534,6 +549,18 @@ func waccValuationTool(_ context.Context, params map[string]any) toolResult {
 	debt, _ := num(params, "debt_value")
 	if !okRF || !okBeta || !okERP || !okKD || !okTax || !okEq {
 		return failed(errors.New("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers"))
+	}
+	if data, ok := runNativeQuantTool(ctx, "wacc", map[string]any{
+		"risk_free_rate":      rf,
+		"beta":                beta,
+		"equity_risk_premium": erp,
+		"cost_of_debt":        kd,
+		"tax_rate":            tax,
+		"equity_value":        eq,
+		"debt_value":          debt,
+	}); ok {
+		data["source"] = "aria-quant"
+		return toolResult{Success: true, Data: data}
 	}
 	res, err := quant.ComputeWACC(rf, beta, erp, kd, tax, eq, debt)
 	if err != nil {
@@ -551,7 +578,7 @@ func waccValuationTool(_ context.Context, params map[string]any) toolResult {
 	}
 }
 
-func peerCompsTool(_ context.Context, params map[string]any) toolResult {
+func peerCompsTool(ctx context.Context, params map[string]any) toolResult {
 	rawPeers, ok := params["peers"].([]any)
 	if !ok || len(rawPeers) == 0 {
 		return failed(errors.New("peers must be a non-empty array of objects"))
@@ -578,13 +605,31 @@ func peerCompsTool(_ context.Context, params map[string]any) toolResult {
 		}
 		peers = append(peers, p)
 	}
-	targetEBITDA, _ := num(params, "target_ebitda")
-	targetNI, _ := num(params, "target_net_income")
-	targetRev, _ := num(params, "target_revenue")
+	targetEBITDA, okEBITDA := num(params, "target_ebitda")
+	targetNI, okNI := num(params, "target_net_income")
+	targetRev, okRev := num(params, "target_revenue")
 	netDebt, _ := num(params, "net_debt")
 	shares := 1.0
 	if v, ok := num(params, "diluted_shares"); ok && v > 0 {
 		shares = v
+	}
+	payload := map[string]any{
+		"peers":          rawPeers,
+		"net_debt":       netDebt,
+		"diluted_shares": shares,
+	}
+	if okEBITDA {
+		payload["target_ebitda"] = targetEBITDA
+	}
+	if okNI {
+		payload["target_net_income"] = targetNI
+	}
+	if okRev {
+		payload["target_revenue"] = targetRev
+	}
+	if data, ok := runNativeQuantTool(ctx, "peer-comps", payload); ok {
+		data["source"] = "aria-quant"
+		return toolResult{Success: true, Data: data}
 	}
 	res, err := quant.PeerCompsValuation(peers, targetEBITDA, targetNI, targetRev, netDebt, shares)
 	if err != nil {

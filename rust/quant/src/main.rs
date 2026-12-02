@@ -1,9 +1,10 @@
 use aria_quant::{
-    calculate_greeks, check_order_compliance, implied_volatility, optimize_min_variance,
-    optimize_risk_parity, portfolio_return, portfolio_volatility, price_american_crr, run_backtest,
-    simulate_gbm_parallel, validate_point_in_time, validate_research_backtest, BacktestRequest,
-    MonteCarloConfig, OptionSpec, PitCheckRequest, PortfolioAllocation, PortfolioInput,
-    ResearchValidationRequest, RiskPolicy,
+    calculate_greeks, check_order_compliance, compute_wacc, dcf_valuation, implied_volatility,
+    optimize_min_variance, optimize_risk_parity, peer_comps_valuation, portfolio_return,
+    portfolio_volatility, price_american_crr, run_backtest, simulate_gbm_parallel,
+    validate_point_in_time, validate_research_backtest, BacktestRequest, DCFInput,
+    MonteCarloConfig, OptionSpec, PeerCompsInput, PitCheckRequest, PortfolioAllocation,
+    PortfolioInput, ResearchValidationRequest, RiskPolicy, WACCInput,
 };
 use std::env;
 use std::io::{self, Read};
@@ -18,6 +19,9 @@ fn print_usage() {
            monte-carlo   Run parallel multi-threaded Monte Carlo path simulation\n\
            portfolio     Compute Risk Parity & Minimum Variance portfolio weights\n\
            backtest      Run high-speed event-driven strategy backtest\n\
+           dcf           Run Discounted Cash Flow (DCF) valuation\n\
+           wacc          Compute Weighted Average Cost of Capital (WACC)\n\
+           peer-comps    Run Peer Multiples (EV/EBITDA, P/E, EV/Revenue) valuation\n\
          If json_payload is omitted, payload is read from stdin."
     );
 }
@@ -250,6 +254,54 @@ fn main() {
             };
             let out = validate_point_in_time(&req);
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        }
+        "dcf" => {
+            let req: DCFInput = match serde_json::from_str(&raw_json) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("Invalid DCFInput JSON: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            match dcf_valuation(&req) {
+                Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                Err(e) => {
+                    eprintln!("DCF error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "wacc" => {
+            let req: WACCInput = match serde_json::from_str(&raw_json) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("Invalid WACCInput JSON: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            match compute_wacc(&req) {
+                Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                Err(e) => {
+                    eprintln!("WACC error: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        }
+        "peer-comps" => {
+            let req: PeerCompsInput = match serde_json::from_str(&raw_json) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("Invalid PeerCompsInput JSON: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            match peer_comps_valuation(&req) {
+                Ok(out) => println!("{}", serde_json::to_string_pretty(&out).unwrap()),
+                Err(e) => {
+                    eprintln!("Peer comps error: {}", e);
+                    std::process::exit(1);
+                }
+            }
         }
         _ => {
             eprintln!("Unknown command: {}", command);
