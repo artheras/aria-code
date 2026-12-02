@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -181,5 +182,48 @@ func TestSharedStaleEvictionContract(t *testing.T) {
 	}
 	if got := contents[7].Parts[0].FunctionResponse.Response["output"].(string); got != fx.RepeatCmdNewOutput {
 		t.Fatalf("expected latest command output %q, got %q", fx.RepeatCmdNewOutput, got)
+	}
+}
+
+func TestEstimateTextTokensMatchesRustFormula(t *testing.T) {
+	if got := estimateTextTokens(""); got != 0 {
+		t.Fatalf("expected 0 tokens for empty text, got %d", got)
+	}
+	// 7 ASCII/CJK runes -> (7*10 + 34) / 35 = 2 tokens (matches Rust compact::estimate_tokens)
+	if got := estimateTextTokens("你好world"); got != 2 {
+		t.Fatalf("expected 2 tokens for 7 runes, got %d", got)
+	}
+}
+
+func TestNativeCompactBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"ok":true,"data":{"compacted":true,"messages":[{"role":"user","content":"[Context summary]"},{"role":"assistant","content":"ok"}]}}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	contents := []*genai.Content{
+		genai.NewContentFromText("turn 1", genai.RoleUser),
+		genai.NewContentFromText("reply 1", genai.RoleModel),
+		genai.NewContentFromText("turn 2", genai.RoleUser),
+	}
+	out, ok := nativeCompactContents(context.Background(), t.TempDir(), contents, 100, 1)
+	if !ok {
+		t.Fatal("expected nativeCompactContents to bridge to aria-native")
+	}
+	if len(out) != 2 || contentText(out[0]) != "[Context summary]" {
+		t.Fatalf("unexpected bridged compacted contents: %#v", out)
 	}
 }
