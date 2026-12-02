@@ -260,6 +260,41 @@ func fileRead(ctx context.Context, s *scope, params map[string]any) toolResult {
 	}
 	defer p.Close()
 	ext := strings.ToLower(filepath.Ext(p.absolute))
+	offset, limit := integer(params, "offset", 0), integer(params, "limit", 0)
+	if offset < 0 || limit < 0 {
+		return failed(errors.New("offset and limit must be nonnegative"))
+	}
+	if ext != ".xlsx" && ext != ".xlsm" && ext != ".docx" && ext != ".pptx" && ext != ".pdf" &&
+		p.relative != "" && !strings.HasPrefix(p.relative, "..") {
+		nativeLimit := limit
+		if offset == 0 && nativeLimit == 0 {
+			nativeLimit = 160
+		}
+		nativeArgs := map[string]any{
+			"path":       filepath.ToSlash(p.relative),
+			"start_line": offset + 1,
+		}
+		if nativeLimit > 0 {
+			nativeArgs["end_line"] = offset + nativeLimit
+		}
+		if data, ok := runNativeWorkspaceTool(ctx, s.workspace, "read_file", nativeArgs); ok {
+			if content, ok := data["content"].(string); ok {
+				linesCount := 0
+				if content != "" {
+					linesCount = strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1
+				}
+				return toolResult{
+					Success: true,
+					Data: map[string]any{
+						"path":    p.absolute,
+						"lines":   linesCount,
+						"content": capText(content, 30_000),
+						"source":  "aria-native",
+					},
+				}
+			}
+		}
+	}
 	var body []byte
 	if ext == ".xlsx" || ext == ".xlsm" || ext == ".docx" || ext == ".pptx" || ext == ".pdf" {
 		body, err = readReferenceDocument(ctx, p, p.absolute)
@@ -277,10 +312,6 @@ func fileRead(ctx context.Context, s *scope, params map[string]any) toolResult {
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	if text == "" {
 		lines = nil
-	}
-	offset, limit := integer(params, "offset", 0), integer(params, "limit", 0)
-	if offset < 0 || limit < 0 {
-		return failed(errors.New("offset and limit must be nonnegative"))
 	}
 	if offset == 0 && limit == 0 {
 		limit = 160

@@ -292,3 +292,46 @@ func TestNativeFileListBridgeContract(t *testing.T) {
 		t.Fatalf("expected count 2, got %v", res.Data["count"])
 	}
 }
+
+func TestNativeFileReadBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"ok":true,"data":{"content":"1: alpha\n2: beta"}}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	ws := t.TempDir()
+	target := filepath.Join(ws, "sample.txt")
+	if err := os.WriteFile(target, []byte("alpha\nbeta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newScope(ws, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := fileRead(context.Background(), s, map[string]any{"path": "sample.txt"})
+	if !res.Success {
+		t.Fatalf("fileRead failed: %s", res.Error)
+	}
+	if res.Data["source"] != "aria-native" {
+		t.Fatalf("expected aria-native bridge source, got %v", res.Data)
+	}
+	if res.Data["lines"] != 2 {
+		t.Fatalf("expected lines 2, got %v", res.Data)
+	}
+	if !strings.Contains(res.Data["content"].(string), "1: alpha") {
+		t.Fatalf("expected bridged content, got %v", res.Data["content"])
+	}
+}
