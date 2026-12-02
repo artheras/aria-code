@@ -249,7 +249,11 @@ fn extract_toml_version(raw: &str) -> Option<String> {
 
 fn check_release_version_parity(workspace: &Path) -> Option<DoctorCheck> {
     let py_path = workspace.join("pyproject.toml");
-    let pkg_path = workspace.join("package.json");
+    let pkg_path = if workspace.join("npm/package.json").is_file() {
+        workspace.join("npm/package.json")
+    } else {
+        workspace.join("package.json")
+    };
     if !py_path.is_file() || !pkg_path.is_file() {
         return None;
     }
@@ -261,18 +265,39 @@ fn check_release_version_parity(workspace: &Path) -> Option<DoctorCheck> {
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .and_then(|v| v.get("version").and_then(Value::as_str).map(str::to_owned));
     match (py_ver, npm_ver) {
-        (Some(py), Some(npm)) if py == npm => Some(DoctorCheck {
-            name: "release_version_parity".into(),
-            status: CheckStatus::Ok,
-            detail: format!("pyproject.toml and package.json aligned at v{py}"),
-            suggestion: String::new(),
-        }),
+        (Some(py), Some(npm)) if py == npm => {
+            let changelog_note = workspace
+                .join("CHANGELOG.md")
+                .is_file()
+                .then(|| fs::read_to_string(workspace.join("CHANGELOG.md")).ok())
+                .flatten()
+                .map(|c| {
+                    if c.contains(&format!("## [{py}]")) || c.contains(&format!("## [v{py}]")) {
+                        if c.contains("## [Unreleased]") {
+                            " + CHANGELOG.md ([Unreleased] + current)"
+                        } else {
+                            " + CHANGELOG.md"
+                        }
+                    } else {
+                        " (missing current version section in CHANGELOG.md)"
+                    }
+                })
+                .unwrap_or("");
+            Some(DoctorCheck {
+                name: "release_version_parity".into(),
+                status: CheckStatus::Ok,
+                detail: format!(
+                    "pyproject.toml and npm/package.json aligned at v{py}{changelog_note}"
+                ),
+                suggestion: String::new(),
+            })
+        }
         (Some(py), Some(npm)) => Some(DoctorCheck {
             name: "release_version_parity".into(),
             status: CheckStatus::Warn,
-            detail: format!("pyproject.toml={py} vs package.json={npm}"),
-            suggestion: "Align package.json and pyproject.toml versions before tagging a release"
-                .into(),
+            detail: format!("pyproject.toml={py} vs npm/package.json={npm}"),
+            suggestion:
+                "Align npm/package.json and pyproject.toml versions before tagging a release".into(),
         }),
         _ => None,
     }

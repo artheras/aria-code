@@ -641,6 +641,79 @@ pub fn handle_eval_command(
     (lines.join("\n"), if all_ok { "ok" } else { "failed" })
 }
 
+/// Top-level CLI runner for `aria-native eval [smoke|coding|list|run <suite>] [--json]`.
+pub fn run_eval_cli(
+    workspace: &Path,
+    suite: &str,
+    allow_write: bool,
+    want_json: bool,
+) -> (String, bool) {
+    let trimmed = suite.trim();
+    if trimmed == "list" || trimmed == "ls" {
+        let suites = list_eval_suites(workspace);
+        if want_json {
+            return (json!({ "ok": true, "suites": suites }).to_string(), true);
+        }
+        let (text, st) = handle_eval_command(workspace, "list", allow_write, false);
+        return (text, st == "ok");
+    }
+
+    let suite_name = trimmed
+        .strip_prefix("run ")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if trimmed.is_empty() { "smoke" } else { trimmed });
+
+    if !want_json {
+        let (text, st) = handle_eval_command(workspace, suite_name, allow_write, false);
+        return (text, st == "ok");
+    }
+
+    let results = if suite_name == "smoke" {
+        run_builtin_smoke_eval()
+    } else if suite_name == "coding" {
+        run_builtin_coding_eval()
+    } else {
+        match run_custom_suite(workspace, suite_name, allow_write) {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    json!({ "ok": false, "suite": suite_name, "error": e }).to_string(),
+                    false,
+                )
+            }
+        }
+    };
+
+    let passed = results.iter().filter(|r| r.passed).count();
+    let total = results.len();
+    let all_ok = passed == total;
+    let report_path = persist_eval_report(workspace, suite_name, &results);
+    let cases: Vec<Value> = results
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "passed": r.passed,
+                "elapsed_ms": r.elapsed_ms,
+                "detail": r.detail,
+            })
+        })
+        .collect();
+    let payload = json!({
+        "ok": all_ok,
+        "suite": suite_name,
+        "passed": passed,
+        "total": total,
+        "report_path": report_path.map(|p| p.display().to_string()),
+        "cases": cases,
+    });
+    (
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned()),
+        all_ok,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,5 +754,17 @@ mod tests {
         let (out, status) = handle_eval_command(dir.path(), "run coding", false, false);
         assert_eq!(status, "ok", "{out}");
         assert!(out.contains("11/11 passed"), "{out}");
+    }
+
+    #[test]
+    fn eval_cli_json_reports_all_coding_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, ok) = run_eval_cli(dir.path(), "coding", false, true);
+        assert!(ok, "{out}");
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["suite"], "coding");
+        assert_eq!(parsed["passed"], 11);
+        assert_eq!(parsed["total"], 11);
     }
 }
