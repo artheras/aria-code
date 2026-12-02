@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aria Code — Open-Source Terminal AI Coding Agent, MCP Server &amp; Context-Hygiene Proxy</title>
   <meta name="description" content="Aria Code is an open-source terminal-first AI coding agent, MCP server, and context-hygiene proxy built with Rust and Go for software engineering, CI code review, quantitative finance, and 3PL logistics.">
-  <meta name="keywords" content="Aria Code, AI coding agent, terminal AI agent, MCP server, context hygiene proxy, Claude Code proxy, CI code review, quantitative finance CLI, 3PL logistics AI, Rust CLI, Go runtime">
+  <meta name="keywords" content="Aria Code, AI coding agent, terminal AI agent, MCP server, context hygiene proxy, CI code review, quantitative finance CLI, 3PL logistics AI, Rust CLI, Go runtime">
   <link rel="canonical" href="https://artheras.github.io/aria-code/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Aria Code — Verifiable intelligence for real work">
@@ -164,14 +164,14 @@
               <div><span class="t-prompt">$</span> aria-native proxy --max-tokens 60000 --keep-recent 6</div>
               <div class="t-muted">Listening on http://127.0.0.1:8787 (OpenAI + Anthropic)</div>
               <br>
-              <div><span class="t-prompt">$</span> aria-native handoff save --goal "Ship PKCE" --platform claude-code</div>
+              <div><span class="t-prompt">$</span> aria-native handoff save --goal "Ship PKCE" --platform terminal</div>
               <div><span class="t-ok">&#10003;</span> Saved clean handoff · 14 stale tool outputs evicted</div>
             </div>
           </div>
           <div class="callout-list">
             <div class="callout">
               <h3>Stop context rot before it happens</h3>
-              <p>Transparently deduplicates repeated file reads and compacts stale turns for Claude Code, Cursor, Cline, and Codex.</p>
+              <p>Transparently deduplicates repeated file reads and compacts stale turns for any OpenAI- or Anthropic-compatible coding client.</p>
             </div>
             <div class="callout">
               <h3>Clean cross-agent handoffs</h3>
@@ -202,7 +202,7 @@
             </div>
             <div class="callout">
               <h3>Portable SKILL.md ecosystem</h3>
-              <p>Auto-discovers skills across <code>.aria</code>, <code>.claude</code>, <code>.codex</code>, and <code>.cursor</code> with <code>skill-policy.json</code> enforcement.</p>
+              <p>Auto-discovers workspace and global <code>SKILL.md</code> workflows in <code>.aria/skills</code> with <code>skill-policy.json</code> enforcement.</p>
               <a class="callout-link" href="./mcp-server.html">Explore MCP Server &rarr;</a>
             </div>
           </div>

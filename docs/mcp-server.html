@@ -43,14 +43,14 @@
   <main class="article-wrap">
     <div class="eyebrow"><span class="eyebrow-dot"></span>MCP Server</div>
     <h1>Native Rust MCP Server &amp; <code>SKILL.md</code> Ecosystem</h1>
-    <p><code>aria-native mcp-serve</code> exposes Aria Code's sandboxed workspace tools to Claude Code, Cursor, Codex, and any MCP-compatible host—with zero Python startup overhead.</p>
+    <p><code>aria-native mcp-serve</code> exposes Aria Code's sandboxed workspace tools to any MCP-compatible terminal or IDE host—with zero Python startup overhead.</p>
     <pre><code>aria-native -C /path/to/repo mcp-serve
 # Enable write tools / HTTP transport + OAuth PKCE:
 aria-native -C /path/to/repo mcp-serve --allow-write --http 127.0.0.1:8090</code></pre>
     <ul>
       <li><strong>Workspace &amp; Git Tools</strong>: <code>read_file</code>, <code>list_files</code>, <code>glob</code>, <code>search_code</code>, <code>find_symbol</code>, <code>repo_map</code>, <code>git_status</code>, <code>git_diff</code>, <code>git_log</code>.</li>
       <li><strong>Verification &amp; Hygiene</strong>: <code>verify_workspace</code>, <code>verify_proof</code>, <code>save_context_handoff</code>, <code>get_clean_handoff</code>.</li>
-      <li><strong>Portable <code>SKILL.md</code></strong>: Discovers skills from <code>.aria/skills</code>, <code>.claude/skills</code>, <code>.codex/skills</code>, and <code>.cursor/skills</code> with <code>skill-policy.json</code> enforcement.</li>
+      <li><strong>Portable <code>SKILL.md</code></strong>: Discovers workspace and global skills in <code>.aria/skills</code> with <code>skill-policy.json</code> enforcement.</li>
     </ul>
     <p><a class="callout-link" href="https://github.com/artheras/aria-code/blob/main/docs/architecture.md">Explore the Architecture on GitHub &rarr;</a></p>
   </main>
