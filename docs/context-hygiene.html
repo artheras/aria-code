@@ -11,30 +11,37 @@
   <meta property="og:title" content="Context-Hygiene Proxy &amp; Cross-Platform Handoff — Aria Code">
   <meta property="og:description" content="Transparent token-budget compaction, duplicate-read deduplication, and clean session handoffs for Claude Code, Cursor, Cline, and Codex.">
   <meta property="og:url" content="https://artheras.github.io/aria-code/context-hygiene.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Context-Hygiene Proxy & Cross-Platform Handoff for AI Coding Agents",
     "url": "https://artheras.github.io/aria-code/context-hygiene.html",
-    "author": { "@type": "Organization", "name": "Artheras" },
+    "author": { "@type": "Organization", "name": "Arthera" },
     "about": ["Context Hygiene", "Claude Code Proxy", "MCP Session Handoff"]
   }
   </script>
-  <style>
-    :root { color-scheme: dark light; --bg: #0b0f17; --fg: #e6edf3; --muted: #9aa7b4; --card: #121826; --border: #232d42; --accent: #58a6ff; }
-    @media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #111827; --muted: #4b5563; --card: #f8fafc; --border: #e5e7eb; --accent: #0969da; } }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.65; }
-    main { max-width: 840px; margin: 0 auto; padding: 48px 20px 72px; }
-    pre { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: 0.9rem; }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .nav { margin-bottom: 24px; font-size: 0.92rem; color: var(--muted); }
-  </style>
 </head>
 <body>
-  <main>
-    <div class="nav"><a href="./">← Aria Code Home</a> · <a href="./code-review.html">CI Code Review</a> · <a href="./mcp-server.html">MCP Server</a></div>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="./"><span class="brand-mark">A</span><span>Aria Code</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="./code-review.html">Code Review</a>
+        <a href="./context-hygiene.html">Context Hygiene</a>
+        <a href="./mcp-server.html">MCP Server</a>
+        <a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz &#8599;</a>
+        <a class="nav-cta" href="https://github.com/artheras/aria-code">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="article-wrap">
+    <div class="eyebrow"><span class="eyebrow-dot"></span>Context Hygiene</div>
     <h1>Context-Hygiene Proxy &amp; Cross-Platform Handoff</h1>
     <p>Long-running coding sessions accumulate stale file reads, repeated tool outputs, and conflicting instructions—causing <strong>context rot</strong>. Aria Code's Rust binary (<code>aria-native</code>) solves this for any OpenAI- or Anthropic-compatible client.</p>
     <h2>1. Transparent Proxy for Claude Code, Cursor &amp; Cline</h2>
@@ -44,7 +51,14 @@
     <pre><code>aria-native handoff save --goal "Fix auth PKCE" --platform claude-code --decision "Use S256" --next "Run cargo test"
 aria-native handoff load --json</code></pre>
     <p>Or expose <code>save_context_handoff</code> and <code>get_clean_handoff</code> directly over MCP via <code>aria-native mcp-serve --allow-write</code>.</p>
-    <p><a href="https://github.com/artheras/aria-code/blob/main/docs/context-hygiene.md">Read the full Context Hygiene guide on GitHub →</a></p>
+    <p><a class="callout-link" href="https://github.com/artheras/aria-code/blob/main/docs/context-hygiene.md">Read the full Context Hygiene guide on GitHub &rarr;</a></p>
   </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>Aria Code · Apache-2.0 · Built by Arthera</span>
+      <nav class="footer-links"><a href="./">Home</a><a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz</a><a href="https://github.com/artheras/aria-code">GitHub</a></nav>
+    </div>
+  </footer>
 </body>
 </html>

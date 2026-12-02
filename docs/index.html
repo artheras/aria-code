@@ -8,13 +8,17 @@
   <meta name="keywords" content="Aria Code, AI coding agent, terminal AI agent, MCP server, context hygiene proxy, Claude Code proxy, CI code review, quantitative finance CLI, 3PL logistics AI, Rust CLI, Go runtime">
   <link rel="canonical" href="https://artheras.github.io/aria-code/">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Aria Code — Terminal AI Coding Agent, MCP Server &amp; Context-Hygiene Proxy">
+  <meta property="og:title" content="Aria Code — Verifiable intelligence for real work">
   <meta property="og:description" content="Numbers you can check, client data kept apart, actions a person approves. Built with Rust (aria-native) and Go (aria-runtime).">
   <meta property="og:url" content="https://artheras.github.io/aria-code/">
   <meta property="og:image" content="https://raw.githubusercontent.com/artheras/aria-code/main/docs/assets/aria-aplus-dark.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Aria Code — Terminal AI Coding Agent &amp; MCP Server">
   <meta name="twitter:description" content="Open-source Rust + Go AI agent for coding, CI review, context-hygiene proxying, financial analysis, and 3PL logistics.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -28,58 +32,264 @@
     "description": "Open-source terminal-first AI coding agent, MCP server, and context-hygiene proxy for coding, CI code review, financial analysis, and 3PL logistics."
   }
   </script>
-  <style>
-    :root { color-scheme: dark light; --bg: #0b0f17; --fg: #e6edf3; --muted: #9aa7b4; --card: #121826; --border: #232d42; --accent: #58a6ff; }
-    @media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #111827; --muted: #4b5563; --card: #f8fafc; --border: #e5e7eb; --accent: #0969da; } }
-    * { box-sizing: border-box; }
-    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
-    main { max-width: 920px; margin: 0 auto; padding: 48px 20px 72px; }
-    h1 { font-size: 2.25rem; margin: 0 0 12px; }
-    .lead { font-size: 1.1rem; color: var(--muted); margin: 0 0 24px; }
-    .install { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 24px 0 36px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92rem; overflow-x: auto; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
-    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
-    .card h2 { font-size: 1.05rem; margin: 0 0 8px; }
-    .card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
-    .links { margin-top: 36px; display: flex; flex-wrap: wrap; gap: 16px; }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-  </style>
 </head>
 <body>
-  <main>
-    <h1>Aria Code</h1>
-    <p class="lead">An open-source terminal-first AI coding agent, MCP server, and context-hygiene proxy — built with Rust (<code>aria-native</code>) and Go (<code>aria-runtime</code>).</p>
-    <div class="install">
-      <div>npm install -g @artheras/aria-code</div>
-      <div>pip install "aria-code&gt;=0.170.0"</div>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="./">
+        <span class="brand-mark">A</span>
+        <span>Aria Code</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="./code-review.html">Code Review</a>
+        <a href="./context-hygiene.html">Context Hygiene</a>
+        <a href="./mcp-server.html">MCP Server</a>
+        <a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz &#8599;</a>
+        <a class="nav-cta" href="https://github.com/artheras/aria-code">GitHub</a>
+      </nav>
     </div>
-    <section class="grid">
-      <article class="card">
-        <h2><a href="./code-review.html">Coding &amp; CI Code Review</a></h2>
-        <p>Plan, edit, test, and gate pull requests with prioritised P0–P3 findings via <code>aria-code review --base main --fail-on P1</code>.</p>
-      </article>
-      <article class="card">
-        <h2><a href="./context-hygiene.html">Context-Hygiene Proxy &amp; Handoff</a></h2>
-        <p>Protect Claude Code, Cursor, Cline, and OpenAI/Anthropic clients from context rot with <code>aria-native proxy</code> and <code>aria-native handoff</code>.</p>
-      </article>
-      <article class="card">
-        <h2><a href="./mcp-server.html">MCP Server &amp; Verifiable Evals</a></h2>
-        <p>Expose workspace tools, execution proofs, and read-only SQL over stdio/HTTP with <code>aria-native mcp-serve</code>.</p>
-      </article>
-      <article class="card">
-        <h2>Finance &amp; 3PL Logistics</h2>
-        <p>Deterministic DCF/WACC/Monte Carlo VaR, native <code>.xlsx</code>/<code>.pptx</code>/<code>.docx</code> exports, and shipper-isolated 3PL workflows.</p>
-      </article>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div>
+          <div class="eyebrow"><span class="eyebrow-dot"></span>Open-source · Rust + Go Runtime · Apache-2.0</div>
+          <h1 class="editorial">Verifiable intelligence for real work.</h1>
+          <p class="hero-sub">Aria Code is a terminal-first AI agent for coding, CI review, context-hygiene proxying, quantitative analysis, and 3PL logistics. Numbers cite their source; every write waits for your approval.</p>
+          <div class="btn-stack">
+            <a class="btn-primary" href="#install">Get Aria Code</a>
+            <a class="btn-secondary" href="https://github.com/artheras/aria-code/blob/main/docs/architecture.md">Read documentation</a>
+          </div>
+          <p class="hero-note">macOS, Linux, and Windows · Works with Ollama, Gemini / Vertex AI, OpenAI, and Anthropic</p>
+        </div>
+
+        <div class="terminal" aria-label="Aria Code terminal session">
+          <div class="terminal-bar">
+            <div class="dots"><span></span><span></span><span></span></div>
+            <span class="terminal-title">aria-native · main</span>
+          </div>
+          <div class="terminal-body">
+            <div><span class="t-prompt">$</span> aria-code review --base main --fail-on P1</div>
+            <div class="t-muted">Collecting diff against origin/main (4 files, +118 / -24)</div>
+            <br>
+            <div><span class="t-badge">P1</span> <strong>Shell injection via unescaped subprocess</strong></div>
+            <div class="t-muted">&nbsp;&nbsp;services/worker.py:42 · Avoid shell=True with user-controlled args</div>
+            <br>
+            <div><span class="t-badge">P2</span> <strong>Missing UTF-8 boundary check on truncation</strong></div>
+            <div class="t-muted">&nbsp;&nbsp;go/runtime/mcp_verify.go:36 · Guard non-positive slice bounds</div>
+            <br>
+            <div><span class="t-ok">&#10003;</span> Verdict: <strong>changes_requested</strong> · Exit 1 (P1 gate triggered)</div>
+          </div>
+        </div>
+      </div>
     </section>
-    <nav class="links" aria-label="Documentation">
-      <a href="https://github.com/artheras/aria-code">GitHub Repository</a>
-      <a href="./context-hygiene.html">Context Hygiene</a>
-      <a href="./code-review.html">CI Code Review</a>
-      <a href="./mcp-server.html">MCP Server</a>
-      <a href="https://github.com/artheras/aria-code/blob/main/docs/architecture.md">Architecture</a>
-      <a href="https://www.npmjs.com/package/@artheras/aria-code">npm Package</a>
-    </nav>
+
+    <section class="surface-strip" aria-label="Supported surfaces">
+      <div class="wrap surface-row">
+        <span class="surface-pill">Terminal TUI</span>
+        <span class="surface-pill">Rust CLI (aria-native)</span>
+        <span class="surface-pill">Go Sandbox (aria-runtime)</span>
+        <span class="surface-pill">MCP Server</span>
+        <span class="surface-pill">Context Proxy</span>
+        <span class="surface-pill">CI Code Review</span>
+        <span class="surface-pill">Feishu &amp; Telegram</span>
+        <span class="surface-pill">Native .xlsx / .pptx</span>
+      </div>
+    </section>
+
+    <section id="install" class="install-section">
+      <div class="wrap">
+        <h2 class="section-title">Start in seconds</h2>
+        <p class="section-lead">Install the native Rust + Go bundle via npm or Python. Zero Python startup overhead for workspace indexing, MCP serving, and context proxying.</p>
+        <div class="install-bar">
+          <div class="cmd-pill">
+            <code>npm install -g @artheras/aria-code</code>
+            <button class="copy-btn" type="button" data-copy="npm install -g @artheras/aria-code">Copy</button>
+          </div>
+          <div class="cmd-pill">
+            <code>pip install "aria-code&gt;=0.170.0"</code>
+            <button class="copy-btn" type="button" data-copy='pip install "aria-code>=0.170.0"'>Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="showcase">
+      <div class="wrap">
+        <div class="tabs" role="tablist" aria-label="Capabilities">
+          <button class="tab-btn active" type="button" data-tab="review">CI Code Review</button>
+          <button class="tab-btn" type="button" data-tab="hygiene">Context Hygiene</button>
+          <button class="tab-btn" type="button" data-tab="mcp">MCP Server</button>
+          <button class="tab-btn" type="button" data-tab="domain">Quant &amp; 3PL</button>
+        </div>
+
+        <div class="tab-panel active" data-panel="review">
+          <div class="terminal">
+            <div class="terminal-bar">
+              <div class="dots"><span></span><span></span><span></span></div>
+              <span class="terminal-title">CI pull request gate</span>
+            </div>
+            <div class="terminal-body">
+              <div><span class="t-prompt">&gt;</span> aria-native review --base main --json --fail-on P1</div>
+              <div class="t-muted">{</div>
+              <div class="t-muted">&nbsp;&nbsp;"verdict": "approved",</div>
+              <div class="t-muted">&nbsp;&nbsp;"files": ["go/runtime/mcp_verify.go"],</div>
+              <div class="t-muted">&nbsp;&nbsp;"findings": []</div>
+              <div class="t-muted">}</div>
+              <br>
+              <div><span class="t-ok">&#10003;</span> Zero-LLM deterministic checks + model review</div>
+            </div>
+          </div>
+          <div class="callout-list">
+            <div class="callout">
+              <h3>Prioritised P0–P3 findings</h3>
+              <p>Every finding cites exact file paths and line numbers, separating blocking correctness/security bugs from style notes.</p>
+            </div>
+            <div class="callout">
+              <h3>Deterministic CI gates</h3>
+              <p>Run headless in GitHub Actions with <code>--fail-on P1</code> or combine Rust static checks with your preferred model.</p>
+              <a class="callout-link" href="./code-review.html">Explore CI Code Review &rarr;</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-panel="hygiene">
+          <div class="terminal">
+            <div class="terminal-bar">
+              <div class="dots"><span></span><span></span><span></span></div>
+              <span class="terminal-title">aria-native proxy</span>
+            </div>
+            <div class="terminal-body">
+              <div><span class="t-prompt">$</span> aria-native proxy --max-tokens 60000 --keep-recent 6</div>
+              <div class="t-muted">Listening on http://127.0.0.1:8787 (OpenAI + Anthropic)</div>
+              <br>
+              <div><span class="t-prompt">$</span> aria-native handoff save --goal "Ship PKCE" --platform claude-code</div>
+              <div><span class="t-ok">&#10003;</span> Saved clean handoff · 14 stale tool outputs evicted</div>
+            </div>
+          </div>
+          <div class="callout-list">
+            <div class="callout">
+              <h3>Stop context rot before it happens</h3>
+              <p>Transparently deduplicates repeated file reads and compacts stale turns for Claude Code, Cursor, Cline, and Codex.</p>
+            </div>
+            <div class="callout">
+              <h3>Clean cross-agent handoffs</h3>
+              <p>Save structured decisions and next steps via CLI or MCP so a fresh session starts sharp without carrying noise.</p>
+              <a class="callout-link" href="./context-hygiene.html">Explore Context Hygiene &rarr;</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-panel="mcp">
+          <div class="terminal">
+            <div class="terminal-bar">
+              <div class="dots"><span></span><span></span><span></span></div>
+              <span class="terminal-title">aria-native mcp-serve</span>
+            </div>
+            <div class="terminal-body">
+              <div><span class="t-prompt">$</span> aria-native -C . mcp-serve --allow-write</div>
+              <div class="t-muted">Exposing workspace tools, index impact, read-only SQL, SKILL.md</div>
+              <br>
+              <div><span class="t-prompt">&gt;</span> tools/call: index.impact {"paths":["pricing.py"]}</div>
+              <div><span class="t-ok">&#10003;</span> impact: 1 changed, 1 direct, 1 test (tests/test_pricing.py)</div>
+            </div>
+          </div>
+          <div class="callout-list">
+            <div class="callout">
+              <h3>Single source of truth in Rust</h3>
+              <p>Sandboxed <code>read_file</code>, <code>search_code</code>, <code>find_symbol</code>, <code>index impact</code>, and git tools shared across CLI and Go.</p>
+            </div>
+            <div class="callout">
+              <h3>Portable SKILL.md ecosystem</h3>
+              <p>Auto-discovers skills across <code>.aria</code>, <code>.claude</code>, <code>.codex</code>, and <code>.cursor</code> with <code>skill-policy.json</code> enforcement.</p>
+              <a class="callout-link" href="./mcp-server.html">Explore MCP Server &rarr;</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-panel="domain">
+          <div class="terminal">
+            <div class="terminal-bar">
+              <div class="dots"><span></span><span></span><span></span></div>
+              <span class="terminal-title">aria-bots · erp-service</span>
+            </div>
+            <div class="terminal-body">
+              <div><span class="t-prompt">&gt;</span> /digest ACME</div>
+              <div class="t-muted">Scope: ARIA_OWNER_SCOPE=ACME (cross-shipper rows rejected)</div>
+              <br>
+              <div><strong>Reorder</strong> · SKU-A100: order 120 (ROP 48, 4.2 days cover)</div>
+              <div><span class="t-ok">&#10003;</span> Approval card posted · awaiting authorised approver</div>
+            </div>
+          </div>
+          <div class="callout-list">
+            <div class="callout">
+              <h3>Deterministic finance &amp; native Office</h3>
+              <p>DCF, WACC, Monte Carlo VaR, and native <code>.xlsx</code> (live formulas + <code>Audit_Provenance</code>), <code>.pptx</code>, and <code>.docx</code> exports.</p>
+            </div>
+            <div class="callout">
+              <h3>Tenant-isolated 3PL operations</h3>
+              <p>Shipper isolation enforced below the prompt, with Feishu/Telegram approval cards before any purchase draft is written.</p>
+              <a class="callout-link" href="https://arthera.xyz/" target="_blank" rel="noopener">Visit arthera.xyz &#8599;</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="principles">
+      <div class="wrap">
+        <h2 class="section-title">Three rules underneath every run</h2>
+        <div class="row-list">
+          <div class="editorial-row">
+            <h3>Numbers you can check</h3>
+            <p>Reorder points, safety stock, carrier rankings, and backtests come from stated formulas and named data—refusing to guess when history is too thin.</p>
+          </div>
+          <div class="editorial-row">
+            <h3>Client data kept apart</h3>
+            <p>A 3PL group bound to one shipper confines every query and file read to that shipper below the prompt layer.</p>
+          </div>
+          <div class="editorial-row">
+            <h3>Actions a person approves</h3>
+            <p>Every file write, command, and purchase-order draft shows the exact diff or card first and waits for an authorised human decision.</p>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>Aria Code · Apache-2.0 · Built by Arthera</span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz</a>
+        <a href="https://github.com/artheras/aria-code">GitHub</a>
+        <a href="https://www.npmjs.com/package/@artheras/aria-code">npm</a>
+        <a href="https://pypi.org/project/aria-code/">PyPI</a>
+        <a href="./sitemap.xml">Sitemap</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script>
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-tab");
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.getAttribute("data-panel") === key));
+      });
+    });
+    document.querySelectorAll(".copy-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const text = btn.getAttribute("data-copy");
+        try {
+          await navigator.clipboard.writeText(text);
+          const prev = btn.textContent;
+          btn.textContent = "Copied";
+          setTimeout(() => { btn.textContent = prev; }, 1400);
+        } catch (_) {}
+      });
+    });
+  </script>
 </body>
 </html>
