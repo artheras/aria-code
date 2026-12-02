@@ -1,7 +1,10 @@
 package quant
 
 import (
+	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -63,5 +66,44 @@ func TestOptimizeRiskParityAndMinVariance(t *testing.T) {
 	}
 	if mv[0] <= mv[1] {
 		t.Fatalf("expected asset 0 weight > asset 1 weight, got %+v", mv)
+	}
+}
+
+func TestSharedPortfolioContract(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "fixtures", "quant_portfolio_contract.json"))
+	if err != nil {
+		t.Fatalf("read shared portfolio contract: %v", err)
+	}
+	var fx struct {
+		CovMatrix      [][]float64 `json:"cov_matrix"`
+		RiskParityW    []float64   `json:"risk_parity_weights"`
+		MinVarianceW   []float64   `json:"min_variance_weights"`
+		MinVarianceVol float64     `json:"min_variance_volatility"`
+		Tolerance      float64     `json:"tolerance"`
+	}
+	if err := json.Unmarshal(raw, &fx); err != nil {
+		t.Fatalf("parse shared portfolio contract: %v", err)
+	}
+	rp, err := OptimizeRiskParity(fx.CovMatrix)
+	if err != nil {
+		t.Fatalf("OptimizeRiskParity failed: %v", err)
+	}
+	mv, err := OptimizeMinVariance(fx.CovMatrix)
+	if err != nil {
+		t.Fatalf("OptimizeMinVariance failed: %v", err)
+	}
+	for i := range rp {
+		if math.Abs(rp[i]-fx.RiskParityW[i]) > fx.Tolerance {
+			t.Fatalf("risk parity weight[%d] mismatch: got %v, want %v", i, rp[i], fx.RiskParityW[i])
+		}
+	}
+	for i := range mv {
+		if math.Abs(mv[i]-fx.MinVarianceW[i]) > fx.Tolerance {
+			t.Fatalf("min variance weight[%d] mismatch: got %v, want %v", i, mv[i], fx.MinVarianceW[i])
+		}
+	}
+	mvVol := PortfolioVolatility(mv, fx.CovMatrix)
+	if math.Abs(mvVol-fx.MinVarianceVol) > fx.Tolerance {
+		t.Fatalf("min variance vol mismatch: got %v, want %v", mvVol, fx.MinVarianceVol)
 	}
 }

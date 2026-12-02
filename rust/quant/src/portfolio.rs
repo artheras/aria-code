@@ -160,4 +160,26 @@ mod tests {
         let w = optimize_min_variance(&shrunk);
         assert!((w.iter().sum::<f64>() - 1.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn contract_matches_shared_portfolio_fixture() {
+        let fx: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/quant_portfolio_contract.json"
+        ))
+        .unwrap();
+        let cov: Vec<Vec<f64>> = serde_json::from_value(fx["cov_matrix"].clone()).unwrap();
+        let tol = fx["tolerance"].as_f64().unwrap();
+        let rp = optimize_risk_parity(&cov);
+        let mv = optimize_min_variance(&cov);
+        let rp_exp: Vec<f64> = serde_json::from_value(fx["risk_parity_weights"].clone()).unwrap();
+        let mv_exp: Vec<f64> = serde_json::from_value(fx["min_variance_weights"].clone()).unwrap();
+        for (a, b) in rp.iter().zip(rp_exp.iter()) {
+            assert!((a - b).abs() <= tol);
+        }
+        for (a, b) in mv.iter().zip(mv_exp.iter()) {
+            assert!((a - b).abs() <= tol);
+        }
+        let mv_vol = portfolio_volatility(&mv, &cov);
+        assert!((mv_vol - fx["min_variance_volatility"].as_f64().unwrap()).abs() <= tol);
+    }
 }
