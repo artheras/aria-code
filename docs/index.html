@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aria Code — Open-Source Terminal AI Coding Agent, MCP Server &amp; Context-Hygiene Proxy</title>
+  <meta name="description" content="Aria Code is an open-source terminal-first AI coding agent, MCP server, and context-hygiene proxy built with Rust and Go for software engineering, CI code review, quantitative finance, and 3PL logistics.">
+  <meta name="keywords" content="Aria Code, AI coding agent, terminal AI agent, MCP server, context hygiene proxy, Claude Code proxy, CI code review, quantitative finance CLI, 3PL logistics AI, Rust CLI, Go runtime">
+  <link rel="canonical" href="https://artheras.github.io/aria-code/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Aria Code — Terminal AI Coding Agent, MCP Server &amp; Context-Hygiene Proxy">
+  <meta property="og:description" content="Numbers you can check, client data kept apart, actions a person approves. Built with Rust (aria-native) and Go (aria-runtime).">
+  <meta property="og:url" content="https://artheras.github.io/aria-code/">
+  <meta property="og:image" content="https://raw.githubusercontent.com/artheras/aria-code/main/docs/assets/aria-aplus-dark.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Aria Code — Terminal AI Coding Agent &amp; MCP Server">
+  <meta name="twitter:description" content="Open-source Rust + Go AI agent for coding, CI review, context-hygiene proxying, financial analysis, and 3PL logistics.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Aria Code",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Linux, Windows",
+    "license": "https://opensource.org/licenses/Apache-2.0",
+    "url": "https://github.com/artheras/aria-code",
+    "softwareVersion": "0.170.0",
+    "description": "Open-source terminal-first AI coding agent, MCP server, and context-hygiene proxy for coding, CI code review, financial analysis, and 3PL logistics."
+  }
+  </script>
+  <style>
+    :root { color-scheme: dark light; --bg: #0b0f17; --fg: #e6edf3; --muted: #9aa7b4; --card: #121826; --border: #232d42; --accent: #58a6ff; }
+    @media (prefers-color-scheme: light) { :root { --bg: #ffffff; --fg: #111827; --muted: #4b5563; --card: #f8fafc; --border: #e5e7eb; --accent: #0969da; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.6; }
+    main { max-width: 920px; margin: 0 auto; padding: 48px 20px 72px; }
+    h1 { font-size: 2.25rem; margin: 0 0 12px; }
+    .lead { font-size: 1.1rem; color: var(--muted); margin: 0 0 24px; }
+    .install { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; margin: 24px 0 36px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92rem; overflow-x: auto; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 18px; }
+    .card h2 { font-size: 1.05rem; margin: 0 0 8px; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.94rem; }
+    .links { margin-top: 36px; display: flex; flex-wrap: wrap; gap: 16px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Aria Code</h1>
+    <p class="lead">An open-source terminal-first AI coding agent, MCP server, and context-hygiene proxy — built with Rust (<code>aria-native</code>) and Go (<code>aria-runtime</code>).</p>
+    <div class="install">
+      <div>npm install -g @artheras/aria-code</div>
+      <div>pip install "aria-code&gt;=0.170.0"</div>
+    </div>
+    <section class="grid">
+      <article class="card">
+        <h2>Coding &amp; CI Code Review</h2>
+        <p>Plan, edit, test, and gate pull requests with prioritised P0–P3 findings via <code>aria-code review --base main --fail-on P1</code>.</p>
+      </article>
+      <article class="card">
+        <h2>Context-Hygiene Proxy &amp; Handoff</h2>
+        <p>Protect Claude Code, Cursor, Cline, and OpenAI/Anthropic clients from context rot with <code>aria-native proxy</code> and <code>aria-native handoff</code>.</p>
+      </article>
+      <article class="card">
+        <h2>MCP Server &amp; Verifiable Evals</h2>
+        <p>Expose workspace tools, execution proofs, and read-only SQL over stdio/HTTP with <code>aria-native mcp-serve</code>.</p>
+      </article>
+      <article class="card">
+        <h2>Finance &amp; 3PL Logistics</h2>
+        <p>Deterministic DCF/WACC/Monte Carlo VaR, native <code>.xlsx</code>/<code>.pptx</code>/<code>.docx</code> exports, and shipper-isolated 3PL workflows.</p>
+      </article>
+    </section>
+    <nav class="links" aria-label="Documentation">
+      <a href="https://github.com/artheras/aria-code">GitHub Repository</a>
+      <a href="https://github.com/artheras/aria-code/blob/main/docs/architecture.md">Architecture</a>
+      <a href="https://github.com/artheras/aria-code/blob/main/docs/context-hygiene.md">Context Hygiene</a>
+      <a href="https://github.com/artheras/aria-code/blob/main/docs/code-review.md">CI Code Review</a>
+      <a href="https://www.npmjs.com/package/@artheras/aria-code">npm Package</a>
+    </nav>
+  </main>
+</body>
+</html>

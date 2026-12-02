@@ -21,7 +21,23 @@ license = { text = "Apache-2.0" }
 # line that no longer did what it says. tests/test_packaging_constraints.py now
 # fails if the upper bound goes missing.
 requires-python = ">=3.10,<3.14"
-keywords = ["ai", "llm", "coding-agent", "research", "finance", "terminal", "cli"]
+keywords = [
+    "ai",
+    "llm",
+    "coding-agent",
+    "mcp",
+    "mcp-server",
+    "code-review",
+    "research",
+    "finance",
+    "quantitative",
+    "logistics",
+    "3pl",
+    "ollama",
+    "gemini",
+    "terminal",
+    "cli",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
@@ -223,7 +239,10 @@ aria-code-mcp = "aria_code.aria_mcp_server:main"
 
 [project.urls]
 Homepage = "https://github.com/artheras/aria-code"
+Documentation = "https://artheras.github.io/aria-code/"
 Repository = "https://github.com/artheras/aria-code"
+Changelog = "https://github.com/artheras/aria-code/blob/main/CHANGELOG.md"
+Releases = "https://github.com/artheras/aria-code/releases"
 Issues = "https://github.com/artheras/aria-code/issues"
 
 # ── Package discovery ──────────────────────────────────────────────────────────
