@@ -122,6 +122,8 @@ and the Go runtime (`go/runtime/`):
     multi-channel bot/gateway hosting, and domain quantitative/logistics tool execution.
 - **Shared Cross-Language Contracts (`tests/fixtures/*.json`)**:
   - Behaviors implemented on both sides—such as stale tool-result eviction in
-    `rust/cli/src/engine/compact.rs` and `go/runtime/auto_compact.go`—must pass
-    the same shared fixture contract (`tests/fixtures/stale_eviction_contract.json`)
+    `rust/cli/src/engine/compact.rs` and `go/runtime/auto_compact.go`, or
+    Black-Scholes pricing/Greeks in `rust/quant/src/black_scholes.rs` and
+    `go/runtime/quant/options.go`—must pass the same shared fixture contracts
+    (`tests/fixtures/stale_eviction_contract.json`, `tests/fixtures/quant_bs_contract.json`)
     in both `cargo test` and `go test`.
