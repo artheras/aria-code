@@ -182,9 +182,11 @@ fn forward_to_upstream(
 ) -> Result<(), String> {
     let is_openai_chat = req.method == "POST"
         && (req.path == "/v1/chat/completions" || req.path == "/chat/completions");
+    let is_openai_responses =
+        req.method == "POST" && (req.path == "/v1/responses" || req.path == "/responses");
     let is_anthropic_messages =
         req.method == "POST" && (req.path == "/v1/messages" || req.path == "/messages");
-    let is_json_compacted = is_openai_chat || is_anthropic_messages;
+    let is_json_compacted = is_openai_chat || is_openai_responses || is_anthropic_messages;
 
     let original_bytes = req.body.len();
     let mut evicted_stale = 0usize;
@@ -197,6 +199,11 @@ fn forward_to_upstream(
             config.max_tokens,
             config.keep_recent,
         );
+        serde_json::to_vec(&parsed).map_err(|e| format!("serialize request body: {e}"))?
+    } else if is_openai_responses {
+        let mut parsed: Value = serde_json::from_slice(&req.body)
+            .map_err(|e| format!("invalid JSON request body: {e}"))?;
+        (evicted_stale, compacted) = compact::compact_openai_responses_body(&mut parsed);
         serde_json::to_vec(&parsed).map_err(|e| format!("serialize request body: {e}"))?
     } else if is_anthropic_messages {
         let mut parsed: Value = serde_json::from_slice(&req.body)
@@ -748,5 +755,72 @@ mod tests {
         assert!(all.contains("http://127.0.0.1:9000/stats"));
 
         assert!(render_client_config("unknown-app", "127.0.0.1:8787").is_err());
+    }
+
+    #[test]
+    fn proxy_evicts_stale_openai_responses_input_items() {
+        let upstream_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upstream_addr = upstream_listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel::<Value>();
+
+        std::thread::spawn(move || {
+            if let Ok((mut conn, _)) = upstream_listener.accept() {
+                let req = read_http_request(&mut conn).unwrap().unwrap();
+                let parsed: Value = serde_json::from_slice(&req.body).unwrap();
+                tx.send(parsed).unwrap();
+                let _ = write_json_response(
+                    &mut conn,
+                    200,
+                    "OK",
+                    &json!({"id": "resp-1", "output": []}),
+                );
+            }
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let cfg = ProxyConfig {
+            listen: proxy_addr.to_string(),
+            upstream: format!("http://{upstream_addr}/v1"),
+            max_tokens: 24_000,
+            keep_recent: 8,
+        };
+        std::thread::spawn(move || {
+            if let Ok((conn, _)) = proxy_listener.accept() {
+                handle_connection_with_stats(conn, &cfg, None);
+            }
+        });
+
+        let agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+
+        let old_code = "let a = 1;\n".repeat(35);
+        let payload = json!({
+            "model": "gpt-4.1",
+            "input": [
+                {"type": "function_call", "call_id": "fc1", "name": "read_file", "arguments": "{\"path\":\"src/lib.rs\"}"},
+                {"type": "function_call_output", "call_id": "fc1", "output": old_code},
+                {"type": "function_call", "call_id": "fc2", "name": "edit_file", "arguments": "{\"path\":\"src/lib.rs\"}"}
+            ]
+        });
+
+        let resp = agent
+            .post(&format!("http://{proxy_addr}/v1/responses"))
+            .header("Content-Type", "application/json")
+            .send(serde_json::to_vec(&payload).unwrap())
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            resp.headers()
+                .get("X-Aria-Evicted-Stale")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+
+        let forwarded = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let replaced = forwarded["input"][1]["output"].as_str().unwrap();
+        assert!(replaced.starts_with("[evicted stale read_file for src/lib.rs"));
     }
 }
