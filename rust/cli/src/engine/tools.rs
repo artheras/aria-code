@@ -1703,7 +1703,11 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
             })
         }
         "search_code" => {
-            let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let query = args
+                .get("query")
+                .or_else(|| args.get("pattern"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let scope = args.get("path").and_then(Value::as_str);
             let glob = args.get("glob").and_then(Value::as_str);
             search_code(workspace, query, 50, scope, glob).map(|hits| json!({ "hits": hits }))

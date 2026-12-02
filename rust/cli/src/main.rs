@@ -260,6 +260,10 @@ enum Mode {
         params: Value,
         approved: bool,
     },
+    NativeTool {
+        name: String,
+        params: Value,
+    },
 }
 
 fn parse(args: Vec<OsString>) -> Result<Options, String> {
@@ -1136,30 +1140,16 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 }
             }
             Some("tool") => {
-                let mut name = args.next().ok_or("tool requires NAME and JSON")?;
-                let approved = name == "--approve-write";
-                if approved {
-                    name = args.next().ok_or("tool requires NAME and JSON")?;
-                }
-                let name = name.into_string().map_err(|_| "Tool name must be UTF-8")?;
-                let raw = args.next().ok_or("tool requires NAME and JSON")?;
-                let raw = raw.to_str().ok_or("Tool JSON must be UTF-8")?;
-                if raw.len() > worker::MAX_MESSAGE {
-                    return Err("Tool request exceeds 1 MiB".into());
-                }
-                let params: Value =
-                    serde_json::from_str(raw).map_err(|e| format!("Invalid tool JSON: {e}"))?;
-                if !params.is_object() {
-                    return Err("Tool parameters must be a JSON object".into());
-                }
-                if args.next().is_some() {
-                    return Err("Unexpected argument after tool JSON".into());
-                }
+                let (name, params, approved) = parse_tool_invocation(&mut args, true)?;
                 break Mode::Tool {
                     name,
                     params,
                     approved,
                 };
+            }
+            Some("native-tool") => {
+                let (name, params, _) = parse_tool_invocation(&mut args, false)?;
+                break Mode::NativeTool { name, params };
             }
             _ => {
                 return Err(format!(
@@ -1183,6 +1173,31 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
         timeout,
         mode,
     })
+}
+
+fn parse_tool_invocation(
+    args: &mut impl Iterator<Item = OsString>,
+    allow_approve_flag: bool,
+) -> Result<(String, Value, bool), String> {
+    let mut name = args.next().ok_or("tool requires NAME and JSON")?;
+    let approved = allow_approve_flag && name == "--approve-write";
+    if approved {
+        name = args.next().ok_or("tool requires NAME and JSON")?;
+    }
+    let name = name.into_string().map_err(|_| "Tool name must be UTF-8")?;
+    let raw = args.next().ok_or("tool requires NAME and JSON")?;
+    let raw = raw.to_str().ok_or("Tool JSON must be UTF-8")?;
+    if raw.len() > worker::MAX_MESSAGE {
+        return Err("Tool request exceeds 1 MiB".into());
+    }
+    let params: Value = serde_json::from_str(raw).map_err(|e| format!("Invalid tool JSON: {e}"))?;
+    if !params.is_object() {
+        return Err("Tool parameters must be a JSON object".into());
+    }
+    if args.next().is_some() {
+        return Err("Unexpected argument after tool JSON".into());
+    }
+    Ok((name, params, approved))
 }
 
 fn utf8(value: Option<OsString>, message: &str) -> Result<String, String> {
@@ -2093,6 +2108,15 @@ fn run(options: Options) -> Result<i32, String> {
                 },
             )
         }
+        Mode::NativeTool { name, params } => {
+            let response = engine::tools::execute_tool(&options.workspace, &name, &params, false);
+            println!("{response}");
+            Ok(if response.get("ok") == Some(&Value::Bool(true)) {
+                0
+            } else {
+                1
+            })
+        }
     }
 }
 
@@ -2319,5 +2343,25 @@ mod tests {
             options(&["handoff", "load", "--json"]).unwrap().mode,
             Mode::HandoffLoad { json: true, .. }
         ));
+    }
+
+    #[test]
+    fn native_tool_subcommand_parses_and_executes_read_only() {
+        assert!(matches!(
+            options(&["native-tool", "list_files", "{\"path\":\".\"}"])
+                .unwrap()
+                .mode,
+            Mode::NativeTool { .. }
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("hello.txt"), "hi\n").unwrap();
+        let out =
+            engine::tools::execute_tool(dir.path(), "list_files", &json!({"path": "."}), false);
+        assert_eq!(out["ok"], true);
+        assert!(out["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("hello.txt")));
     }
 }
