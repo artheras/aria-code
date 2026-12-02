@@ -107,3 +107,35 @@ func TestNativeGitToolsBridgeContract(t *testing.T) {
 		t.Fatalf("expected changed_count 1, got %v", res.Data["changed_count"])
 	}
 }
+
+func TestNativeGitLogBridgeContract(t *testing.T) {
+	binDir := t.TempDir()
+	jsonOut := `{"ok":true,"data":{"log":"abc1234 feat: initial commit\n"}}`
+	var fakeNative string
+	if runtime.GOOS == "windows" {
+		fakeNative = filepath.Join(binDir, "aria-native.bat")
+		script := "@echo off\r\necho " + jsonOut + "\r\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeNative = filepath.Join(binDir, "aria-native")
+		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
+		if err := os.WriteFile(fakeNative, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", fakeNative)
+
+	s := &scope{workspace: t.TempDir()}
+	res := gitLogTool(context.Background(), s, map[string]any{"limit": 5})
+	if !res.Success {
+		t.Fatalf("gitLogTool failed: %s", res.Error)
+	}
+	if res.Data["source"] != "aria-native" {
+		t.Fatalf("expected aria-native bridge source, got %v", res.Data)
+	}
+	if out, _ := res.Data["output"].(string); !strings.Contains(out, "abc1234") {
+		t.Fatalf("expected bridged log output, got %v", res.Data["output"])
+	}
+}

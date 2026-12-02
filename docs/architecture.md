@@ -110,7 +110,7 @@ and the Go runtime (`go/runtime/`):
     `aria-native proxy` (OpenAI + Anthropic context-hygiene gateway),
     `aria-native index` (`imports`, `symbols`, `changes`, `find-symbol` — which
     `go/runtime/code_intel.go` delegates to when `aria-native` is available),
-    workspace git read-only tools (`git_status`, `git_diff` — which `go/runtime/git_tools.go`
+    workspace git read-only tools (`git_status`, `git_diff`, `git_log` — which `go/runtime/git_tools.go`
     delegates to when `aria-native` is available),
     workspace `glob` (`go/runtime/search.go` delegates to `aria-native tool glob`
     when available), workspace `search_code` and `list_files` (`go/runtime/search.go`
