@@ -108,4 +108,12 @@ func TestRealNativeSSOTBridgeEndToEnd(t *testing.T) {
 	if out, _ := logRes.Data["output"].(string); !strings.Contains(out, "initial commit") {
 		t.Fatalf("expected log output to contain initial commit, got %q", out)
 	}
+
+	if err := os.WriteFile(filepath.Join(ws, "risky.py"), []byte("import subprocess\nsubprocess.run(cmd, shell=True)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reviewFindings := nativeReviewFindings(ctx, ws, reviewTarget{})
+	if len(reviewFindings) == 0 {
+		t.Fatalf("expected nativeReviewFindings to detect shell=True from real aria-native")
+	}
 }
