@@ -144,7 +144,7 @@ func findNativeBinary() string {
 	return path
 }
 
-// runNativeWorkspaceTool invokes `aria-native -C <workspace> tool <toolName> <jsonArgs>`
+// runNativeWorkspaceTool invokes `aria-native -C <workspace> native-tool <toolName> <jsonArgs>`
 // so Go runtime tools can share the Rust implementation as the single source of truth.
 func runNativeWorkspaceTool(ctx context.Context, workspace, toolName string, params map[string]any) (map[string]any, bool) {
 	bin := findNativeBinary()
@@ -157,7 +157,7 @@ func runNativeWorkspaceTool(ctx context.Context, workspace, toolName string, par
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, bin, "-C", workspace, "tool", toolName, string(rawArgs))
+	cmd := exec.CommandContext(runCtx, bin, "-C", workspace, "native-tool", toolName, string(rawArgs))
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, false

@@ -110,6 +110,7 @@ func searchCode(ctx context.Context, s *scope, params map[string]any) toolResult
 	}
 	if p.relative == "." && sourceOnly {
 		if data, ok := runNativeWorkspaceTool(ctx, s.workspace, "search_code", map[string]any{
+			"query":   pattern,
 			"pattern": pattern,
 			"path":    ".",
 		}); ok {

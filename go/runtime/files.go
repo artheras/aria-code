@@ -441,7 +441,11 @@ func fileList(ctx context.Context, s *scope, params map[string]any) toolResult {
 				"path":        ".",
 				"max_entries": 100,
 			}); ok {
-				if rawEntries, ok := data["entries"].([]any); ok {
+				rawEntries, hasEntries := data["files"].([]any)
+				if !hasEntries {
+					rawEntries, hasEntries = data["entries"].([]any)
+				}
+				if hasEntries {
 					for _, entry := range rawEntries {
 						rel, ok := entry.(string)
 						if !ok || rel == "" {
