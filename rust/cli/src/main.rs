@@ -51,6 +51,8 @@ Usage:
   aria-native [-C DIR] export INPUT.md OUTPUT.(html|pdf|docx|pptx|xlsx)
   aria-native [-C DIR] doctor [--json] [--network]
   aria-native [-C DIR] eval [smoke|coding|list|run SUITE] [--allow-write] [--json]
+  aria-native [-C DIR] handoff save --goal TEXT [--platform NAME] [--id ID] [--decision TEXT]... [--next TEXT]... [--json]
+  aria-native [-C DIR] handoff load [--id ID] [--json]
   aria-native [-C DIR] proof verify [<PATH>|--latest] [--json]
   aria-native index imports|symbols < REQUEST.json
   aria-native completions bash|zsh|fish
@@ -179,6 +181,18 @@ enum Mode {
     Eval {
         suite: String,
         allow_write: bool,
+        json: bool,
+    },
+    HandoffSave {
+        goal: String,
+        platform: Option<String>,
+        handoff_id: Option<String>,
+        decisions: Vec<String>,
+        next_steps: Vec<String>,
+        json: bool,
+    },
+    HandoffLoad {
+        handoff_id: Option<String>,
         json: bool,
     },
     ProofVerify {
@@ -425,6 +439,60 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     allow_write,
                     json,
                 };
+            }
+            Some("handoff") => {
+                let sub = utf8(
+                    args.next(),
+                    "Usage: handoff save --goal TEXT [...] | handoff load [--id ID] [--json]",
+                )?;
+                match sub.as_str() {
+                    "save" => {
+                        let usage = "Usage: handoff save --goal TEXT [--platform NAME] [--id ID] [--decision TEXT]... [--next TEXT]... [--json]";
+                        let mut goal: Option<String> = None;
+                        let mut platform: Option<String> = None;
+                        let mut handoff_id: Option<String> = None;
+                        let mut decisions = Vec::new();
+                        let mut next_steps = Vec::new();
+                        let mut json = false;
+                        while let Some(arg) = args.next() {
+                            match arg.to_str() {
+                                Some("--goal") => goal = Some(utf8(args.next(), usage)?),
+                                Some("--platform") => platform = Some(utf8(args.next(), usage)?),
+                                Some("--id") => handoff_id = Some(utf8(args.next(), usage)?),
+                                Some("--decision") => decisions.push(utf8(args.next(), usage)?),
+                                Some("--next") => next_steps.push(utf8(args.next(), usage)?),
+                                Some("--json") => json = true,
+                                _ => return Err(usage.into()),
+                            }
+                        }
+                        let goal = goal.filter(|s| !s.trim().is_empty()).ok_or(usage)?;
+                        break Mode::HandoffSave {
+                            goal,
+                            platform,
+                            handoff_id,
+                            decisions,
+                            next_steps,
+                            json,
+                        };
+                    }
+                    "load" => {
+                        let usage = "Usage: handoff load [--id ID] [--json]";
+                        let mut handoff_id: Option<String> = None;
+                        let mut json = false;
+                        while let Some(arg) = args.next() {
+                            match arg.to_str() {
+                                Some("--id") => handoff_id = Some(utf8(args.next(), usage)?),
+                                Some("--json") => json = true,
+                                _ => return Err(usage.into()),
+                            }
+                        }
+                        break Mode::HandoffLoad { handoff_id, json };
+                    }
+                    _ => return Err(
+                        "Usage: handoff save --goal TEXT [...] | handoff load [--id ID] [--json]"
+                            .into(),
+                    ),
+                }
             }
             Some("proof") => {
                 let sub = args.next();
@@ -1261,6 +1329,55 @@ fn run(options: Options) -> Result<i32, String> {
                 engine::eval::run_eval_cli(&options.workspace, &suite, allow_write, json);
             println!("{out}");
             Ok(if ok { 0 } else { 1 })
+        }
+        Mode::HandoffSave {
+            goal,
+            platform,
+            handoff_id,
+            decisions,
+            next_steps,
+            json,
+        } => {
+            let mut input = serde_json::json!({
+                "goal": goal,
+                "decisions": decisions,
+                "next_steps": next_steps,
+            });
+            if let Some(p) = platform {
+                input["source_platform"] = serde_json::Value::String(p);
+            }
+            if let Some(id) = handoff_id {
+                input["handoff_id"] = serde_json::Value::String(id);
+            }
+            let saved = engine::compact::save_context_handoff(&options.workspace, &input)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&saved).unwrap_or_else(|_| "{}".to_owned())
+                );
+            } else {
+                println!(
+                    "Saved context handoff `{}` -> {}",
+                    saved["handoff_id"].as_str().unwrap_or("latest"),
+                    saved["path"]
+                        .as_str()
+                        .unwrap_or(".aria/handoffs/latest.json")
+                );
+            }
+            Ok(0)
+        }
+        Mode::HandoffLoad { handoff_id, json } => {
+            let loaded =
+                engine::compact::load_context_handoff(&options.workspace, handoff_id.as_deref())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&loaded).unwrap_or_else(|_| "{}".to_owned())
+                );
+            } else {
+                println!("{}", loaded["handoff_prompt"].as_str().unwrap_or_default());
+            }
+            Ok(0)
         }
         Mode::ProofVerify { path, json } => {
             let target = match path {
@@ -2177,5 +2294,30 @@ mod tests {
         assert!(cfg.contains("\"gpt-4o\""));
         let env_txt = std::fs::read_to_string(dir.path().join(".env")).unwrap();
         assert!(env_txt.contains("OPENAI_API_KEY=sk-test-123"));
+    }
+
+    #[test]
+    fn handoff_subcommand_parses_save_and_load() {
+        assert!(matches!(
+            options(&[
+                "handoff",
+                "save",
+                "--goal",
+                "Fix auth",
+                "--platform",
+                "chatgpt-web",
+                "--decision",
+                "Use PKCE",
+                "--next",
+                "Add test"
+            ])
+            .unwrap()
+            .mode,
+            Mode::HandoffSave { .. }
+        ));
+        assert!(matches!(
+            options(&["handoff", "load", "--json"]).unwrap().mode,
+            Mode::HandoffLoad { json: true, .. }
+        ));
     }
 }

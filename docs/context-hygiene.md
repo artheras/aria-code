@@ -74,3 +74,18 @@ When exposing `aria-native mcp-serve --http 127.0.0.1:8790` to external web clie
 - `GET|POST /oauth/authorize` (`code_challenge_method=S256`)
 - `POST /oauth/token` (`grant_type=authorization_code`, `code_verifier` verified against SHA-256 challenge)
 
+---
+
+## 4. Terminal CLI Handoff (`aria-native handoff`)
+
+For web chat clients without MCP (e.g., ChatGPT Web, Claude Web, Gemini Web), export or reload clean-slate handoffs directly from the terminal:
+
+```bash
+# Save current goal, decisions, and live git state
+aria-native handoff save --goal "Finish OAuth PKCE" --platform claude-web --decision "Use S256"
+
+# Print high-signal Markdown prompt (pipe to clipboard)
+aria-native handoff load | pbcopy
+```
+
+
