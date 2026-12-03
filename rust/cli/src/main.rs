@@ -1402,27 +1402,53 @@ fn run(options: Options) -> Result<i32, String> {
                 }
                 IndexKind::ProjectImpact => {
                     let req: serde_json::Value = serde_json::from_str(&raw).map_err(invalid)?;
-                    let targets: Vec<String> = req
-                        .get("targets")
-                        .and_then(|v| v.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|item| item.as_str().map(str::to_owned))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let res = if let Some(graph_val) = req.get("graph") {
-                        let g: aria_graph::project::ProjectGraphPayload =
-                            serde_json::from_value(graph_val.clone()).map_err(invalid)?;
-                        aria_graph::project::compute_project_impact_for_graph(
-                            &options.workspace,
-                            &g,
-                            &targets,
-                        )?
-                    } else {
-                        aria_graph::project::compute_project_impact(&options.workspace, &targets)?
-                    };
-                    serde_json::to_string(&res)
+                    match req.get("op").and_then(|v| v.as_str()) {
+                        Some("render") => {
+                            let impact_val =
+                                req.get("impact").cloned().ok_or("missing impact payload")?;
+                            let impact: aria_graph::project::ProjectImpactPayload =
+                                serde_json::from_value(impact_val).map_err(invalid)?;
+                            let limit =
+                                req.get("limit").and_then(|v| v.as_u64()).unwrap_or(12) as usize;
+                            let rendered =
+                                aria_graph::project::render_project_impact(&impact, limit);
+                            serde_json::to_string(&serde_json::json!({ "rendered": rendered }))
+                        }
+                        Some("summary") => {
+                            let graph_val =
+                                req.get("graph").cloned().ok_or("missing graph payload")?;
+                            let g: aria_graph::project::ProjectGraphPayload =
+                                serde_json::from_value(graph_val).map_err(invalid)?;
+                            let summary = aria_graph::project::summarize_project_graph(&g);
+                            serde_json::to_string(&serde_json::json!({ "summary": summary }))
+                        }
+                        _ => {
+                            let targets: Vec<String> = req
+                                .get("targets")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|item| item.as_str().map(str::to_owned))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let res = if let Some(graph_val) = req.get("graph") {
+                                let g: aria_graph::project::ProjectGraphPayload =
+                                    serde_json::from_value(graph_val.clone()).map_err(invalid)?;
+                                aria_graph::project::compute_project_impact_for_graph(
+                                    &options.workspace,
+                                    &g,
+                                    &targets,
+                                )?
+                            } else {
+                                aria_graph::project::compute_project_impact(
+                                    &options.workspace,
+                                    &targets,
+                                )?
+                            };
+                            serde_json::to_string(&res)
+                        }
+                    }
                 }
                 IndexKind::DeliverySymbols => {
                     let req: aria_graph::delivery::DeliverySymbolsRequest =

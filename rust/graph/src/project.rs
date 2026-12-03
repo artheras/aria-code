@@ -66,6 +66,8 @@ pub struct ProjectGraphPayload {
     pub refs: BTreeMap<String, Vec<String>>,
     pub mentions: BTreeMap<String, Vec<String>>,
     pub services: BTreeMap<String, String>,
+    #[serde(default)]
+    pub summary: String,
 }
 
 pub fn graph_language_of(p: &str) -> &'static str {
@@ -751,6 +753,7 @@ pub fn build_project_graph(root: &Path) -> Result<ProjectGraphPayload, String> {
     }
 
     let services = discover_services(root, &all_files);
+    let summary = summarize_parts(&files, &defs, &services);
 
     Ok(ProjectGraphPayload {
         files,
@@ -758,7 +761,48 @@ pub fn build_project_graph(root: &Path) -> Result<ProjectGraphPayload, String> {
         refs,
         mentions,
         services,
+        summary,
     })
+}
+
+pub fn summarize_project_graph(g: &ProjectGraphPayload) -> String {
+    summarize_parts(&g.files, &g.defs, &g.services)
+}
+
+fn summarize_parts(
+    files: &BTreeMap<String, ProjectFile>,
+    defs: &BTreeMap<String, Vec<String>>,
+    services: &BTreeMap<String, String>,
+) -> String {
+    let mut edges = 0usize;
+    let mut tests = 0usize;
+    for (p, f) in files {
+        edges += f.imports.len();
+        if is_test_path(p) {
+            tests += 1;
+        }
+    }
+    let mut text = format!(
+        "Project graph: {} files · {} symbols · {} imports · {} test files",
+        files.len(),
+        defs.len(),
+        edges,
+        tests
+    );
+    if !services.is_empty() {
+        let mut names: Vec<String> = services
+            .iter()
+            .map(|(name, dir)| {
+                let d = if dir.is_empty() { "." } else { dir.as_str() };
+                format!("{name} ({d})")
+            })
+            .collect();
+        names.sort();
+        text.push_str("\nServices: ");
+        text.push_str(&names.join(", "));
+    }
+    text.push_str("\n\n/impact <path|symbol> … shows what a change reaches");
+    text
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -769,6 +813,63 @@ pub struct ProjectImpactPayload {
     pub indirect: Vec<String>,
     pub tests: Vec<String>,
     pub services: Vec<String>,
+    #[serde(default)]
+    pub breadth: String,
+    #[serde(default)]
+    pub rendered: String,
+}
+
+pub fn impact_breadth(direct_len: usize, indirect_len: usize) -> &'static str {
+    let reach = direct_len + indirect_len;
+    if reach == 0 {
+        "isolated"
+    } else if reach <= 5 {
+        "narrow"
+    } else if reach <= 25 {
+        "moderate"
+    } else {
+        "wide"
+    }
+}
+
+pub fn render_project_impact(r: &ProjectImpactPayload, limit: usize) -> String {
+    let targets = if r.targets.is_empty() {
+        "(nothing)".to_string()
+    } else {
+        r.targets.join(", ")
+    };
+    let breadth = if r.breadth.is_empty() {
+        impact_breadth(r.direct.len(), r.indirect.len())
+    } else {
+        r.breadth.as_str()
+    };
+    let mut lines = vec![format!("Impact of {targets}: {breadth}")];
+    if !r.unresolved.is_empty() {
+        lines.push(format!("  not found: {}", r.unresolved.join(", ")));
+    }
+    let mut block = |title: &str, items: &[String]| {
+        if items.is_empty() {
+            return;
+        }
+        lines.push(format!("  {title} ({})", items.len()));
+        for (i, item) in items.iter().enumerate() {
+            if i == limit {
+                lines.push(format!("    … and {} more", items.len() - limit));
+                break;
+            }
+            lines.push(format!("    {item}"));
+        }
+    };
+    block("Used directly by", &r.direct);
+    block("Reached through imports", &r.indirect);
+    block("Tests", &r.tests);
+    if !r.services.is_empty() {
+        lines.push(format!("  Services  {}", r.services.join(", ")));
+    }
+    if r.direct.len() + r.indirect.len() + r.tests.len() == 0 {
+        lines.push("  Nothing else in the repository depends on it.".to_string());
+    }
+    lines.join("\n")
 }
 
 fn test_path_re() -> &'static Regex {
@@ -974,14 +1075,19 @@ pub fn compute_project_impact_for_graph(
     let mut indirect_vec: Vec<String> = indirect.into_iter().collect();
     indirect_vec.sort();
 
-    Ok(ProjectImpactPayload {
+    let mut payload = ProjectImpactPayload {
         targets: targets.to_vec(),
         unresolved,
         direct: direct_vec,
         indirect: indirect_vec,
         tests: tests_set.into_iter().collect(),
         services: services_set.into_iter().collect(),
-    })
+        breadth: String::new(),
+        rendered: String::new(),
+    };
+    payload.breadth = impact_breadth(payload.direct.len(), payload.indirect.len()).to_string();
+    payload.rendered = render_project_impact(&payload, 12);
+    Ok(payload)
 }
 
 #[cfg(test)]
@@ -1048,6 +1154,17 @@ mod tests {
         assert_eq!(g.services.get("api").map(String::as_str), Some("app"));
         assert_eq!(g.services.get("web").map(String::as_str), Some("web"));
         assert_eq!(g.services.get("svc").map(String::as_str), Some("svc"));
+        assert!(g.summary.contains("Project graph:"));
+        assert!(g
+            .summary
+            .contains("Services: api (app), svc (svc), web (web)"));
+
+        let impact = compute_project_impact_for_graph(&tmp, &g, &["app/session.py".to_string()])
+            .expect("compute_project_impact_for_graph should succeed");
+        assert_eq!(impact.breadth, "narrow");
+        assert!(impact.rendered.contains("Impact of app/session.py: narrow"));
+        assert!(impact.rendered.contains("app/api.py"));
+        assert_eq!(render_project_impact(&impact, 1), impact.rendered);
 
         let _ = fs::remove_dir_all(&tmp);
     }
