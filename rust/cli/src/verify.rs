@@ -2,7 +2,7 @@
 
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -313,6 +313,250 @@ pub fn plan_verification(root: &Path, paths: &[String]) -> Value {
     })
 }
 
+const TRIM_HEAD_LINES: usize = 20;
+const TRIM_TAIL_LINES: usize = 45;
+const TRIM_MAX_CHARS: usize = 6000;
+
+fn py_anchor_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"File "([^"]+)", line (\d+)"#).unwrap())
+}
+
+fn colon_anchor_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?m)^\s*([\w./\\-]+\.[A-Za-z]{1,4}):(\d+)(?::\d+)?").unwrap())
+}
+
+fn runner_missing_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"(?m)^\S*python[\d.]*: No module named ['"]?([\w.]+)['"]?\s*$"#).unwrap()
+    })
+}
+
+fn program_missing_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?m)^(?:\S+: )*(?:([\w.+-]+): (?:command )?not found|command not found: ([\w.+-]+))\s*$").unwrap()
+    })
+}
+
+fn pytest_failure_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?m)^(?:FAILED|ERROR)\s+(\S+?)(?:\s+-\s|$)").unwrap())
+}
+
+fn pytest_command_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?:^|[\s/])(?:py\.test|pytest)(?:\s|$)").unwrap())
+}
+
+fn shell_meta_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[|;&<>`$]").unwrap())
+}
+
+pub fn unavailable_reason(exit_code: i32, output: &str, error_text: &str) -> String {
+    let text = format!("{output}\n{error_text}");
+    if let Some(caps) = runner_missing_re().captures(&text) {
+        if let Some(m) = caps.get(1) {
+            return format!("{} is not installed for this python", m.as_str());
+        }
+    }
+    let m = program_missing_re().captures(&text);
+    if m.is_some() || exit_code == 127 {
+        let mut name = m
+            .as_ref()
+            .and_then(|c| c.get(1).or_else(|| c.get(2)))
+            .map(|x| x.as_str())
+            .unwrap_or("");
+        if name.is_empty() {
+            name = "the command";
+        }
+        return format!("{name} is not installed");
+    }
+    String::new()
+}
+
+pub fn trim_output(text: &str) -> String {
+    let body = text.trim();
+    if body.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<&str> = body.lines().collect();
+    let mut joined = if lines.len() > TRIM_HEAD_LINES + TRIM_TAIL_LINES {
+        let omitted = lines.len() - TRIM_HEAD_LINES - TRIM_TAIL_LINES;
+        let mut kept: Vec<String> = lines[..TRIM_HEAD_LINES]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        kept.push(format!("… [{omitted} lines omitted] …"));
+        kept.extend(
+            lines[lines.len() - TRIM_TAIL_LINES..]
+                .iter()
+                .map(|s| (*s).to_string()),
+        );
+        kept.join("\n")
+    } else {
+        lines.join("\n")
+    };
+    let chars: Vec<char> = joined.chars().collect();
+    if chars.len() > TRIM_MAX_CHARS {
+        let keep = TRIM_MAX_CHARS / 2;
+        let head: String = chars[..keep].iter().collect();
+        let tail: String = chars[chars.len() - keep..].iter().collect();
+        joined = format!("{head}\n… [truncated] …\n{tail}");
+    }
+    joined
+}
+
+pub fn failure_anchors(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for re in [py_anchor_re(), colon_anchor_re()] {
+        for caps in re.captures_iter(text) {
+            if let (Some(f), Some(l)) = (caps.get(1), caps.get(2)) {
+                let item = format!("{}:{}", f.as_str(), l.as_str());
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+        }
+    }
+    if out.len() > 5 {
+        out.drain(..out.len() - 5);
+    }
+    out
+}
+
+pub fn failing_tests(output: &str) -> HashSet<String> {
+    pytest_failure_re()
+        .captures_iter(output)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+        .collect()
+}
+
+pub fn compare_baseline(
+    after_output: &str,
+    after_failed: bool,
+    before_code: Option<i32>,
+    before_output: &str,
+) -> Value {
+    let Some(code) = before_code else {
+        return json!({
+            "preexisting": false,
+            "new_failures": [],
+            "old_failures": [],
+            "note": "",
+        });
+    };
+    if !after_failed {
+        return json!({
+            "preexisting": false,
+            "new_failures": [],
+            "old_failures": [],
+            "note": "",
+        });
+    }
+    if code == 0 {
+        return json!({
+            "preexisting": false,
+            "new_failures": [],
+            "old_failures": [],
+            "note": "passed before this change",
+        });
+    }
+    let after = failing_tests(after_output);
+    let previous = failing_tests(before_output);
+    if !after.is_empty() {
+        let mut added = Vec::new();
+        let mut kept = Vec::new();
+        for id in after {
+            if previous.contains(&id) {
+                kept.push(id);
+            } else {
+                added.push(id);
+            }
+        }
+        added.sort();
+        kept.sort();
+        let preexisting = added.is_empty();
+        let note = if preexisting {
+            "failing before this change"
+        } else {
+            ""
+        };
+        return json!({
+            "preexisting": preexisting,
+            "new_failures": added,
+            "old_failures": kept,
+            "note": note,
+        });
+    }
+    json!({
+        "preexisting": true,
+        "new_failures": [],
+        "old_failures": [],
+        "note": "failing before this change",
+    })
+}
+
+pub fn keep_collecting(command: &str) -> String {
+    if !pytest_command_re().is_match(command)
+        || command.contains("--continue-on-collection-errors")
+        || shell_meta_re().is_match(command)
+    {
+        return command.to_string();
+    }
+    format!("{command} --continue-on-collection-errors")
+}
+
+pub fn handle_verify_analyze_cli(raw: &str) -> Result<String, String> {
+    let req: Value =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid verify-analyze JSON: {e}"))?;
+    let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
+    let out = match op {
+        "unavailable" => {
+            let code = req.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let output = req.get("output").and_then(|v| v.as_str()).unwrap_or("");
+            let error = req.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            json!({ "reason": unavailable_reason(code, output, error) })
+        }
+        "trim" => {
+            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            json!({ "text": trim_output(text) })
+        }
+        "anchors" => {
+            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            json!({ "anchors": failure_anchors(text) })
+        }
+        "compare" => {
+            let after_output = req
+                .get("after_output")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let after_failed = req
+                .get("after_failed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let before_code = req
+                .get("before_code")
+                .and_then(|v| v.as_i64())
+                .map(|c| c as i32);
+            let before_output = req
+                .get("before_output")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            compare_baseline(after_output, after_failed, before_code, before_output)
+        }
+        "keep-collecting" => {
+            let cmd = req.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            json!({ "command": keep_collecting(cmd) })
+        }
+        other => return Err(format!("Unknown verify-analyze op: {other}")),
+    };
+    serde_json::to_string(&out).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +577,22 @@ mod tests {
         assert_eq!(cmds[0], "python3 -m py_compile app.py");
         assert_eq!(cmds[1], "python3 -m unittest discover -s tests -v");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_compare_baseline_and_keep_collecting() {
+        assert_eq!(
+            keep_collecting("python3 -m pytest -q"),
+            "python3 -m pytest -q --continue-on-collection-errors"
+        );
+        let cmp = compare_baseline(
+            "FAILED tests/test_a.py::t1\n",
+            true,
+            Some(1),
+            "FAILED tests/test_a.py::t1\n",
+        );
+        assert_eq!(cmp["preexisting"], true);
+        let anchors = failure_anchors("File \"a.py\", line 12\nsrc/main.go:34:5: err");
+        assert_eq!(anchors, vec!["a.py:12", "src/main.go:34"]);
     }
 }

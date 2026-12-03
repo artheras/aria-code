@@ -1,5 +1,6 @@
 mod chat;
 mod completions;
+mod contract;
 mod diagnostics;
 mod engine;
 mod frontend;
@@ -171,7 +172,9 @@ enum Mode {
     Index(IndexKind),
     Risk,
     VerifyPlan,
+    VerifyAnalyze,
     Diagnostics,
+    ContractCheck,
     Run(Vec<OsString>),
     Chat {
         args: Vec<OsString>,
@@ -352,11 +355,23 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 }
                 break Mode::VerifyPlan;
             }
+            Some("verify-analyze") => {
+                if args.next().is_some() {
+                    return Err("verify-analyze reads its request from stdin".into());
+                }
+                break Mode::VerifyAnalyze;
+            }
             Some("diagnostics") => {
                 if args.next().is_some() {
                     return Err("diagnostics reads its request from stdin".into());
                 }
                 break Mode::Diagnostics;
+            }
+            Some("contract-check") => {
+                if args.next().is_some() {
+                    return Err("contract-check reads its request from stdin".into());
+                }
+                break Mode::ContractCheck;
             }
             Some("run") => {
                 let mut rest: Vec<_> = args.collect();
@@ -1445,6 +1460,19 @@ fn run(options: Options) -> Result<i32, String> {
             );
             Ok(0)
         }
+        Mode::VerifyAnalyze => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("VerifyAnalyze request: {e}"))?;
+            if raw.len() > 1024 * 1024 {
+                return Err("VerifyAnalyze request exceeds 1 MiB".into());
+            }
+            let out = verify::handle_verify_analyze_cli(&raw)?;
+            println!("{out}");
+            Ok(0)
+        }
         Mode::Diagnostics => {
             let mut raw = String::new();
             std::io::stdin()
@@ -1455,6 +1483,19 @@ fn run(options: Options) -> Result<i32, String> {
                 return Err("Diagnostics request exceeds 1 MiB".into());
             }
             let out = diagnostics::handle_diagnostics_cli(&options.workspace, &raw)?;
+            println!("{out}");
+            Ok(0)
+        }
+        Mode::ContractCheck => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("ContractCheck request: {e}"))?;
+            if raw.len() > 1024 * 1024 {
+                return Err("ContractCheck request exceeds 1 MiB".into());
+            }
+            let out = contract::handle_contract_check_cli(&raw)?;
             println!("{out}");
             Ok(0)
         }

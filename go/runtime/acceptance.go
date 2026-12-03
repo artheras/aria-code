@@ -27,77 +27,59 @@ import (
 	"time"
 )
 
-const (
-	trimHeadLines = 20
-	trimTailLines = 45
-	trimMaxChars  = 6000
-)
-
-var (
-	pyAnchor       = pyRegexp(`File "([^"]+)", line (\d+)`)
-	colonAnchor    = pyRegexp(`(?m)^\s*([\w./\\-]+\.[A-Za-z]{1,4}):(\d+)(?::\d+)?`)
-	runnerMissing  = pyRegexp(`(?m)^\S*python[\d.]*: No module named ['"]?([\w.]+)['"]?\s*$`)
-	programMissing = pyRegexp(`(?m)^(?:\S+: )*(?:([\w.+-]+): (?:command )?not found|command not found: ([\w.+-]+))\s*$`)
-)
-
-// unavailableReason is acceptance.unavailable_reason: why a check could not
-// run at all. Empty when it ran, whatever its verdict. A project's own
-// ModuleNotFoundError stays a failure.
-func unavailableReason(exitCode int, output, errorText string) string {
-	text := output + "\n" + errorText
-	if match := runnerMissing.FindStringSubmatch(text); match != nil {
-		return match[1] + " is not installed for this python"
+func callVerifyAnalyze(payload map[string]any, out any) bool {
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return false
 	}
-	if match := programMissing.FindStringSubmatch(text); match != nil || exitCode == 127 {
-		name := ""
-		if match != nil {
-			name = match[1]
-			if name == "" {
-				name = match[2]
-			}
-		}
-		if name == "" {
-			name = "the command"
-		}
-		return name + " is not installed"
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "verify-analyze")
+	cmd.Stdin = bytes.NewReader(raw)
+	resp, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return json.Unmarshal(resp, out) == nil
+}
+
+func unavailableReason(exitCode int, output, errorText string) string {
+	var res struct {
+		Reason string `json:"reason"`
+	}
+	if callVerifyAnalyze(map[string]any{
+		"op":        "unavailable",
+		"exit_code": exitCode,
+		"output":    output,
+		"error":     errorText,
+	}, &res) {
+		return res.Reason
 	}
 	return ""
 }
 
-// trimOutput is acceptance._trim: head and tail of a failing log.
 func trimOutput(text string) string {
-	body := strings.TrimSpace(text)
-	if body == "" {
-		return ""
+	var res struct {
+		Text string `json:"text"`
 	}
-	lines := pySplitLines(body)
-	if len(lines) > trimHeadLines+trimTailLines {
-		omitted := len(lines) - trimHeadLines - trimTailLines
-		kept := append([]string{}, lines[:trimHeadLines]...)
-		kept = append(kept, fmt.Sprintf("… [%d lines omitted] …", omitted))
-		lines = append(kept, lines[len(lines)-trimTailLines:]...)
+	if callVerifyAnalyze(map[string]any{"op": "trim", "text": text}, &res) {
+		return res.Text
 	}
-	joined := strings.Join(lines, "\n")
-	if runes := []rune(joined); len(runes) > trimMaxChars {
-		keep := trimMaxChars / 2
-		joined = string(runes[:keep]) + "\n… [truncated] …\n" + string(runes[len(runes)-keep:])
-	}
-	return joined
+	return strings.TrimSpace(text)
 }
 
-// failureAnchors is acceptance._anchors: file:line locations in a failure,
-// the last (innermost) five.
 func failureAnchors(text string) []string {
-	var out []string
-	for _, pattern := range []*regexp.Regexp{pyAnchor, colonAnchor} {
-		for _, m := range pattern.FindAllStringSubmatch(text, -1) {
-			out = appendNew(out, m[1]+":"+m[2])
-		}
+	var res struct {
+		Anchors []string `json:"anchors"`
 	}
-	if len(out) > 5 {
-		out = out[len(out)-5:]
+	if callVerifyAnalyze(map[string]any{"op": "anchors", "text": text}, &res) {
+		return res.Anchors
 	}
-	return out
+	return nil
 }
 
 type checkResult struct {

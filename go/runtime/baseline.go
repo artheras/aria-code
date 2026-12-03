@@ -24,16 +24,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strings"
 	"time"
-)
-
-var (
-	pytestFailure = pyRegexp(`(?m)^(?:FAILED|ERROR)\s+(\S+?)(?:\s+-\s|$)`)
-	pytestCommand = pyRegexp(`(?:^|[\s/])(?:py\.test|pytest)(?:\s|$)`)
-	shellMeta     = regexp.MustCompile("[|;&<>`$]")
 )
 
 const (
@@ -46,16 +38,6 @@ var baselineCopySkipped = set(".git", ".hg", ".svn", "node_modules", ".venv", "v
 
 var dependencyDirs = []string{"node_modules", ".venv", "venv", "env", ".tox"}
 
-// failingTests is baseline.failing_tests: pytest's failing ids from its
-// short summary lines.
-func failingTests(output string) map[string]bool {
-	out := map[string]bool{}
-	for _, m := range pytestFailure.FindAllStringSubmatch(output, -1) {
-		out[m[1]] = true
-	}
-	return out
-}
-
 type baselineComparison struct {
 	Preexisting bool     `json:"preexisting"`
 	NewFailures []string `json:"new_failures"`
@@ -63,43 +45,33 @@ type baselineComparison struct {
 	Note        string   `json:"note"`
 }
 
-// compareBaseline is baseline.compare for a failed check and its run before
-// the change (nil when unknown).
 func compareBaseline(afterOutput string, afterFailed bool, before *baselineRun) baselineComparison {
 	if before == nil || !afterFailed {
 		return baselineComparison{NewFailures: []string{}, OldFailures: []string{}}
 	}
-	if before.code == 0 {
-		return baselineComparison{NewFailures: []string{}, OldFailures: []string{}, Note: "passed before this change"}
+	var res baselineComparison
+	if callVerifyAnalyze(map[string]any{
+		"op":            "compare",
+		"after_output":  afterOutput,
+		"after_failed":  afterFailed,
+		"before_code":   before.code,
+		"before_output": before.output,
+	}, &res) {
+		res.NewFailures = orEmpty(res.NewFailures)
+		res.OldFailures = orEmpty(res.OldFailures)
+		return res
 	}
-	after, previous := failingTests(afterOutput), failingTests(before.output)
-	if len(after) > 0 {
-		added, kept := []string{}, []string{}
-		for id := range after {
-			if previous[id] {
-				kept = append(kept, id)
-			} else {
-				added = append(added, id)
-			}
-		}
-		sort.Strings(added)
-		sort.Strings(kept)
-		note := ""
-		if len(added) == 0 {
-			note = "failing before this change"
-		}
-		return baselineComparison{Preexisting: len(added) == 0, NewFailures: added, OldFailures: kept, Note: note}
-	}
-	return baselineComparison{Preexisting: true, NewFailures: []string{}, OldFailures: []string{}, Note: "failing before this change"}
+	return baselineComparison{NewFailures: []string{}, OldFailures: []string{}}
 }
 
-// keepCollecting is baseline._keep_collecting: a pytest baseline continues
-// past collection errors, which the test of a not-yet-written function causes.
 func keepCollecting(command string) string {
-	if !pytestCommand.MatchString(command) || strings.Contains(command, "--continue-on-collection-errors") || shellMeta.MatchString(command) {
-		return command
+	var res struct {
+		Command string `json:"command"`
 	}
-	return command + " --continue-on-collection-errors"
+	if callVerifyAnalyze(map[string]any{"op": "keep-collecting", "command": command}, &res) && res.Command != "" {
+		return res.Command
+	}
+	return command
 }
 
 type baselineRun struct {

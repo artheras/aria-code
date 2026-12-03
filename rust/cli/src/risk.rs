@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
-const LEVEL_NAMES: [&str; 5] = ["none", "low", "medium", "high", "critical"];
+pub(crate) const LEVEL_NAMES: [&str; 5] = ["none", "low", "medium", "high", "critical"];
 const BASE_SCORE: [i64; 5] = [5, 20, 40, 65, 85];
 
 #[derive(Debug, Clone)]
@@ -1106,7 +1106,7 @@ fn assess_desktop(name: &str, params: &serde_json::Map<String, Value>) -> Value 
     d.freeze(0)
 }
 
-fn tool_paths(params: &serde_json::Map<String, Value>) -> Vec<String> {
+pub(crate) fn tool_paths(params: &serde_json::Map<String, Value>) -> Vec<String> {
     let mut paths = Vec::new();
     for key in ["path", "file_path", "filename", "target", "notebook_path"] {
         if let Some(Value::String(s)) = params.get(key) {
@@ -1128,7 +1128,7 @@ fn tool_paths(params: &serde_json::Map<String, Value>) -> Vec<String> {
     paths
 }
 
-fn expand_user(p: &str) -> String {
+pub(crate) fn expand_user(p: &str) -> String {
     if p == "~" || p.starts_with("~/") {
         if let Ok(home) = std::env::var("HOME") {
             let rest = p.strip_prefix('~').unwrap_or("").trim_start_matches('/');
@@ -1162,7 +1162,7 @@ fn clean_abs(p: &Path) -> PathBuf {
     out
 }
 
-fn resolve_loose(p: &str) -> PathBuf {
+pub(crate) fn resolve_loose(p: &str) -> PathBuf {
     let abs = clean_abs(Path::new(p));
     let mut rest: Vec<std::ffi::OsString> = Vec::new();
     let mut current = abs.clone();

@@ -6,25 +6,24 @@ package main
 // compares this file with the Python module on the same policies and calls.
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
 
 var policyFile = filepath.Join(".aria", "policy.yaml")
-
-// mutatingCapabilities are the capabilities a contract's path rules apply to;
-// reads and verification are never path-restricted.
-var mutatingCapabilities = set("filesystem.write", "filesystem.delete", "git.stage", "git.commit", "git.history")
 
 // ContractError is a policy file whose contract cannot be enforced as written.
 type ContractError struct{ message string }
@@ -53,44 +52,6 @@ func (v ContractVerdict) toolResult(tool string) toolResult {
 	}
 }
 
-// contractGlob is _glob_regex: `src/**`, `**/*.sql`, `billing/*`, matched
-// against a slash-separated relative path.
-func contractGlob(pattern string) *regexp.Regexp {
-	pattern = strings.TrimSpace(pattern)
-	for strings.HasPrefix(pattern, "./") {
-		pattern = pattern[2:]
-	}
-	if pattern == "" || pattern == "." {
-		pattern = "**"
-	}
-	if strings.HasSuffix(pattern, "/") {
-		pattern += "**"
-	}
-	var out strings.Builder
-	for i := 0; i < len(pattern); {
-		switch {
-		case strings.HasPrefix(pattern[i:], "**/"):
-			out.WriteString("(?:.*/)?")
-			i += 3
-		case strings.HasPrefix(pattern[i:], "**"):
-			out.WriteString(".*")
-			i += 2
-		case pattern[i] == '*':
-			out.WriteString("[^/]*")
-			i++
-		case pattern[i] == '?':
-			out.WriteString("[^/]")
-			i++
-		default:
-			r := []rune(pattern[i:])[0]
-			out.WriteString(regexp.QuoteMeta(string(r)))
-			i += len(string(r))
-		}
-	}
-	// A directory pattern also covers what is inside it.
-	return regexp.MustCompile("^" + out.String() + "(?:/.*)?$")
-}
-
 type ChangeContract struct {
 	Root     string
 	Goal     string
@@ -100,8 +61,6 @@ type ChangeContract struct {
 	MaxLevel int
 	Success  []string
 	Source   string
-
-	allowRe, restrictRe []*regexp.Regexp
 }
 
 // newContract is ChangeContract.__post_init__: validate and compile.
@@ -127,12 +86,6 @@ func newContract(c ChangeContract) (*ChangeContract, error) {
 	forbid := appendNew(nil, c.Forbid...)
 	sort.Strings(forbid)
 	c.Forbid = forbid
-	for _, p := range c.Allow {
-		c.allowRe = append(c.allowRe, contractGlob(p))
-	}
-	for _, p := range c.Restrict {
-		c.restrictRe = append(c.restrictRe, contractGlob(p))
-	}
 	return &c, nil
 }
 
@@ -357,77 +310,55 @@ func (c *ChangeContract) withGoal(goal string) *ChangeContract {
 	return &copied
 }
 
-func (c *ChangeContract) relative(path string) (string, bool) {
-	candidate := joinPath(c.Root, expandUser(path))
-	rel, err := filepath.Rel(resolveLoose(c.Root), resolveLoose(candidate))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return filepath.ToSlash(rel), true
-}
-
-func (c *ChangeContract) checkPath(path string) (rule, reason string) {
-	relative, ok := c.relative(path)
-	if !ok {
-		return "outside-workspace", path + " is outside the workspace"
-	}
-	for i, regex := range c.restrictRe {
-		if regex.MatchString(relative) {
-			return "restrict", fmt.Sprintf("%s is restricted (%s)", relative, c.Restrict[i])
-		}
-	}
-	if len(c.Allow) > 0 {
-		for _, regex := range c.allowRe {
-			if regex.MatchString(relative) {
-				return "", ""
-			}
-		}
-		return "allow", fmt.Sprintf("%s is outside the allowed paths (%s)", relative, strings.Join(c.Allow, ", "))
-	}
-	return "", ""
-}
-
-// Check is ChangeContract.check: whether one tool call may run.
+// Check delegates change-contract enforcement to `aria-native contract-check`.
 func (c *ChangeContract) Check(tool string, params map[string]any) ContractVerdict {
 	if params == nil {
 		params = map[string]any{}
 	}
-	assessment := AssessTool(tool, params, c.Root)
-	var used []string
-	for _, name := range c.Forbid {
-		if assessment.uses(name) {
-			used = append(used, name)
-		}
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return ContractVerdict{Allowed: false, Reason: "aria-native binary not found", Rule: "contract-check"}
 	}
-	if len(used) > 0 {
-		return ContractVerdict{false, "uses " + strings.Join(used, ", "), "forbid", assessment}
+	reqBody, err := json.Marshal(map[string]any{
+		"root":      c.Root,
+		"allow":     orEmpty(c.Allow),
+		"restrict":  orEmpty(c.Restrict),
+		"forbid":    orEmpty(c.Forbid),
+		"max_level": c.MaxLevel,
+		"tool":      tool,
+		"params":    params,
+	})
+	if err != nil {
+		return ContractVerdict{Allowed: false, Reason: err.Error(), Rule: "contract-check"}
 	}
-	if assessment.Level > c.MaxLevel {
-		summary := assessment.Summary
-		if summary == "" {
-			summary = tool
-		}
-		return ContractVerdict{false, fmt.Sprintf("%s is L%d (%s); this task allows up to L%d (%s)",
-			summary, assessment.Level, assessment.Name, c.MaxLevel, levelNames[c.MaxLevel]), "max_level", assessment}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "contract-check")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
+	if err != nil {
+		return ContractVerdict{Allowed: false, Reason: "aria-native contract-check failed", Rule: "contract-check"}
 	}
-	mutating := false
-	for _, name := range assessment.Capabilities {
-		if mutatingCapabilities[name] {
-			mutating = true
-		}
+	var res struct {
+		Allowed    bool           `json:"allowed"`
+		Reason     string         `json:"reason"`
+		Rule       string         `json:"rule"`
+		Assessment RiskAssessment `json:"assessment"`
 	}
-	if mutating {
-		paths := assessment.Files
-		if tool != "run_command" {
-			paths = toolPaths(params)
-		}
-		for _, path := range paths {
-			if rule, reason := c.checkPath(path); rule != "" {
-				return ContractVerdict{false, reason, rule, assessment}
-			}
-		}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return ContractVerdict{Allowed: false, Reason: err.Error(), Rule: "contract-check"}
 	}
-	return ContractVerdict{Allowed: true, Assessment: assessment}
+	res.Assessment.Capabilities = orEmpty(res.Assessment.Capabilities)
+	res.Assessment.Reasons = orEmpty(res.Assessment.Reasons)
+	res.Assessment.Hosts = orEmpty(res.Assessment.Hosts)
+	res.Assessment.Files = orEmpty(res.Assessment.Files)
+	res.Assessment.Systems = orEmpty(res.Assessment.Systems)
+	return ContractVerdict{
+		Allowed:    res.Allowed,
+		Reason:     res.Reason,
+		Rule:       res.Rule,
+		Assessment: res.Assessment,
+	}
 }
 
 // Render is the contract as the model and the user read it.
