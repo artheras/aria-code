@@ -1,49 +1,22 @@
 package main
 
-// The review gate — a port of src/aria_code/runtime/review.py. Before a turn
-// that changed files ends, a separate model call with a fresh context and no
-// tools reads what an outside reviewer would: the goal, the change contract,
-// the checks and the diff — not the builder's reasoning or transcript. It
-// answers in JSON; blocking findings go back to the builder once, and the
-// review lands in the delivery report. A reviewer that fails never blocks.
-// tests/test_native_go_review.py compares parsing, prompt and report text
-// with Python.
+// The review gate — bridges parsing, formatting, and prompt construction to
+// `aria-native review-gate` (SSOT in rust/cli/src/review_gate.rs).
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"regexp"
+	"os/exec"
 	"strings"
+	"time"
 )
 
 const reviewerSystem = "You are an independent code reviewer. You did not write the change in front " +
 	"of you, and you cannot run or edit anything: you read and judge. Do not call " +
 	"tools. Answer with one JSON object and nothing else."
-
-const reviewInstructions = `Review the change below against the goal.
-
-Report as BLOCKING only what makes the change wrong or unsafe for the goal:
-incorrect behaviour, a missed requirement, a broken edge case the goal implies,
-a security problem, data loss, or a breach of the change contract. Everything
-else — naming, style, structure, extra tests you would like — is a SUGGESTION.
-Do not report problems in code the change did not touch. If you are unsure
-whether something is a bug, it is a suggestion.
-
-Answer with exactly this JSON shape:
-{"verdict": "pass" | "blocking",
- "summary": "<one sentence>",
- "findings": [{"severity": "blocking" | "suggestion",
-               "file": "<path>", "line": <number or null>,
-               "issue": "<what is wrong and why, one or two sentences>"}],
- "behaviour": {"before": "<what the code did before, one sentence>",
-               "after": "<what it does now>",
-               "why": "<why the change was needed, from the goal>",
-               "impact": "<callers, modules or users affected>"}}
-"verdict" is "blocking" exactly when a finding is blocking. "behaviour" describes
-the change in terms of behaviour, not lines; leave a field empty if the diff does
-not say.`
 
 type reviewFinding struct {
 	Severity string `json:"severity"`
@@ -54,23 +27,12 @@ type reviewFinding struct {
 
 func (f reviewFinding) blocking() bool { return f.Severity == "blocking" }
 
-func (f reviewFinding) where() string {
-	if f.File == "" {
-		return ""
+func thousands(n int) string {
+	text := fmt.Sprint(n)
+	for i := len(text) - 3; i > 0; i -= 3 {
+		text = text[:i] + "," + text[i:]
 	}
-	if f.Line != nil {
-		return fmt.Sprintf("%s:%d", f.File, *f.Line)
-	}
-	return f.File
-}
-
-type reviewReport struct {
-	Verdict   string // "pass" | "blocking" | "error"
-	Summary   string
-	Findings  []reviewFinding
-	Attempt   int
-	Error     string
-	Behaviour map[string]any
+	return text
 }
 
 func (r reviewReport) split() (blocking, suggestions []reviewFinding) {
@@ -84,79 +46,96 @@ func (r reviewReport) split() (blocking, suggestions []reviewFinding) {
 	return
 }
 
-func plural(n int, word string) string {
-	if n == 1 {
-		return fmt.Sprintf("%d %s", n, word)
+type reviewReport struct {
+	Verdict         string // "pass" | "blocking" | "error"
+	Summary         string
+	Findings        []reviewFinding
+	Attempt         int
+	Error           string
+	Behaviour       map[string]any
+	cachedHeadline  string
+	cachedLines     []string
+	cachedDirective string
+	hasCachedFormat bool
+}
+
+type nativeReviewGateResponse struct {
+	Verdict         string          `json:"verdict"`
+	Summary         string          `json:"summary"`
+	Findings        []reviewFinding `json:"findings"`
+	Attempt         int             `json:"attempt"`
+	Error           string          `json:"error"`
+	Headline        string          `json:"headline"`
+	Lines           []string        `json:"lines"`
+	RepairDirective string          `json:"repair_directive"`
+	Behaviour       map[string]any  `json:"behaviour"`
+}
+
+func callReviewGate(payload map[string]any, out any) bool {
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return false
 	}
-	return fmt.Sprintf("%d %ss", n, word)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "review-gate")
+	cmd.Stdin = bytes.NewReader(raw)
+	resp, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return json.Unmarshal(resp, out) == nil
+}
+
+func (r reviewReport) formatNative(limit int) nativeReviewGateResponse {
+	var resp nativeReviewGateResponse
+	if callReviewGate(map[string]any{
+		"action":    "format_report",
+		"verdict":   r.Verdict,
+		"summary":   r.Summary,
+		"findings":  r.Findings,
+		"attempt":   r.Attempt,
+		"error":     r.Error,
+		"behaviour": r.Behaviour,
+		"limit":     limit,
+	}, &resp) {
+		return resp
+	}
+	if r.Verdict == "error" {
+		return nativeReviewGateResponse{
+			Headline: "Review did not complete: " + r.Error,
+			Lines:    []string{"⚠ did not complete: " + r.Error},
+		}
+	}
+	return nativeReviewGateResponse{
+		Headline: "Review: " + r.Verdict,
+	}
 }
 
 func (r reviewReport) headline() string {
-	if r.Verdict == "error" {
-		return "Review did not complete: " + r.Error
+	if r.hasCachedFormat {
+		return r.cachedHeadline
 	}
-	blocking, suggestions := r.split()
-	if len(blocking) > 0 {
-		return "Review: " + plural(len(blocking), "blocking finding")
-	}
-	tail := ""
-	if len(suggestions) > 0 {
-		tail = " · " + plural(len(suggestions), "suggestion")
-	}
-	return "Review: no blocking findings" + tail
+	return r.formatNative(5).Headline
 }
 
 // lines is the Review section of the delivery report.
 func (r reviewReport) lines(limit int) []string {
-	if r.Verdict == "error" {
-		return []string{"⚠ did not complete: " + r.Error}
+	if r.hasCachedFormat && limit == 5 {
+		return append([]string(nil), r.cachedLines...)
 	}
-	blocking, suggestions := r.split()
-	mark := "✓ "
-	if len(blocking) > 0 {
-		mark = "✗ "
-	}
-	out := []string{mark + strings.TrimPrefix(r.headline(), "Review: ")}
-	ordered := append(append([]reviewFinding{}, blocking...), suggestions...)
-	for i, f := range ordered {
-		if i == limit {
-			break
-		}
-		sign, where := "·", ""
-		if f.blocking() {
-			sign = "✗"
-		}
-		if f.where() != "" {
-			where = f.where() + " — "
-		}
-		out = append(out, fmt.Sprintf("  %s %s%s", sign, where, f.Issue))
-	}
-	if hidden := len(r.Findings) - limit; hidden > 0 {
-		out = append(out, fmt.Sprintf("  … +%d more", hidden))
-	}
-	return out
+	return r.formatNative(limit).Lines
 }
 
 func (r reviewReport) repairDirective() string {
-	blocking, _ := r.split()
-	var items []string
-	for _, f := range blocking {
-		where := ""
-		if f.where() != "" {
-			where = f.where() + ": "
-		}
-		items = append(items, "- "+where+f.Issue)
+	if r.hasCachedFormat {
+		return r.cachedDirective
 	}
-	noun := "problems"
-	if len(blocking) == 1 {
-		noun = "problem"
-	}
-	return "[Independent review]\n" +
-		"A reviewer who saw only the goal, the contract, the checks and your diff " +
-		fmt.Sprintf("found %d blocking %s:\n", len(blocking), noun) +
-		strings.Join(items, "\n") + "\n\n" +
-		"Fix them, or — if a finding is wrong — say why in your final message. " +
-		"The checks will run again after you change files."
+	return r.formatNative(5).RepairDirective
 }
 
 // asDict is ReviewReport.as_dict, the shape the delivery report reads.
@@ -178,157 +157,48 @@ func (r reviewReport) asDict() map[string]any {
 	}
 }
 
-var fencedJSON = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```")
-
 // parseReview is review.parse_review: never fails; an unreadable answer is
 // an "error" report, which never blocks.
 func parseReview(text string, attempt int) reviewReport {
-	raw := strings.TrimSpace(text)
-	if raw == "" {
-		return reviewReport{Verdict: "error", Attempt: attempt, Error: "the reviewer gave no answer"}
-	}
-	candidate := ""
-	if m := fencedJSON.FindStringSubmatch(raw); m != nil {
-		candidate = m[1]
-	} else if start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}"); start >= 0 && end >= start {
-		candidate = raw[start : end+1]
-	}
-	decoder := json.NewDecoder(bytes.NewReader([]byte(candidate)))
-	decoder.UseNumber()
-	var parsed any
-	if !json.Valid([]byte(candidate)) || decoder.Decode(&parsed) != nil {
-		return reviewReport{Verdict: "error", Attempt: attempt, Error: "the reviewer's answer was not JSON"}
-	}
-	data, ok := pyNumbers(parsed).(map[string]any)
-	if !ok {
-		return reviewReport{Verdict: "error", Attempt: attempt, Error: "the reviewer's answer was not a JSON object"}
-	}
-	collapse := func(value any) string {
-		if value == nil {
-			return ""
-		}
-		return strings.Join(strings.FieldsFunc(pyStr(value), pyIsSpace), " ")
-	}
-	var findings []reviewFinding
-	for _, raw := range asSlice(data["findings"]) {
-		item, ok := raw.(map[string]any)
-		if !ok || !truthy(item["issue"]) || strings.TrimSpace(pyStr(item["issue"])) == "" {
-			continue
-		}
-		severity := "suggestion"
-		if s, _ := item["severity"].(string); strings.ToLower(s) == "blocking" {
-			severity = "blocking"
-		}
-		finding := reviewFinding{Severity: severity, Issue: collapse(item["issue"])}
-		if truthy(item["file"]) {
-			finding.File = strings.TrimSpace(pyStr(item["file"]))
-		}
-		if line, ok := item["line"].(int); ok && line > 0 {
-			n := int64(line)
-			finding.Line = &n
-		}
-		findings = append(findings, finding)
-	}
-	// The verdict follows the findings: a "blocking" verdict with no blocking
-	// finding gives the builder nothing to fix, and a "pass" over one would hide it.
-	verdict := "pass"
-	for _, f := range findings {
-		if f.blocking() {
-			verdict = "blocking"
+	var resp nativeReviewGateResponse
+	if callReviewGate(map[string]any{
+		"action":  "parse",
+		"text":    text,
+		"attempt": attempt,
+		"limit":   5,
+	}, &resp) {
+		return reviewReport{
+			Verdict:         resp.Verdict,
+			Summary:         resp.Summary,
+			Findings:        resp.Findings,
+			Attempt:         resp.Attempt,
+			Error:           resp.Error,
+			Behaviour:       resp.Behaviour,
+			cachedHeadline:  resp.Headline,
+			cachedLines:     resp.Lines,
+			cachedDirective: resp.RepairDirective,
+			hasCachedFormat: true,
 		}
 	}
-	rawBehaviour := data["behaviour"]
-	if !truthy(rawBehaviour) {
-		rawBehaviour = data["behavior"]
-	}
-	var behaviour map[string]any
-	if m, ok := rawBehaviour.(map[string]any); ok {
-		for _, key := range []string{"before", "after", "why", "impact"} {
-			value := ""
-			if truthy(m[key]) {
-				value = collapse(m[key])
-			}
-			if runes := []rune(value); len(runes) > 240 {
-				value = string(runes[:240])
-			}
-			if value != "" {
-				if behaviour == nil {
-					behaviour = map[string]any{}
-				}
-				behaviour[key] = value
-			}
-		}
-	}
-	summary := ""
-	if truthy(data["summary"]) {
-		summary = strings.TrimSpace(pyStr(data["summary"]))
-	}
-	return reviewReport{Verdict: verdict, Summary: summary, Findings: findings, Attempt: attempt, Behaviour: behaviour}
-}
-
-// pyNumbers turns decoded json.Numbers into the int or float Python's json
-// module makes of them, throughout a decoded value.
-func pyNumbers(value any) any {
-	switch v := value.(type) {
-	case json.Number:
-		if i, err := v.Int64(); err == nil && !strings.ContainsAny(v.String(), ".eE") {
-			return int(i)
-		}
-		f, _ := v.Float64()
-		return f
-	case map[string]any:
-		for key, item := range v {
-			v[key] = pyNumbers(item)
-		}
-	case []any:
-		for i, item := range v {
-			v[i] = pyNumbers(item)
-		}
-	}
-	return value
+	return reviewReport{Verdict: "error", Attempt: attempt, Error: "the reviewer's answer could not be parsed"}
 }
 
 // buildReviewPrompt is review.build_review_prompt.
 func buildReviewPrompt(goal, diff string, checks []map[string]any, contract string, maxDiffChars int) string {
-	if runes := []rune(diff); len(runes) > maxDiffChars {
-		omitted := len(runes) - maxDiffChars
-		diff = string(runes[:maxDiffChars]) + fmt.Sprintf("\n… [%s characters of diff omitted]", thousands(omitted))
+	var resp struct {
+		Prompt string `json:"prompt"`
 	}
-	var checkLines []string
-	for _, c := range checks {
-		status := "FAIL"
-		if truthy(c["passed"]) {
-			status = "PASS"
-		}
-		command, _ := c["command"].(string)
-		checkLines = append(checkLines, status+"  "+command)
+	if callReviewGate(map[string]any{
+		"action":         "build_prompt",
+		"goal":           goal,
+		"diff":           diff,
+		"checks":         checks,
+		"contract":       contract,
+		"max_diff_chars": maxDiffChars,
+	}, &resp) {
+		return resp.Prompt
 	}
-	checkText := strings.Join(checkLines, "\n")
-	if checkText == "" {
-		checkText = "(no checks ran)"
-	}
-	goal = strings.TrimSpace(goal)
-	if goal == "" {
-		goal = "(not stated)"
-	}
-	parts := []string{reviewInstructions, "", "GOAL", goal}
-	if contract != "" {
-		parts = append(parts, "", "CONTRACT", strings.TrimSpace(contract))
-	}
-	diff = strings.TrimSpace(diff)
-	if diff == "" {
-		diff = "(empty)"
-	}
-	parts = append(parts, "", "CHECKS", checkText, "", "DIFF", diff)
-	return strings.Join(parts, "\n")
-}
-
-func thousands(n int) string {
-	text := fmt.Sprint(n)
-	for i := len(text) - 3; i > 0; i -= 3 {
-		text = text[:i] + "," + text[i:]
-	}
-	return text
+	return ""
 }
 
 // reviewGate is review.ReviewGate: armed by a changed diff, reviewing each
