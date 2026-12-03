@@ -5,6 +5,7 @@ mod diagnostics;
 mod engine;
 mod frontend;
 mod render;
+mod review_parse;
 mod risk;
 mod runtime;
 mod sessions;
@@ -176,6 +177,7 @@ enum Mode {
     VerifyAnalyze,
     Diagnostics,
     ContractCheck,
+    ReviewParse,
     Run(Vec<OsString>),
     Chat {
         args: Vec<OsString>,
@@ -374,6 +376,12 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("contract-check reads its request from stdin".into());
                 }
                 break Mode::ContractCheck;
+            }
+            Some("review-parse") => {
+                if args.next().is_some() {
+                    return Err("review-parse reads its request from stdin".into());
+                }
+                break Mode::ReviewParse;
             }
             Some("run") => {
                 let mut rest: Vec<_> = args.collect();
@@ -1504,6 +1512,19 @@ fn run(options: Options) -> Result<i32, String> {
                 return Err("ContractCheck request exceeds 1 MiB".into());
             }
             let out = contract::handle_contract_check_cli(&raw)?;
+            println!("{out}");
+            Ok(0)
+        }
+        Mode::ReviewParse => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(10 * 1024 * 1024 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("ReviewParse request: {e}"))?;
+            if raw.len() > 10 * 1024 * 1024 {
+                return Err("ReviewParse request exceeds 10 MiB".into());
+            }
+            let out = review_parse::handle_review_parse_cli(&raw)?;
             println!("{out}");
             Ok(0)
         }
