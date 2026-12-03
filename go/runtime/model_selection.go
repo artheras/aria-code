@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,10 +9,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -123,15 +123,17 @@ func (s *server) availableModels(ctx context.Context, name string) ([]string, bo
 		if err != nil {
 			return nil, false, p.safeError(err)
 		}
+		var googleIDs []string
 		for _, m := range page.Items {
 			id := strings.TrimPrefix(m.Name, "models/")
 			if _, tail, ok := strings.Cut(id, "/models/"); ok {
 				id = tail
 			}
-			if (strings.HasPrefix(id, "gemini-") || strings.HasPrefix(id, "gemma-")) && !notChatModel.MatchString(id) {
-				names = append(names, id)
+			if strings.HasPrefix(id, "gemini-") || strings.HasPrefix(id, "gemma-") {
+				googleIDs = append(googleIDs, id)
 			}
 		}
+		names = append(names, filterChatModels(googleIDs)...)
 		more = page.NextPageToken != ""
 		names = append(names, tunedModelNames(cfg)...)
 	} else {
@@ -151,55 +153,59 @@ func (s *server) availableModels(ctx context.Context, name string) ([]string, bo
 	return names, more, nil
 }
 
-// notChatModel matches ids of models that do not answer chat prompts:
-// embeddings, speech, images, video, music, live audio, robotics.
-var notChatModel = regexp.MustCompile(`(?i)embed|whisper|tts|transcribe|speech|audio|realtime|image|imagen|veo|lyria|omni-|nano-banana|moderation|rerank|guard|-live|robotics|computer-use|aqa`)
-
-var digitRun = regexp.MustCompile(`\d+|\D+`)
-
-// naturalLess orders ids so that 3.10 follows 3.9 and a bigger number is later.
-func naturalLess(a, b string) bool {
-	pa, pb := digitRun.FindAllString(strings.ToLower(a), -1), digitRun.FindAllString(strings.ToLower(b), -1)
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		if pa[i] == pb[i] {
-			continue
-		}
-		na, ea := strconv.Atoi(pa[i])
-		nb, eb := strconv.Atoi(pb[i])
-		if ea == nil && eb == nil {
-			return na < nb
-		}
-		return pa[i] < pb[i]
+func callModelSelect(payload map[string]any, out any) bool {
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return false
 	}
-	return len(pa) < len(pb)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "model-select")
+	cmd.Stdin = bytes.NewReader(raw)
+	resp, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return json.Unmarshal(resp, out) == nil
+}
+
+func filterChatModels(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	var resp struct {
+		Names []string `json:"names"`
+	}
+	if callModelSelect(map[string]any{"op": "filter_chat", "names": names}, &resp) {
+		return resp.Names
+	}
+	return names
 }
 
 // sortNewestFirst puts the highest version first: gemini-4-argon before
 // gemini-3.8-flash. Tuned-model names sort among them by the same rule.
 func sortNewestFirst(names []string) {
-	sort.SliceStable(names, func(i, j int) bool { return naturalLess(names[j], names[i]) })
+	if len(names) <= 1 {
+		return
+	}
+	var resp struct {
+		Names []string `json:"names"`
+	}
+	if callModelSelect(map[string]any{"op": "sort", "names": names}, &resp) && len(resp.Names) == len(names) {
+		copy(names, resp.Names)
+	}
 }
 
 func presetSuggestedModels(name string) []string {
-	switch name {
-	case "google", "vertexai", "gemini":
-		return []string{"gemini-3.8-flash", "gemini-3.8-pro", "gemini-2.5-pro", "gemini-2.5-flash"}
-	case "openai":
-		return []string{"gpt-4o", "gpt-4o-mini", "o3-mini", "o1"}
-	case "anthropic":
-		return []string{"claude-3-7-sonnet", "claude-3-5-sonnet", "claude-3-5-haiku", "claude-haiku-4-5"}
-	case "deepseek":
-		return []string{"deepseek-chat", "deepseek-reasoner"}
-	case "dashscope":
-		return []string{"qwen-max", "qwen-plus", "qwen2.5-coder-32b-instruct"}
-	case "siliconflow":
-		return []string{"deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-Coder-32B-Instruct"}
-	case "openrouter":
-		return []string{"deepseek/deepseek-r1", "anthropic/claude-3.7-sonnet", "openai/o3-mini"}
-	case "ollama":
-		return []string{"qwen2.5-coder", "deepseek-r1", "llama3.3"}
-	case "minimax":
-		return []string{"MiniMax-Text-01", "abab6.5s-chat"}
+	var resp struct {
+		Names []string `json:"names"`
+	}
+	if callModelSelect(map[string]any{"op": "suggested", "provider": name}, &resp) && len(resp.Names) > 0 {
+		return resp.Names
 	}
 	if p, ok := findPreset(name); ok && p.model != "" {
 		return []string{p.model}

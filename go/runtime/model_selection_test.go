@@ -130,12 +130,12 @@ func TestModelsAreListedNewestFirstWithoutNonChatModels(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"text-embedding-005", "gemini-3.8-flash-tts", "gemini-3.8-live", "gemini-3.1-flash-image", "lyria-3.5", "gemini-robotics-er-2-preview", "gemini-3.5-transcribe"} {
-		if !notChatModel.MatchString(id) {
+		if len(filterChatModels([]string{id})) != 0 {
 			t.Fatalf("%s is not a chat model", id)
 		}
 	}
 	for _, id := range []string{"gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview", "gemma-3-27b-it"} {
-		if notChatModel.MatchString(id) {
+		if len(filterChatModels([]string{id})) == 0 {
 			t.Fatalf("%s is a chat model", id)
 		}
 	}
