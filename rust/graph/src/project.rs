@@ -385,7 +385,7 @@ fn pick_module(candidates: Option<&Vec<String>>, importer: &str) -> String {
             .count()
     };
     let mut ranked = cands.clone();
-    ranked.sort_by(|a, b| shared(b).cmp(&shared(a)));
+    ranked.sort_by_key(|a| std::cmp::Reverse(shared(a)));
     if shared(&ranked[0]) > shared(&ranked[1]) {
         ranked[0].clone()
     } else {
@@ -812,11 +812,10 @@ fn service_of(services: &BTreeMap<String, String>, p: &str) -> String {
     let mut best_len: isize = -1;
     for (name, dir) in services {
         let prefix = format!("{}/", dir.trim_end_matches('/'));
-        if dir.is_empty() || p == dir || p.starts_with(&prefix) {
-            if (dir.len() as isize) > best_len {
-                best = name.clone();
-                best_len = dir.len() as isize;
-            }
+        if (dir.is_empty() || p == dir || p.starts_with(&prefix)) && (dir.len() as isize) > best_len
+        {
+            best = name.clone();
+            best_len = dir.len() as isize;
         }
     }
     best
