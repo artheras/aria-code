@@ -15,7 +15,6 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"time"
 )
@@ -34,12 +33,13 @@ type graphFile struct {
 }
 
 type projectGraph struct {
-	root     string
-	files    map[string]*graphFile
-	defs     map[string][]string // symbol -> files defining it
-	refs     map[string][]string // symbol -> files mentioning it, narrow impact set
-	mentions map[string][]string // symbol -> files mentioning it, for lookup
-	services map[string]string   // name -> directory ("" for the root)
+	root          string
+	files         map[string]*graphFile
+	defs          map[string][]string // symbol -> files defining it
+	refs          map[string][]string // symbol -> files mentioning it, narrow impact set
+	mentions      map[string][]string // symbol -> files mentioning it, for lookup
+	services      map[string]string   // name -> directory ("" for the root)
+	cachedSummary string
 }
 
 func graphLanguageOf(p string) string {
@@ -91,6 +91,7 @@ type nativeProjectGraphPayload struct {
 	Refs     map[string][]string                 `json:"refs"`
 	Mentions map[string][]string                 `json:"mentions"`
 	Services map[string]string                   `json:"services"`
+	Summary  string                              `json:"summary"`
 }
 
 func (g *projectGraph) toNativePayload() nativeProjectGraphPayload {
@@ -200,12 +201,13 @@ func buildProjectGraph(ctx context.Context, root string) (*projectGraph, error) 
 		return nil, fmt.Errorf("aria-native index project-graph returned invalid JSON: %w", err)
 	}
 	g := &projectGraph{
-		root:     root,
-		files:    make(map[string]*graphFile, len(raw.Files)),
-		defs:     raw.Defs,
-		refs:     raw.Refs,
-		mentions: raw.Mentions,
-		services: raw.Services,
+		root:          root,
+		files:         make(map[string]*graphFile, len(raw.Files)),
+		defs:          raw.Defs,
+		refs:          raw.Refs,
+		mentions:      raw.Mentions,
+		services:      raw.Services,
+		cachedSummary: raw.Summary,
 	}
 	if g.defs == nil {
 		g.defs = map[string][]string{}
@@ -247,12 +249,15 @@ func graphSetOf(items []string) map[string]bool {
 }
 
 type graphImpact struct {
-	targets    []string
-	unresolved []string
-	direct     []string
-	indirect   []string
-	tests      []string
-	services   []string
+	root           string
+	targets        []string
+	unresolved     []string
+	direct         []string
+	indirect       []string
+	tests          []string
+	services       []string
+	cachedBreadth  string
+	cachedRendered string
 }
 
 type nativeProjectImpactPayload struct {
@@ -262,10 +267,12 @@ type nativeProjectImpactPayload struct {
 	Indirect   []string `json:"indirect"`
 	Tests      []string `json:"tests"`
 	Services   []string `json:"services"`
+	Breadth    string   `json:"breadth"`
+	Rendered   string   `json:"rendered"`
 }
 
 func (g *projectGraph) impact(targets []string) graphImpact {
-	result := graphImpact{targets: targets}
+	result := graphImpact{root: g.root, targets: targets}
 	bin := findGraphNativeBinary()
 	if bin == "" {
 		return result
@@ -295,10 +302,15 @@ func (g *projectGraph) impact(targets []string) graphImpact {
 	result.indirect = raw.Indirect
 	result.tests = raw.Tests
 	result.services = raw.Services
+	result.cachedBreadth = raw.Breadth
+	result.cachedRendered = raw.Rendered
 	return result
 }
 
 func (r graphImpact) breadth() string {
+	if r.cachedBreadth != "" {
+		return r.cachedBreadth
+	}
 	switch reach := len(r.direct) + len(r.indirect); {
 	case reach == 0:
 		return "isolated"
@@ -311,60 +323,74 @@ func (r graphImpact) breadth() string {
 }
 
 func (r graphImpact) render(limit int) string {
-	targets := strings.Join(r.targets, ", ")
-	if targets == "" {
-		targets = "(nothing)"
+	if limit == 12 && r.cachedRendered != "" {
+		return r.cachedRendered
 	}
-	lines := []string{fmt.Sprintf("Impact of %s: %s", targets, r.breadth())}
-	if len(r.unresolved) > 0 {
-		lines = append(lines, "  not found: "+strings.Join(r.unresolved, ", "))
-	}
-	block := func(title string, items []string) {
-		if len(items) == 0 {
-			return
-		}
-		lines = append(lines, fmt.Sprintf("  %s (%d)", title, len(items)))
-		for i, item := range items {
-			if i == limit {
-				lines = append(lines, fmt.Sprintf("    … and %d more", len(items)-limit))
-				break
+	if bin := findGraphNativeBinary(); bin != "" {
+		reqBody, err := json.Marshal(map[string]any{
+			"op": "render",
+			"impact": nativeProjectImpactPayload{
+				Targets:    orEmpty(r.targets),
+				Unresolved: orEmpty(r.unresolved),
+				Direct:     orEmpty(r.direct),
+				Indirect:   orEmpty(r.indirect),
+				Tests:      orEmpty(r.tests),
+				Services:   orEmpty(r.services),
+				Breadth:    r.breadth(),
+			},
+			"limit": limit,
+		})
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			root := r.root
+			if root == "" {
+				root = "."
 			}
-			lines = append(lines, "    "+item)
+			cmd := exec.CommandContext(ctx, bin, "-C", root, "index", "project-impact")
+			cmd.Stdin = bytes.NewReader(reqBody)
+			if out, err := cmd.Output(); err == nil {
+				var resp struct {
+					Rendered string `json:"rendered"`
+				}
+				if json.Unmarshal(out, &resp) == nil && resp.Rendered != "" {
+					return resp.Rendered
+				}
+			}
 		}
 	}
-	block("Used directly by", r.direct)
-	block("Reached through imports", r.indirect)
-	block("Tests", r.tests)
-	if len(r.services) > 0 {
-		lines = append(lines, "  Services  "+strings.Join(r.services, ", "))
-	}
-	if len(r.direct)+len(r.indirect)+len(r.tests) == 0 {
-		lines = append(lines, "  Nothing else in the repository depends on it.")
-	}
-	return strings.Join(lines, "\n")
+	return ""
 }
 
 func (g *projectGraph) summary() string {
-	edges, tests := 0, 0
-	for p, f := range g.files {
-		edges += len(f.imports)
-		if isTestPath(p) {
-			tests++
-		}
+	if g.cachedSummary != "" {
+		return g.cachedSummary
 	}
-	text := fmt.Sprintf("Project graph: %d files · %d symbols · %d imports · %d test files", len(g.files), len(g.defs), edges, tests)
-	if len(g.services) > 0 {
-		names := make([]string, 0, len(g.services))
-		for name, dir := range g.services {
-			if dir == "" {
-				dir = "."
+	if bin := findGraphNativeBinary(); bin != "" {
+		reqBody, err := json.Marshal(map[string]any{
+			"op":    "summary",
+			"graph": g.toNativePayload(),
+		})
+		if err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			root := g.root
+			if root == "" {
+				root = "."
 			}
-			names = append(names, name+" ("+dir+")")
+			cmd := exec.CommandContext(ctx, bin, "-C", root, "index", "project-impact")
+			cmd.Stdin = bytes.NewReader(reqBody)
+			if out, err := cmd.Output(); err == nil {
+				var resp struct {
+					Summary string `json:"summary"`
+				}
+				if json.Unmarshal(out, &resp) == nil && resp.Summary != "" {
+					return resp.Summary
+				}
+			}
 		}
-		sort.Strings(names)
-		text += "\nServices: " + strings.Join(names, ", ")
 	}
-	return text + "\n\n/impact <path|symbol> … shows what a change reaches"
+	return ""
 }
 
 // graphRoot is the repository the workspace is in, or the workspace.
