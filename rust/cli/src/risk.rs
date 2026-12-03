@@ -1367,14 +1367,75 @@ pub fn handle_risk_cli(raw: &str) -> Result<String, String> {
     }
 }
 
+pub fn risk_card(a: &Value) -> Vec<String> {
+    let level = a.get("level").and_then(|v| v.as_i64()).unwrap_or(0);
+    let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("none");
+    let score = a.get("score").and_then(|v| v.as_i64()).unwrap_or(0);
+    let reversible = if a
+        .get("reversible")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        "reversible"
+    } else {
+        "not reversible"
+    };
+    let mut lines = vec![format!(
+        "Risk     L{level} {name} · {score}/100 · {reversible}"
+    )];
+
+    let mut push_row = |label: &str, key: &str, max_items: usize, show_more: bool| {
+        let shown: Vec<&str> = a
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if shown.is_empty() {
+            return;
+        }
+        let mut text = shown[..shown.len().min(max_items)].join(", ");
+        if show_more && shown.len() > max_items {
+            text.push_str(&format!(" +{}", shown.len() - max_items));
+        }
+        let pad = 9usize.saturating_sub(label.len());
+        lines.push(format!("{label}{}{text}", " ".repeat(pad)));
+    };
+    push_row("Network", "hosts", 4, true);
+    push_row("Files", "files", 4, true);
+    push_row("Affects", "systems", 4, true);
+    push_row("Why", "reasons", 2, false);
+    lines
+}
+
 fn assess_request_value(item: &Value) -> Value {
-    if let Some(cmd) = item.get("command").and_then(|v| v.as_str()) {
-        return assess_command(cmd);
+    if item.get("op").and_then(|v| v.as_str()) == Some("card") {
+        let assessment = item.get("assessment").unwrap_or(&Value::Null);
+        return json!({ "card": risk_card(assessment) });
     }
-    let tool = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-    let params = item.get("params").and_then(|v| v.as_object());
-    let root = item.get("root").and_then(|v| v.as_str()).unwrap_or("");
-    assess_tool(tool, params, root)
+    let mut res = if let Some(cmd) = item.get("command").and_then(|v| v.as_str()) {
+        assess_command(cmd)
+    } else {
+        let tool = item.get("tool").and_then(|v| v.as_str()).unwrap_or("");
+        let params = item.get("params").and_then(|v| v.as_object());
+        let root = item.get("root").and_then(|v| v.as_str()).unwrap_or("");
+        assess_tool(tool, params, root)
+    };
+    if item
+        .get("with_card")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        let card = risk_card(&res);
+        if let Some(obj) = res.as_object_mut() {
+            obj.insert("card".to_string(), json!(card));
+        }
+    }
+    res
 }
 
 #[cfg(test)]
@@ -1411,5 +1472,24 @@ mod tests {
             "/tmp",
         );
         assert_eq!(imp["level"], 1);
+    }
+
+    #[test]
+    fn test_risk_card() {
+        let card = risk_card(&json!({
+            "level": 3,
+            "name": "high",
+            "score": 65,
+            "reversible": false,
+            "hosts": ["a.com", "b.com", "c.com", "d.com", "e.com"],
+            "files": ["foo.txt"],
+            "systems": ["Git"],
+            "reasons": ["r1", "r2", "r3"],
+        }));
+        assert_eq!(card[0], "Risk     L3 high · 65/100 · not reversible");
+        assert_eq!(card[1], "Network  a.com, b.com, c.com, d.com +1");
+        assert_eq!(card[2], "Files    foo.txt");
+        assert_eq!(card[3], "Affects  Git");
+        assert_eq!(card[4], "Why      r1, r2");
     }
 }

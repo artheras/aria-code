@@ -110,6 +110,7 @@ type RiskAssessment struct {
 	Files        []string `json:"files"`
 	Systems      []string `json:"systems"`
 	Summary      string   `json:"summary"`
+	cachedCard   []string
 }
 
 func (a RiskAssessment) uses(capability string) bool {
@@ -355,21 +356,25 @@ func callNativeRisk(payload any) (RiskAssessment, bool) {
 	if err != nil {
 		return RiskAssessment{}, false
 	}
-	var res RiskAssessment
+	var res struct {
+		RiskAssessment
+		Card []string `json:"card"`
+	}
 	if err := json.Unmarshal(out, &res); err != nil {
 		return RiskAssessment{}, false
 	}
-	res.Capabilities = orEmpty(res.Capabilities)
-	res.Reasons = orEmpty(res.Reasons)
-	res.Hosts = orEmpty(res.Hosts)
-	res.Files = orEmpty(res.Files)
-	res.Systems = orEmpty(res.Systems)
-	return res, true
+	res.RiskAssessment.Capabilities = orEmpty(res.RiskAssessment.Capabilities)
+	res.RiskAssessment.Reasons = orEmpty(res.RiskAssessment.Reasons)
+	res.RiskAssessment.Hosts = orEmpty(res.RiskAssessment.Hosts)
+	res.RiskAssessment.Files = orEmpty(res.RiskAssessment.Files)
+	res.RiskAssessment.Systems = orEmpty(res.RiskAssessment.Systems)
+	res.RiskAssessment.cachedCard = res.Card
+	return res.RiskAssessment, true
 }
 
 // AssessCommand delegates to `aria-native risk` (backed by Rust).
 func AssessCommand(command string) RiskAssessment {
-	if res, ok := callNativeRisk(map[string]any{"command": command}); ok {
+	if res, ok := callNativeRisk(map[string]any{"command": command, "with_card": true}); ok {
 		return res
 	}
 	return RiskAssessment{
@@ -387,9 +392,10 @@ func AssessTool(tool string, params map[string]any, root string) RiskAssessment 
 		params = map[string]any{}
 	}
 	if res, ok := callNativeRisk(map[string]any{
-		"tool":   tool,
-		"params": params,
-		"root":   root,
+		"tool":      tool,
+		"params":    params,
+		"root":      root,
+		"with_card": true,
 	}); ok {
 		return res
 	}
@@ -474,30 +480,25 @@ func approvalRequirement(a RiskAssessment, mode string, autoLevel any) string {
 }
 
 func riskCard(a RiskAssessment) []string {
-	reversible := "reversible"
-	if !a.Reversible {
-		reversible = "not reversible"
+	if len(a.cachedCard) > 0 {
+		return append([]string(nil), a.cachedCard...)
 	}
-	lines := []string{fmt.Sprintf("Risk     L%d %s · %d/100 · %s", a.Level, a.Name, a.Score, reversible)}
-	row := func(label string, values []string) {
-		var shown []string
-		for _, v := range values {
-			if v != "" {
-				shown = append(shown, v)
+	bin := findGraphNativeBinary()
+	if bin != "" {
+		if raw, err := json.Marshal(map[string]any{"op": "card", "assessment": a}); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bin, "risk")
+			cmd.Stdin = bytes.NewReader(raw)
+			if out, err := cmd.Output(); err == nil {
+				var resp struct {
+					Card []string `json:"card"`
+				}
+				if json.Unmarshal(out, &resp) == nil && len(resp.Card) > 0 {
+					return resp.Card
+				}
 			}
 		}
-		if len(shown) == 0 {
-			return
-		}
-		text := strings.Join(shown[:min(4, len(shown))], ", ")
-		if len(shown) > 4 {
-			text += fmt.Sprintf(" +%d", len(shown)-4)
-		}
-		lines = append(lines, fmt.Sprintf("%-9s%s", label, text))
 	}
-	row("Network", a.Hosts)
-	row("Files", a.Files)
-	row("Affects", a.Systems)
-	row("Why", a.Reasons[:min(2, len(a.Reasons))])
-	return lines
+	return []string{fmt.Sprintf("Risk     L%d %s · %d/100", a.Level, a.Name, a.Score)}
 }
