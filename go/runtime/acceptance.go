@@ -191,88 +191,49 @@ func (r acceptanceReport) regressed() bool {
 	return false
 }
 
-func backticked(items []string) string {
-	quoted := make([]string, len(items))
-	for i, item := range items {
-		quoted[i] = "`" + item + "`"
+func (r acceptanceReport) analyzeNative() (headline, repairDirective string, ok bool) {
+	checks := make([]any, len(r.Checks))
+	for i, c := range r.Checks {
+		checks[i] = map[string]any{
+			"command":      c.Command,
+			"passed":       c.Passed,
+			"exit_code":    c.ExitCode,
+			"output":       c.Output,
+			"error":        c.Error,
+			"unavailable":  c.Unavailable,
+			"preexisting":  c.Preexisting,
+			"new_failures": orEmpty(c.NewFailures),
+			"old_failures": orEmpty(c.OldFailures),
+		}
 	}
-	return strings.Join(quoted, ", ")
+	var resp struct {
+		Headline        string `json:"headline"`
+		RepairDirective string `json:"repair_directive"`
+	}
+	if !callVerifyAnalyze(map[string]any{
+		"op":                 "acceptance-report",
+		"revision_status":    r.RevisionStatus,
+		"attempts_remaining": r.AttemptsRemaining,
+		"checks":             checks,
+	}, &resp) {
+		return "", "", false
+	}
+	return resp.Headline, resp.RepairDirective, true
 }
 
 func (r acceptanceReport) headline() string {
-	if (r.RevisionStatus == "changed_during_checks" || r.RevisionStatus == "unavailable") && len(r.failures()) == 0 {
-		return "验收未确认：检查期间文件版本变化或无法取得安全的文件指纹"
+	if h, _, ok := r.analyzeNative(); ok {
+		return h
 	}
-	if !r.ran() {
-		if skipped := r.notRun(); len(skipped) > 0 {
-			first := skipped[0]
-			return fmt.Sprintf("验收未执行：`%s` 无法运行（%s）", first.Command, first.Unavailable)
-		}
-		return "验收未执行：未推断出检查命令"
-	}
-	if r.passed() {
-		var names []string
-		for _, c := range r.Checks {
-			if c.Unavailable == "" {
-				names = append(names, c.Command)
-			}
-		}
-		if skipped := r.notRun(); len(skipped) > 0 {
-			parts := make([]string, len(skipped))
-			for i, c := range skipped {
-				parts[i] = fmt.Sprintf("`%s` (%s)", c.Command, c.Unavailable)
-			}
-			return fmt.Sprintf("验收部分通过 (%s)；未能运行：%s", strings.Join(names, ", "), strings.Join(parts, "; "))
-		}
-		return "验收通过 (" + strings.Join(names, ", ") + ")"
-	}
-	first := r.failures()[0]
-	if !r.regressed() {
-		return fmt.Sprintf("验收未通过，但失败在改动前就已存在：`%s` exit %d", first.Command, first.ExitCode)
-	}
-	return fmt.Sprintf("验收失败：`%s` exit %d", first.Command, first.ExitCode)
+	return "验收未执行"
 }
 
 // repairDirective is what the model is told when the check came back red.
 func (r acceptanceReport) repairDirective() string {
-	if r.RevisionStatus == "changed_during_checks" || r.RevisionStatus == "unavailable" {
-		return "文件内容在检查期间变化，或无法取得安全指纹；当前结果未验证。先重新读取工作区并确认变更，不要覆盖用户修改。保留原有权限与审批，通过正常验收流程重新检查。"
+	if _, d, ok := r.analyzeNative(); ok {
+		return d
 	}
-	blocks := []string{
-		"## 验收未通过 (Acceptance check failed)",
-		"",
-		"你声明任务已完成，但改动过的文件没有通过自动验收检查。以下是**实际执行**的命令和真实输出：",
-		"",
-	}
-	for _, c := range r.failures() {
-		if c.Preexisting {
-			continue
-		}
-		blocks = append(blocks, fmt.Sprintf("### `%s` → exit %d", c.Command, c.ExitCode))
-		if len(c.NewFailures) > 0 {
-			blocks = append(blocks, "本次改动新引入的失败："+backticked(c.NewFailures))
-		}
-		if len(c.OldFailures) > 0 {
-			blocks = append(blocks, "以下失败在改动前就存在，与本任务无关，不要修改："+backticked(c.OldFailures))
-		}
-		if c.Error != "" {
-			blocks = append(blocks, "（执行错误："+c.Error+"）")
-		}
-		if body := trimOutput(c.Output); body != "" {
-			blocks = append(blocks, "```\n"+body+"\n```")
-		}
-		if anchors := c.anchors(); len(anchors) > 0 {
-			blocks = append(blocks, "定位："+backticked(anchors))
-		}
-		blocks = append(blocks, "")
-	}
-	blocks = append(blocks, "请依次：(1) 读出错位置的代码确认原因，(2) 用 `edit_file` 定点修补——不要整文件重写，(3) 修好后直接说明修了什么。修改后验收会自动重跑，你**不需要**自己调用验收命令。")
-	if r.AttemptsRemaining <= 0 {
-		blocks = append(blocks, "注意：这是最后一次修复机会。若仍未通过，请如实说明失败原因，不要声称任务已完成。")
-	} else {
-		blocks = append(blocks, fmt.Sprintf("剩余自动重试次数：%d。", r.AttemptsRemaining))
-	}
-	return strings.Join(blocks, "\n")
+	return ""
 }
 
 func (r acceptanceReport) summary() map[string]any {
@@ -388,15 +349,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
 
-func hasSuffix(path string, suffixes ...string) bool {
-	for _, s := range suffixes {
-		if strings.HasSuffix(path, s) {
-			return true
-		}
-	}
-	return false
-}
-
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -444,79 +396,6 @@ func packageScripts(root string) map[string]any {
 	scripts, _ := data["scripts"].(map[string]any)
 	return scripts
 }
-
-var (
-	pyImport      = regexp.MustCompile(`(?m)^[ \t]*import[ \t]+([^\n#;]+)`)
-	pyFromImport  = regexp.MustCompile(`(?m)^[ \t]*from[ \t]+([A-Za-z_][\w.]*)[ \t]+import\b`)
-	pyTopLevelDef = regexp.MustCompile(`(?m)^(?:async[ \t]+)?def[ \t]+test`)
-)
-
-// pythonTestCommand is VerificationPlanner._python_test_command: the
-// project's runner, chosen without importing its tests. Python reads the test
-// files' syntax trees; here imports and top-level test functions are read
-// line by line, which agrees on ordinary test files.
-func pythonTestCommand(root string) string {
-	for _, name := range []string{"pytest.ini", "pyproject.toml", "setup.cfg"} {
-		path := filepath.Join(root, name)
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			text, _ := os.ReadFile(path)
-			if name == "pytest.ini" || strings.Contains(string(text), "[tool.pytest") || strings.Contains(string(text), "[tool:pytest]") {
-				return "python3 -m pytest -q"
-			}
-		}
-	}
-	testsRoot := filepath.Join(root, "tests")
-	var candidates []string
-	if info, err := os.Stat(testsRoot); err == nil && info.IsDir() {
-		filepath.WalkDir(testsRoot, func(path string, d os.DirEntry, err error) error {
-			if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "test") && strings.HasSuffix(d.Name(), ".py") && len(candidates) < 100 {
-				candidates = append(candidates, path)
-			}
-			return nil
-		})
-	} else {
-		testsRoot = root
-		matches, _ := filepath.Glob(filepath.Join(root, "test*.py"))
-		suffixed, _ := filepath.Glob(filepath.Join(root, "*_test.py"))
-		matches = append(matches, suffixed...)
-		candidates = matches[:min(100, len(matches))]
-	}
-	usesUnittest := false
-	for _, path := range candidates {
-		body, err := os.ReadFile(path)
-		if err != nil || !utf8Valid(body) {
-			return "python3 -m pytest -q"
-		}
-		text := string(body)
-		var modules []string
-		for _, m := range pyImport.FindAllStringSubmatch(text, -1) {
-			for _, name := range strings.Split(m[1], ",") {
-				name = strings.TrimSpace(strings.Fields(name + " ")[0])
-				modules = append(modules, strings.Split(name, ".")[0])
-			}
-		}
-		for _, m := range pyFromImport.FindAllStringSubmatch(text, -1) {
-			modules = append(modules, strings.Split(m[1], ".")[0])
-		}
-		if contains(modules, "pytest") {
-			return "python3 -m pytest -q"
-		}
-		usesUnittest = usesUnittest || contains(modules, "unittest")
-		if pyTopLevelDef.MatchString(text) {
-			return "python3 -m pytest -q"
-		}
-	}
-	if usesUnittest {
-		directory := "."
-		if testsRoot != root {
-			directory = "tests"
-		}
-		return "python3 -m unittest discover -s " + directory + " -v"
-	}
-	return "python3 -m pytest -q"
-}
-
-func utf8Valid(b []byte) bool { return strings.ToValidUTF8(string(b), "�") == string(b) }
 
 // gitChangedFiles is the planner's fallback when no path was recorded.
 func gitChangedFiles(root string) []string {
@@ -606,26 +485,16 @@ func loadAriarc(start string) map[string]any {
 	}
 }
 
-var blockComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
-
 // stripJSONComments is ariarc._strip_comments: /* */ blocks, then // to the
 // end of the line unless it follows ":" or "https" (a URL).
 func stripJSONComments(text string) string {
-	text = blockComment.ReplaceAllString(text, "")
-	var out strings.Builder
-	for i := 0; i < len(text); {
-		if strings.HasPrefix(text[i:], "//") && !(i > 0 && text[i-1] == ':') && !strings.HasSuffix(text[:i], "https") {
-			end := strings.IndexByte(text[i:], '\n')
-			if end < 0 {
-				break
-			}
-			i += end
-			continue
-		}
-		out.WriteByte(text[i])
-		i++
+	var resp struct {
+		Text string `json:"text"`
 	}
-	return out.String()
+	if callVerifyAnalyze(map[string]any{"op": "strip-json-comments", "text": text}, &resp) {
+		return resp.Text
+	}
+	return text
 }
 
 // ── the gate ────────────────────────────────────────────────────────────────

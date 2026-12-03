@@ -552,9 +552,225 @@ pub fn handle_verify_analyze_cli(raw: &str) -> Result<String, String> {
             let cmd = req.get("command").and_then(|v| v.as_str()).unwrap_or("");
             json!({ "command": keep_collecting(cmd) })
         }
+        "strip-json-comments" => {
+            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            json!({ "text": strip_json_comments(text) })
+        }
+        "acceptance-report" => acceptance_report_text(&req),
         other => return Err(format!("Unknown verify-analyze op: {other}")),
     };
     serde_json::to_string(&out).map_err(|e| e.to_string())
+}
+
+fn block_comment_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?s)/\*.*?\*/").unwrap())
+}
+
+pub fn strip_json_comments(text: &str) -> String {
+    let cleaned = block_comment_re().replace_all(text, "");
+    let bytes = cleaned.as_bytes();
+    let mut out = String::with_capacity(cleaned.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"//")
+            && !(i > 0 && bytes[i - 1] == b':')
+            && !bytes[..i].ends_with(b"https")
+        {
+            if let Some(rel) = bytes[i..].iter().position(|&b| b == b'\n') {
+                i += rel;
+                continue;
+            }
+            break;
+        }
+        let ch = cleaned[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn backticked(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|s| format!("`{s}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn acceptance_report_text(req: &Value) -> Value {
+    let revision_status = req
+        .get("revision_status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let attempts_remaining = req
+        .get("attempts_remaining")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    let checks = req
+        .get("checks")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let str_field = |c: &Value, k: &str| -> String {
+        c.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    };
+    let bool_field =
+        |c: &Value, k: &str| -> bool { c.get(k).and_then(|v| v.as_bool()).unwrap_or(false) };
+    let int_field = |c: &Value, k: &str| -> i64 { c.get(k).and_then(|v| v.as_i64()).unwrap_or(0) };
+    let list_field = |c: &Value, k: &str| -> Vec<String> {
+        c.get(k)
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let not_run: Vec<&Value> = checks
+        .iter()
+        .filter(|c| !str_field(c, "unavailable").is_empty())
+        .collect();
+    let ran = checks
+        .iter()
+        .any(|c| str_field(c, "unavailable").is_empty());
+    let failures: Vec<&Value> = checks
+        .iter()
+        .filter(|c| !bool_field(c, "passed") && str_field(c, "unavailable").is_empty())
+        .collect();
+    let passed = revision_status != "changed_during_checks"
+        && revision_status != "unavailable"
+        && ran
+        && failures.is_empty();
+    let regressed = failures.iter().any(|c| !bool_field(c, "preexisting"));
+
+    let headline = if (revision_status == "changed_during_checks"
+        || revision_status == "unavailable")
+        && failures.is_empty()
+    {
+        "验收未确认：检查期间文件版本变化或无法取得安全的文件指纹".to_string()
+    } else if !ran {
+        if let Some(first) = not_run.first() {
+            format!(
+                "验收未执行：`{}` 无法运行（{}）",
+                str_field(first, "command"),
+                str_field(first, "unavailable")
+            )
+        } else {
+            "验收未执行：未推断出检查命令".to_string()
+        }
+    } else if passed {
+        let names: Vec<String> = checks
+            .iter()
+            .filter(|c| str_field(c, "unavailable").is_empty())
+            .map(|c| str_field(c, "command"))
+            .collect();
+        if !not_run.is_empty() {
+            let parts: Vec<String> = not_run
+                .iter()
+                .map(|c| {
+                    format!(
+                        "`{}` ({})",
+                        str_field(c, "command"),
+                        str_field(c, "unavailable")
+                    )
+                })
+                .collect();
+            format!(
+                "验收部分通过 ({})；未能运行：{}",
+                names.join(", "),
+                parts.join("; ")
+            )
+        } else {
+            format!("验收通过 ({})", names.join(", "))
+        }
+    } else {
+        let first = failures[0];
+        if !regressed {
+            format!(
+                "验收未通过，但失败在改动前就已存在：`{}` exit {}",
+                str_field(first, "command"),
+                int_field(first, "exit_code")
+            )
+        } else {
+            format!(
+                "验收失败：`{}` exit {}",
+                str_field(first, "command"),
+                int_field(first, "exit_code")
+            )
+        }
+    };
+
+    let repair_directive = if revision_status == "changed_during_checks"
+        || revision_status == "unavailable"
+    {
+        "文件内容在检查期间变化，或无法取得安全指纹；当前结果未验证。先重新读取工作区并确认变更，不要覆盖用户修改。保留原有权限与审批，通过正常验收流程重新检查。".to_string()
+    } else {
+        let mut blocks = vec![
+            "## 验收未通过 (Acceptance check failed)".to_string(),
+            String::new(),
+            "你声明任务已完成，但改动过的文件没有通过自动验收检查。以下是**实际执行**的命令和真实输出：".to_string(),
+            String::new(),
+        ];
+        for c in &failures {
+            if bool_field(c, "preexisting") {
+                continue;
+            }
+            blocks.push(format!(
+                "### `{}` → exit {}",
+                str_field(c, "command"),
+                int_field(c, "exit_code")
+            ));
+            let new_failures = list_field(c, "new_failures");
+            if !new_failures.is_empty() {
+                blocks.push(format!(
+                    "本次改动新引入的失败：{}",
+                    backticked(&new_failures)
+                ));
+            }
+            let old_failures = list_field(c, "old_failures");
+            if !old_failures.is_empty() {
+                blocks.push(format!(
+                    "以下失败在改动前就存在，与本任务无关，不要修改：{}",
+                    backticked(&old_failures)
+                ));
+            }
+            let err_text = str_field(c, "error");
+            if !err_text.is_empty() {
+                blocks.push(format!("（执行错误：{err_text}）"));
+            }
+            let body = trim_output(&str_field(c, "output"));
+            if !body.is_empty() {
+                blocks.push(format!("```\n{body}\n```"));
+            }
+            let anchors = failure_anchors(&str_field(c, "output"));
+            if !anchors.is_empty() {
+                blocks.push(format!("定位：{}", backticked(&anchors)));
+            }
+            blocks.push(String::new());
+        }
+        blocks.push("请依次：(1) 读出错位置的代码确认原因，(2) 用 `edit_file` 定点修补——不要整文件重写，(3) 修好后直接说明修了什么。修改后验收会自动重跑，你**不需要**自己调用验收命令。".to_string());
+        if attempts_remaining <= 0 {
+            blocks.push(
+                "注意：这是最后一次修复机会。若仍未通过，请如实说明失败原因，不要声称任务已完成。"
+                    .to_string(),
+            );
+        } else {
+            blocks.push(format!("剩余自动重试次数：{attempts_remaining}。"));
+        }
+        blocks.join("\n")
+    };
+
+    json!({
+        "ran": ran,
+        "passed": passed,
+        "regressed": regressed,
+        "headline": headline,
+        "repair_directive": repair_directive,
+    })
 }
 
 #[cfg(test)]
@@ -594,5 +810,29 @@ mod tests {
         assert_eq!(cmp["preexisting"], true);
         let anchors = failure_anchors("File \"a.py\", line 12\nsrc/main.go:34:5: err");
         assert_eq!(anchors, vec!["a.py:12", "src/main.go:34"]);
+    }
+
+    #[test]
+    fn test_strip_json_comments_and_acceptance_report() {
+        let stripped =
+            strip_json_comments("{\"a\": \"https://x.io/y\", // note\n/* block\n */ \"b\": 1}");
+        let parsed: Value = serde_json::from_str(&stripped).unwrap();
+        assert_eq!(parsed["a"], "https://x.io/y");
+        assert_eq!(parsed["b"], 1);
+
+        let report = acceptance_report_text(&json!({
+            "revision_status": "clean",
+            "attempts_remaining": 1,
+            "checks": [
+                {"command": "go test ./...", "passed": false, "exit_code": 1, "output": "main.go:10: boom", "new_failures": ["TestA"]}
+            ]
+        }));
+        assert_eq!(report["passed"], false);
+        assert_eq!(report["regressed"], true);
+        assert_eq!(report["headline"], "验收失败：`go test ./...` exit 1");
+        assert!(report["repair_directive"]
+            .as_str()
+            .unwrap()
+            .contains("剩余自动重试次数：1。"));
     }
 }
