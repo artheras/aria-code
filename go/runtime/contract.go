@@ -361,50 +361,56 @@ func (c *ChangeContract) Check(tool string, params map[string]any) ContractVerdi
 	}
 }
 
+func (c *ChangeContract) renderNative() (render, promptBlock string, ok bool) {
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return "", "", false
+	}
+	reqBody, err := json.Marshal(map[string]any{
+		"op":          "render",
+		"policy_file": policyFile,
+		"load_error":  c.loadError(),
+		"goal":        c.Goal,
+		"allow":       orEmpty(c.Allow),
+		"restrict":    orEmpty(c.Restrict),
+		"forbid":      orEmpty(c.Forbid),
+		"success":     orEmpty(c.Success),
+		"max_level":   c.MaxLevel,
+	})
+	if err != nil {
+		return "", "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "contract-check")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", "", false
+	}
+	var resp struct {
+		Render      string `json:"render"`
+		PromptBlock string `json:"prompt_block"`
+	}
+	if json.Unmarshal(out, &resp) != nil {
+		return "", "", false
+	}
+	return resp.Render, resp.PromptBlock, true
+}
+
 // Render is the contract as the model and the user read it.
 func (c *ChangeContract) Render() string {
-	lines := []string{"CHANGE CONTRACT"}
-	if reason := c.loadError(); reason != "" {
-		lines = append(lines, "", fmt.Sprintf("⚠ %s could not be read: %s", policyFile, reason),
-			"  Nothing may be changed until it is fixed; reading and verifying still work.")
+	if r, _, ok := c.renderNative(); ok {
+		return r
 	}
-	if c.Goal != "" {
-		lines = append(lines, "", "Goal", "  "+c.Goal)
-	}
-	lines = append(lines, "", "Allowed")
-	if len(c.Allow) == 0 {
-		lines = append(lines, "  ✓ modify files in the workspace")
-	}
-	for _, p := range c.Allow {
-		lines = append(lines, "  ✓ modify "+p)
-	}
-	var restricted []string
-	for _, p := range c.Restrict {
-		restricted = append(restricted, "  × modify "+p)
-	}
-	for _, name := range c.Forbid {
-		restricted = append(restricted, "  × "+name)
-	}
-	if c.MaxLevel < 4 {
-		restricted = append(restricted, fmt.Sprintf("  × actions above L%d (%s risk)", c.MaxLevel, levelNames[c.MaxLevel]))
-	}
-	if len(restricted) > 0 {
-		lines = append(append(lines, "", "Restricted"), restricted...)
-	}
-	if len(c.Success) > 0 {
-		lines = append(lines, "", "Success criteria")
-		for _, item := range c.Success {
-			lines = append(lines, "  ✓ "+item)
-		}
-	}
-	return strings.Join(lines, "\n")
+	return "CHANGE CONTRACT"
 }
 
 func (c *ChangeContract) PromptBlock() string {
-	return "[Change contract]\n" +
-		"This task runs under the contract below. The runtime refuses any tool call " +
-		"that breaks it, so plan inside it; if the task cannot be done within it, " +
-		"stop and say which rule is in the way.\n\n" + c.Render()
+	if _, p, ok := c.renderNative(); ok {
+		return p
+	}
+	return ""
 }
 
 // contractCommand answers `aria-runtime contract`: {"root", "goal", "calls":
