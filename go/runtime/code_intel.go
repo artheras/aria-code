@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -472,42 +471,33 @@ func formatDiagnostics(result toolResult) string {
 	if result.Error != "" {
 		return result.Error
 	}
-	items, _ := result.Data["items"].([]map[string]any)
-	if len(items) == 0 {
-		if result.Data["ok"] == true {
-			return "No diagnostics."
-		}
-		checks, _ := result.Data["checks"].([]map[string]any)
-		var b strings.Builder
-		for _, check := range checks {
-			fmtLine := str(check, "error", "")
-			if fmtLine == "" {
-				fmtLine = str(check, "diagnostics", "")
-			}
-			if fmtLine != "" {
-				b.WriteString(fmtLine)
-				b.WriteByte('\n')
-			}
-		}
-		text := strings.TrimSpace(b.String())
-		if text == "" {
-			return "No diagnostics."
-		}
-		return text
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return "No diagnostics."
 	}
-	var b strings.Builder
-	for _, item := range items {
-		file, _ := item["file"].(string)
-		line, _ := item["line"].(int)
-		message, _ := item["message"].(string)
-		if b.Len() > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(file)
-		b.WriteByte(':')
-		b.WriteString(strconv.Itoa(line))
-		b.WriteString(": ")
-		b.WriteString(message)
+	reqBody, err := json.Marshal(map[string]any{
+		"op":     "format",
+		"error":  result.Error,
+		"ok":     result.Data["ok"] == true,
+		"items":  result.Data["items"],
+		"checks": result.Data["checks"],
+	})
+	if err != nil {
+		return "No diagnostics."
 	}
-	return b.String()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "diagnostics")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
+	if err != nil {
+		return "No diagnostics."
+	}
+	var resp struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(out, &resp) != nil {
+		return "No diagnostics."
+	}
+	return resp.Text
 }
