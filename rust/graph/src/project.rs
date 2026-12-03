@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -11,6 +11,8 @@ use std::sync::OnceLock;
 
 const GRAPH_MIN_NAME: usize = 4;
 const GRAPH_MAX_DEFINING: usize = 3;
+const GRAPH_DEPTH: usize = 3;
+const GRAPH_HUB_FAN_OUT: usize = 20;
 const GRAPH_MAX_FILES: usize = 20_000;
 const GRAPH_MAX_FILE_BYTES: u64 = 1 << 20;
 
@@ -756,6 +758,230 @@ pub fn build_project_graph(root: &Path) -> Result<ProjectGraphPayload, String> {
         refs,
         mentions,
         services,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectImpactPayload {
+    pub targets: Vec<String>,
+    pub unresolved: Vec<String>,
+    pub direct: Vec<String>,
+    pub indirect: Vec<String>,
+    pub tests: Vec<String>,
+    pub services: Vec<String>,
+}
+
+fn test_path_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$",
+        )
+        .unwrap()
+    })
+}
+
+fn is_test_path(p: &str) -> bool {
+    test_path_re().is_match(&p.replace('\\', "/"))
+}
+
+fn resolve_target(root: &Path, files: &BTreeMap<String, ProjectFile>, target: &str) -> String {
+    let mut raw = target.trim().to_string();
+    let target_path = Path::new(&raw);
+    if target_path.is_absolute() {
+        let Ok(rel) = target_path.strip_prefix(root) else {
+            return String::new();
+        };
+        raw = rel.to_string_lossy().to_string();
+    }
+    raw = raw.replace('\\', "/");
+    let raw = raw.strip_prefix("./").unwrap_or(&raw);
+    if files.contains_key(raw) {
+        return raw.to_string();
+    }
+    let suffix = format!("/{raw}");
+    let matches: Vec<&String> = files.keys().filter(|p| p.ends_with(&suffix)).collect();
+    if matches.len() == 1 {
+        return matches[0].clone();
+    }
+    String::new()
+}
+
+fn service_of(services: &BTreeMap<String, String>, p: &str) -> String {
+    let mut best = String::new();
+    let mut best_len: isize = -1;
+    for (name, dir) in services {
+        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        if dir.is_empty() || p == dir || p.starts_with(&prefix) {
+            if (dir.len() as isize) > best_len {
+                best = name.clone();
+                best_len = dir.len() as isize;
+            }
+        }
+    }
+    best
+}
+
+pub fn compute_project_impact(
+    root: &Path,
+    targets: &[String],
+) -> Result<ProjectImpactPayload, String> {
+    let g = build_project_graph(root)?;
+    compute_project_impact_for_graph(root, &g, targets)
+}
+
+pub fn compute_project_impact_for_graph(
+    root: &Path,
+    g: &ProjectGraphPayload,
+    targets: &[String],
+) -> Result<ProjectImpactPayload, String> {
+    let mut importers: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (p, f) in &g.files {
+        for target in &f.imports {
+            importers
+                .entry(target.as_str())
+                .or_default()
+                .push(p.as_str());
+        }
+    }
+
+    let mut origin: HashSet<String> = HashSet::new();
+    let mut changed: HashSet<String> = HashSet::new();
+    let mut direct: HashSet<String> = HashSet::new();
+    let mut unresolved: Vec<String> = Vec::new();
+
+    for target in targets {
+        let resolved = resolve_target(root, &g.files, target);
+        if !resolved.is_empty() {
+            origin.insert(resolved.clone());
+            changed.insert(resolved.clone());
+            if let Some(imps) = importers.get(resolved.as_str()) {
+                for &u in imps {
+                    direct.insert(u.to_string());
+                }
+            }
+            if let Some(f) = g.files.get(&resolved) {
+                for s in &f.symbols {
+                    if !s.parent.is_empty() {
+                        continue;
+                    }
+                    if g.defs.get(&s.name).is_some_and(|d| d.contains(&resolved)) {
+                        if let Some(users) = g.refs.get(&s.name) {
+                            for u in users {
+                                direct.insert(u.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            direct.remove(&resolved);
+            continue;
+        }
+
+        let parts: Vec<&str> = target.split('.').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            unresolved.push(target.clone());
+            continue;
+        }
+        let last = parts[parts.len() - 1];
+        let mut defining: HashSet<String> = g
+            .defs
+            .get(last)
+            .map(|v| v.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut users: HashSet<String> = g
+            .refs
+            .get(last)
+            .map(|v| v.iter().cloned().collect())
+            .unwrap_or_default();
+        for &outer in &parts[..parts.len() - 1] {
+            let outer_refs: HashSet<&String> = g
+                .refs
+                .get(outer)
+                .map(|v| v.iter().collect())
+                .unwrap_or_default();
+            users.retain(|u| outer_refs.contains(u));
+            if let Some(outer_defs) = g.defs.get(outer) {
+                let outer_def_set: HashSet<&String> = outer_defs.iter().collect();
+                if !outer_def_set.is_empty() {
+                    defining.retain(|d| outer_def_set.contains(d));
+                }
+            }
+        }
+        if defining.is_empty() && users.is_empty() {
+            unresolved.push(target.clone());
+            continue;
+        }
+        origin.extend(defining);
+        direct.extend(users);
+    }
+
+    for o in &origin {
+        direct.remove(o);
+    }
+
+    let mut frontier: VecDeque<(String, usize)> = VecDeque::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    for p in &direct {
+        frontier.push_back((p.clone(), 1));
+        visited.insert(p.clone());
+    }
+    for p in &changed {
+        frontier.push_back((p.clone(), 1));
+    }
+    for p in &origin {
+        visited.insert(p.clone());
+    }
+
+    let mut indirect: HashSet<String> = HashSet::new();
+    while let Some((p, depth)) = frontier.pop_front() {
+        let is_hub = posix_base(&p) == "__init__.py"
+            || g.files
+                .get(&p)
+                .is_some_and(|f| f.imports.len() > GRAPH_HUB_FAN_OUT);
+        if depth > GRAPH_DEPTH || (!changed.contains(&p) && is_hub) {
+            continue;
+        }
+        if let Some(parents) = importers.get(p.as_str()) {
+            for &parent in parents {
+                if visited.insert(parent.to_string()) {
+                    indirect.insert(parent.to_string());
+                    frontier.push_back((parent.to_string(), depth + 1));
+                }
+            }
+        }
+    }
+
+    for p in &direct {
+        indirect.remove(p);
+    }
+
+    let mut tests_set: BTreeSet<String> = BTreeSet::new();
+    let mut services_set: BTreeSet<String> = BTreeSet::new();
+    for set in [&origin, &direct, &indirect] {
+        for p in set {
+            if is_test_path(p) && !origin.contains(p) {
+                tests_set.insert(p.clone());
+            }
+            let svc = service_of(&g.services, p);
+            if !svc.is_empty() {
+                services_set.insert(svc);
+            }
+        }
+    }
+
+    let mut direct_vec: Vec<String> = direct.into_iter().collect();
+    direct_vec.sort();
+    let mut indirect_vec: Vec<String> = indirect.into_iter().collect();
+    indirect_vec.sort();
+
+    Ok(ProjectImpactPayload {
+        targets: targets.to_vec(),
+        unresolved,
+        direct: direct_vec,
+        indirect: indirect_vec,
+        tests: tests_set.into_iter().collect(),
+        services: services_set.into_iter().collect(),
     })
 }
 

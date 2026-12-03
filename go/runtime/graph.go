@@ -20,11 +20,6 @@ import (
 	"time"
 )
 
-const (
-	graphDepth     = 3
-	graphHubFanOut = 20
-)
-
 var graphSkipDirs = map[string]bool{".git": true, "node_modules": true, "target": true, "dist": true, "build": true, ".venv": true, "venv": true, "__pycache__": true, ".mypy_cache": true, ".next": true, "vendor": true}
 
 type graphSymbol struct {
@@ -77,21 +72,72 @@ func graphLanguageOf(p string) string {
 	return ""
 }
 
+type nativeProjectSymbolPayload struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	Parent string `json:"parent"`
+	Line   int    `json:"line"`
+}
+
+type nativeProjectFilePayload struct {
+	Language string                       `json:"language"`
+	Imports  []string                     `json:"imports"`
+	Symbols  []nativeProjectSymbolPayload `json:"symbols"`
+}
+
 type nativeProjectGraphPayload struct {
-	Files map[string]struct {
-		Language string   `json:"language"`
-		Imports  []string `json:"imports"`
-		Symbols  []struct {
-			Name   string `json:"name"`
-			Kind   string `json:"kind"`
-			Parent string `json:"parent"`
-			Line   int    `json:"line"`
-		} `json:"symbols"`
-	} `json:"files"`
-	Defs     map[string][]string `json:"defs"`
-	Refs     map[string][]string `json:"refs"`
-	Mentions map[string][]string `json:"mentions"`
-	Services map[string]string   `json:"services"`
+	Files    map[string]nativeProjectFilePayload `json:"files"`
+	Defs     map[string][]string                 `json:"defs"`
+	Refs     map[string][]string                 `json:"refs"`
+	Mentions map[string][]string                 `json:"mentions"`
+	Services map[string]string                   `json:"services"`
+}
+
+func (g *projectGraph) toNativePayload() nativeProjectGraphPayload {
+	files := make(map[string]nativeProjectFilePayload, len(g.files))
+	for p, f := range g.files {
+		syms := make([]nativeProjectSymbolPayload, 0, len(f.symbols))
+		for _, s := range f.symbols {
+			syms = append(syms, nativeProjectSymbolPayload{
+				Name:   s.name,
+				Kind:   s.kind,
+				Parent: s.parent,
+				Line:   s.line,
+			})
+		}
+		imports := f.imports
+		if imports == nil {
+			imports = []string{}
+		}
+		files[p] = nativeProjectFilePayload{
+			Language: f.language,
+			Imports:  imports,
+			Symbols:  syms,
+		}
+	}
+	defs := g.defs
+	if defs == nil {
+		defs = map[string][]string{}
+	}
+	refs := g.refs
+	if refs == nil {
+		refs = map[string][]string{}
+	}
+	mentions := g.mentions
+	if mentions == nil {
+		mentions = map[string][]string{}
+	}
+	services := g.services
+	if services == nil {
+		services = map[string]string{}
+	}
+	return nativeProjectGraphPayload{
+		Files:    files,
+		Defs:     defs,
+		Refs:     refs,
+		Mentions: mentions,
+		Services: services,
+	}
 }
 
 func findGraphNativeBinary() string {
@@ -192,32 +238,6 @@ func buildProjectGraph(ctx context.Context, root string) (*projectGraph, error) 
 	return g, nil
 }
 
-func (g *projectGraph) importers() map[string][]string {
-	reverse := map[string][]string{}
-	for p, f := range g.files {
-		for _, target := range f.imports {
-			reverse[target] = append(reverse[target], p)
-		}
-	}
-	return reverse
-}
-
-func (g *projectGraph) serviceOf(p string) string {
-	best, bestLen := "", -1
-	for name, dir := range g.services {
-		if dir == "" || p == dir || strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/") {
-			if len(dir) > bestLen {
-				best, bestLen = name, len(dir)
-			}
-		}
-	}
-	return best
-}
-
-func (g *projectGraph) isHub(p string) bool {
-	return path.Base(p) == "__init__.py" || len(g.files[p].imports) > graphHubFanOut
-}
-
 func graphSetOf(items []string) map[string]bool {
 	out := map[string]bool{}
 	for _, item := range items {
@@ -226,166 +246,55 @@ func graphSetOf(items []string) map[string]bool {
 	return out
 }
 
-// symbolUsers are (defining files, mentioning files) for name or
-// Class.method.
-func (g *projectGraph) symbolUsers(dotted string) (map[string]bool, map[string]bool) {
-	parts := []string{}
-	for _, part := range strings.Split(dotted, ".") {
-		if part != "" {
-			parts = append(parts, part)
-		}
-	}
-	if len(parts) == 0 {
-		return nil, nil
-	}
-	last := parts[len(parts)-1]
-	defining, users := graphSetOf(g.defs[last]), graphSetOf(g.refs[last])
-	for _, outer := range parts[:len(parts)-1] {
-		outerRefs := graphSetOf(g.refs[outer])
-		for u := range users {
-			if !outerRefs[u] {
-				delete(users, u)
-			}
-		}
-		if outerDefs := graphSetOf(g.defs[outer]); len(outerDefs) > 0 {
-			for d := range defining {
-				if !outerDefs[d] {
-					delete(defining, d)
-				}
-			}
-		}
-	}
-	return defining, users
-}
-
-func (g *projectGraph) fileUsers(p string, importers map[string][]string) map[string]bool {
-	users := graphSetOf(importers[p])
-	for _, s := range g.files[p].symbols {
-		if s.parent != "" {
-			continue // a method is reached through its type
-		}
-		if contains(g.defs[s.name], p) {
-			for _, u := range g.refs[s.name] {
-				users[u] = true
-			}
-		}
-	}
-	delete(users, p)
-	return users
-}
-
-func (g *projectGraph) resolveTarget(target string) string {
-	raw := strings.TrimSpace(target)
-	if filepath.IsAbs(raw) {
-		rel, err := filepath.Rel(g.root, raw)
-		if err != nil || strings.HasPrefix(rel, "..") {
-			return ""
-		}
-		raw = rel
-	}
-	raw = strings.TrimPrefix(filepath.ToSlash(raw), "./")
-	if _, ok := g.files[raw]; ok {
-		return raw
-	}
-	var matches []string
-	for p := range g.files {
-		if strings.HasSuffix(p, "/"+raw) {
-			matches = append(matches, p)
-		}
-	}
-	if len(matches) == 1 {
-		return matches[0]
-	}
-	return ""
-}
-
 type graphImpact struct {
-	targets, unresolved, direct, indirect, tests, services []string
+	targets    []string
+	unresolved []string
+	direct     []string
+	indirect   []string
+	tests      []string
+	services   []string
+}
+
+type nativeProjectImpactPayload struct {
+	Targets    []string `json:"targets"`
+	Unresolved []string `json:"unresolved"`
+	Direct     []string `json:"direct"`
+	Indirect   []string `json:"indirect"`
+	Tests      []string `json:"tests"`
+	Services   []string `json:"services"`
 }
 
 func (g *projectGraph) impact(targets []string) graphImpact {
 	result := graphImpact{targets: targets}
-	origin, changed, direct := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	importers := g.importers()
-	for _, target := range targets {
-		if p := g.resolveTarget(target); p != "" {
-			origin[p], changed[p] = true, true
-			for u := range g.fileUsers(p, importers) {
-				direct[u] = true
-			}
-			continue
-		}
-		// Importing the file that defines a symbol is not using it: only
-		// files naming it are affected, and the walk starts from them.
-		defining, users := g.symbolUsers(target)
-		if len(defining) == 0 && len(users) == 0 {
-			result.unresolved = append(result.unresolved, target)
-			continue
-		}
-		for d := range defining {
-			origin[d] = true
-		}
-		for u := range users {
-			direct[u] = true
-		}
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return result
 	}
-	for o := range origin {
-		delete(direct, o)
+	reqBody, err := json.Marshal(map[string]any{
+		"targets": targets,
+		"graph":   g.toNativePayload(),
+	})
+	if err != nil {
+		return result
 	}
-	type step struct {
-		path  string
-		depth int
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-C", g.root, "index", "project-impact")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
+	if err != nil {
+		return result
 	}
-	var frontier []step
-	visited := map[string]bool{}
-	for p := range direct {
-		frontier, visited[p] = append(frontier, step{p, 1}), true
+	var raw nativeProjectImpactPayload
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return result
 	}
-	for p := range changed {
-		frontier = append(frontier, step{p, 1})
-	}
-	for p := range origin {
-		visited[p] = true
-	}
-	indirect := map[string]bool{}
-	for len(frontier) > 0 {
-		s := frontier[0]
-		frontier = frontier[1:]
-		if s.depth > graphDepth || (!changed[s.path] && g.isHub(s.path)) {
-			continue
-		}
-		for _, parent := range importers[s.path] {
-			if !visited[parent] {
-				visited[parent], indirect[parent] = true, true
-				frontier = append(frontier, step{parent, s.depth + 1})
-			}
-		}
-	}
-	sorted := func(m map[string]bool) []string {
-		out := make([]string, 0, len(m))
-		for k := range m {
-			out = append(out, k)
-		}
-		sort.Strings(out)
-		return out
-	}
-	for p := range direct {
-		delete(indirect, p)
-	}
-	result.direct, result.indirect = sorted(direct), sorted(indirect)
-	services := map[string]bool{}
-	for _, set := range []map[string]bool{origin, direct, indirect} {
-		for p := range set {
-			if isTestPath(p) && !origin[p] {
-				result.tests = appendNew(result.tests, p)
-			}
-			if s := g.serviceOf(p); s != "" {
-				services[s] = true
-			}
-		}
-	}
-	sort.Strings(result.tests)
-	result.services = sorted(services)
+	result.targets = raw.Targets
+	result.unresolved = raw.Unresolved
+	result.direct = raw.Direct
+	result.indirect = raw.Indirect
+	result.tests = raw.Tests
+	result.services = raw.Services
 	return result
 }
 
