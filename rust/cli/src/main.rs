@@ -3,6 +3,7 @@ mod completions;
 mod engine;
 mod frontend;
 mod render;
+mod risk;
 mod runtime;
 mod sessions;
 mod state;
@@ -98,6 +99,7 @@ enum IndexKind {
     Impact,
     ProjectGraph,
     ProjectImpact,
+    DeliverySymbols,
 }
 
 #[derive(Debug)]
@@ -165,6 +167,7 @@ enum Mode {
     Physical(Vec<String>),
     Version,
     Index(IndexKind),
+    Risk,
     Run(Vec<OsString>),
     Chat {
         args: Vec<OsString>,
@@ -322,8 +325,9 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                         Some("impact") => IndexKind::Impact,
                         Some("project-graph") => IndexKind::ProjectGraph,
                         Some("project-impact") => IndexKind::ProjectImpact,
+                        Some("delivery-symbols") => IndexKind::DeliverySymbols,
                         _ => return Err(
-                            "index requires a subcommand: imports, symbols, changes, find-symbol, impact, project-graph or project-impact"
+                            "index requires a subcommand: imports, symbols, changes, find-symbol, impact, project-graph, project-impact or delivery-symbols"
                                 .into(),
                         ),
                     };
@@ -331,6 +335,12 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("index reads its request from stdin".into());
                 }
                 break Mode::Index(kind);
+            }
+            Some("risk") => {
+                if args.next().is_some() {
+                    return Err("risk reads its request from stdin".into());
+                }
+                break Mode::Risk;
             }
             Some("run") => {
                 let mut rest: Vec<_> = args.collect();
@@ -1365,8 +1375,27 @@ fn run(options: Options) -> Result<i32, String> {
                     };
                     serde_json::to_string(&res)
                 }
+                IndexKind::DeliverySymbols => {
+                    let req: aria_graph::delivery::DeliverySymbolsRequest =
+                        serde_json::from_str(&raw).map_err(invalid)?;
+                    let res = aria_graph::delivery::symbol_changes(&req);
+                    serde_json::to_string(&res)
+                }
             }
             .map_err(|e| e.to_string())?;
+            println!("{out}");
+            Ok(0)
+        }
+        Mode::Risk => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("Risk request: {e}"))?;
+            if raw.len() > 1024 * 1024 {
+                return Err("Risk request exceeds 1 MiB".into());
+            }
+            let out = risk::handle_risk_cli(&raw)?;
             println!("{out}");
             Ok(0)
         }
