@@ -340,6 +340,61 @@ pub fn run_language_checks(workspace: &Path, language: &str, rel: &str) -> Vec<V
         .collect()
 }
 
+pub fn format_diagnostics(req: &Value) -> String {
+    let err = req.get("error").and_then(|v| v.as_str()).unwrap_or("");
+    if !err.is_empty() {
+        return err.to_string();
+    }
+    let items = req
+        .get("items")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if items.is_empty() {
+        if req.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+            return "No diagnostics.".to_string();
+        }
+        let checks = req
+            .get("checks")
+            .and_then(|v| v.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut lines = Vec::new();
+        for check in checks {
+            let line = check
+                .get("error")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    check
+                        .get("diagnostics")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or("");
+            if !line.is_empty() {
+                lines.push(line);
+            }
+        }
+        let text = lines.join("\n");
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return "No diagnostics.".to_string();
+        }
+        return trimmed.to_string();
+    }
+    items
+        .iter()
+        .map(|item| {
+            let file = item.get("file").and_then(|v| v.as_str()).unwrap_or("");
+            let line = item.get("line").and_then(|v| v.as_i64()).unwrap_or(0);
+            let message = item.get("message").and_then(|v| v.as_str()).unwrap_or("");
+            format!("{file}:{line}: {message}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn handle_diagnostics_cli(workspace: &Path, raw: &str) -> Result<String, String> {
     let req: Value =
         serde_json::from_str(raw).map_err(|e| format!("Invalid diagnostics JSON: {e}"))?;
@@ -350,6 +405,10 @@ pub fn handle_diagnostics_cli(workspace: &Path, raw: &str) -> Result<String, Str
         let fallback = req.get("fallback").and_then(|v| v.as_str()).unwrap_or("");
         let items = diagnostic_items(cmd, text, fallback);
         return serde_json::to_string(&items).map_err(|e| e.to_string());
+    }
+    if op == "format" {
+        return serde_json::to_string(&json!({ "text": format_diagnostics(&req) }))
+            .map_err(|e| e.to_string());
     }
     let language = req.get("language").and_then(|v| v.as_str()).unwrap_or("");
     let rel = req.get("rel").and_then(|v| v.as_str()).unwrap_or("");
@@ -375,5 +434,28 @@ mod tests {
         );
         assert_eq!(tsc.len(), 1);
         assert_eq!(tsc[0]["line"], 12);
+    }
+
+    #[test]
+    fn test_format_diagnostics() {
+        assert_eq!(format_diagnostics(&json!({"error": "boom"})), "boom");
+        assert_eq!(
+            format_diagnostics(&json!({"ok": true, "items": []})),
+            "No diagnostics."
+        );
+        assert_eq!(
+            format_diagnostics(&json!({
+                "items": [{"file": "a.go", "line": 7, "message": "unused"}]
+            })),
+            "a.go:7: unused"
+        );
+        assert_eq!(
+            format_diagnostics(&json!({
+                "ok": false,
+                "items": [],
+                "checks": [{"diagnostics": "vet failed"}]
+            })),
+            "vet failed"
+        );
     }
 }
