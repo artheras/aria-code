@@ -117,7 +117,7 @@ func TestReviewUsesTheIsolatedReviewer(t *testing.T) {
 		!strings.Contains(out, "Outside this change") {
 		t.Fatal(out, err)
 	}
-	if !strings.HasPrefix(system, reviewRubric) || !strings.Contains(system, "AGENTS.md:\nNever log tokens.") || tools != nil {
+	if !strings.HasPrefix(system, "You review one code change for the engineer who wrote it.") || !strings.Contains(system, "AGENTS.md:\nNever log tokens.") || tools != nil {
 		t.Fatal("reviewer not isolated or rules missing", system, tools)
 	}
 	// Untracked files are reviewed by content, not listed by name.

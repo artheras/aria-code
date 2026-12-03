@@ -310,64 +310,29 @@ func projectReviewRules(root string) string {
 	return ""
 }
 
-const reviewRubric = `You review one code change for the engineer who wrote it. Report only problems they would want to fix before merging.
-
-What counts as a finding:
-- It changes behaviour for the worse: a wrong result, a crash, lost or leaked data, a security hole, a serious slowdown, or code that will clearly be hard to maintain.
-- It was introduced by this change. Problems that were already there are out of scope.
-- It is specific: one problem, one place, one fix. Say which inputs, settings or environments trigger it; if it depends on them, say so in the first sentence.
-- It is shown, not guessed. "This might affect X" is not a finding unless you can point to the code in X that breaks.
-- It is not an obvious, deliberate choice by the author.
-
-What does not: style, naming, formatting, typos and missing comments, unless a documented project rule requires them.
-
-Priorities, at the start of each title:
-[P0] blocks a release or breaks the main path for everyone, whatever the input.
-[P1] urgent: fix in the next cycle.
-[P2] normal: fix when convenient.
-[P3] minor.
-
-Each finding: a title of at most 80 characters that names the problem; a body of one short paragraph saying why it is wrong and when it happens; at most three lines of code, in backticks; the narrowest line range (new-side line numbers of the change, no more than about ten lines); and a confidence from 0 to 1. List every qualifying problem — and none when there are none. A short empty review is better than padding.
-
-Then give an overall verdict: "patch is correct" when existing code and tests will keep working and nothing above P3 is wrong, otherwise "patch is incorrect", with a one-to-three sentence explanation and a confidence.
-
-Respond with JSON only, no prose and no code fences, in exactly this shape:
-{"findings": [{"title": "[P1] ...", "body": "...", "confidence_score": 0.8, "priority": 1,
-  "code_location": {"file_path": "path/relative/to/repo", "line_range": {"start": 10, "end": 12}}}],
- "overall_correctness": "patch is correct" | "patch is incorrect",
- "overall_explanation": "...",
- "overall_confidence_score": 0.8}`
-
-func reviewLangZH(lang string) bool { return strings.HasPrefix(strings.ToLower(lang), "zh") }
-
 // buildCodeReview is the reviewer's whole world: rubric, project rules, the change.
 func buildCodeReview(in codeReviewInput, lang, rules string) (system, user string) {
-	system = reviewRubric + "\n\n"
-	if reviewLangZH(lang) {
-		system += "标题、正文和总体说明用简体中文书写；JSON 字段名和优先级标签保持英文。"
-	} else {
-		system += "Write titles, bodies and the explanation in English."
+	var resp struct {
+		System string `json:"system"`
+		User   string `json:"user"`
 	}
-	if rules != "" {
-		system += "\n\nThis project's own guidance follows. It overrides the defaults above where they conflict; when a finding rests on it, cite the file.\n\n" + rules
+	if callReviewParse(map[string]any{
+		"op":           "build",
+		"lang":         lang,
+		"rules":        rules,
+		"target":       in.target.describe(),
+		"target_kind":  in.target.kind,
+		"commit_title": in.commitTitle,
+		"base_sha":     in.baseSHA,
+		"files":        orEmpty(in.files),
+		"added":        in.added,
+		"removed":      in.removed,
+		"omitted":      orEmpty(in.omitted),
+		"diff":         in.diff,
+	}, &resp) {
+		return resp.System, resp.User
 	}
-	parts := []string{"Review target: " + in.target.describe() + "."}
-	if in.commitTitle != "" {
-		parts = append(parts, fmt.Sprintf("Commit title: %q.", in.commitTitle))
-	}
-	if in.baseSHA != "" && in.target.kind == "base" {
-		parts = append(parts, "Merge base: "+in.baseSHA+".")
-	}
-	files := strings.Join(in.files, ", ")
-	if files == "" {
-		files = "(none)"
-	}
-	parts = append(parts, fmt.Sprintf("Files: %s (+%d -%d).", files, in.added, in.removed))
-	if len(in.omitted) > 0 {
-		parts = append(parts, "The change was too large to show whole. These files were NOT shown and must not be reviewed or guessed about: "+strings.Join(in.omitted, ", ")+".")
-	}
-	parts = append(parts, "The change:\n"+in.diff)
-	return system, strings.Join(parts, "\n\n")
+	return "", in.diff
 }
 
 type codeReviewFinding struct {

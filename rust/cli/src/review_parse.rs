@@ -422,6 +422,93 @@ pub fn render_code_review(req: &Value) -> String {
     lines.join("\n")
 }
 
+const REVIEW_RUBRIC: &str = "You review one code change for the engineer who wrote it. Report only problems they would want to fix before merging.\n\n\
+What counts as a finding:\n\
+- It changes behaviour for the worse: a wrong result, a crash, lost or leaked data, a security hole, a serious slowdown, or code that will clearly be hard to maintain.\n\
+- It was introduced by this change. Problems that were already there are out of scope.\n\
+- It is specific: one problem, one place, one fix. Say which inputs, settings or environments trigger it; if it depends on them, say so in the first sentence.\n\
+- It is shown, not guessed. \"This might affect X\" is not a finding unless you can point to the code in X that breaks.\n\
+- It is not an obvious, deliberate choice by the author.\n\n\
+What does not: style, naming, formatting, typos and missing comments, unless a documented project rule requires them.\n\n\
+Priorities, at the start of each title:\n\
+[P0] blocks a release or breaks the main path for everyone, whatever the input.\n\
+[P1] urgent: fix in the next cycle.\n\
+[P2] normal: fix when convenient.\n\
+[P3] minor.\n\n\
+Each finding: a title of at most 80 characters that names the problem; a body of one short paragraph saying why it is wrong and when it happens; at most three lines of code, in backticks; the narrowest line range (new-side line numbers of the change, no more than about ten lines); and a confidence from 0 to 1. List every qualifying problem — and none when there are none. A short empty review is better than padding.\n\n\
+Then give an overall verdict: \"patch is correct\" when existing code and tests will keep working and nothing above P3 is wrong, otherwise \"patch is incorrect\", with a one-to-three sentence explanation and a confidence.\n\n\
+Respond with JSON only, no prose and no code fences, in exactly this shape:\n\
+{\"findings\": [{\"title\": \"[P1] ...\", \"body\": \"...\", \"confidence_score\": 0.8, \"priority\": 1,\n  \
+\"code_location\": {\"file_path\": \"path/relative/to/repo\", \"line_range\": {\"start\": 10, \"end\": 12}}}],\n \
+\"overall_correctness\": \"patch is correct\" | \"patch is incorrect\",\n \
+\"overall_explanation\": \"...\",\n \
+\"overall_confidence_score\": 0.8}";
+
+pub fn build_code_review(req: &Value) -> Value {
+    let lang = req.get("lang").and_then(|v| v.as_str()).unwrap_or("");
+    let rules = req.get("rules").and_then(|v| v.as_str()).unwrap_or("");
+    let mut system = format!("{REVIEW_RUBRIC}\n\n");
+    if lang.to_ascii_lowercase().starts_with("zh") {
+        system.push_str("标题、正文和总体说明用简体中文书写；JSON 字段名和优先级标签保持英文。");
+    } else {
+        system.push_str("Write titles, bodies and the explanation in English.");
+    }
+    if !rules.is_empty() {
+        system.push_str("\n\nThis project's own guidance follows. It overrides the defaults above where they conflict; when a finding rests on it, cite the file.\n\n");
+        system.push_str(rules);
+    }
+
+    let target = req.get("target").and_then(|v| v.as_str()).unwrap_or("");
+    let target_kind = req
+        .get("target_kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let commit_title = req
+        .get("commit_title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let base_sha = req.get("base_sha").and_then(|v| v.as_str()).unwrap_or("");
+    let added = req.get("added").and_then(|v| v.as_i64()).unwrap_or(0);
+    let removed = req.get("removed").and_then(|v| v.as_i64()).unwrap_or(0);
+    let diff = req.get("diff").and_then(|v| v.as_str()).unwrap_or("");
+    let files: Vec<&str> = req
+        .get("files")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let omitted: Vec<&str> = req
+        .get("omitted")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+
+    let mut parts = vec![format!("Review target: {target}.")];
+    if !commit_title.is_empty() {
+        parts.push(format!("Commit title: {commit_title:?}."));
+    }
+    if !base_sha.is_empty() && target_kind == "base" {
+        parts.push(format!("Merge base: {base_sha}."));
+    }
+    let files_str = if files.is_empty() {
+        "(none)".to_string()
+    } else {
+        files.join(", ")
+    };
+    parts.push(format!("Files: {files_str} (+{added} -{removed})."));
+    if !omitted.is_empty() {
+        parts.push(format!(
+            "The change was too large to show whole. These files were NOT shown and must not be reviewed or guessed about: {}.",
+            omitted.join(", ")
+        ));
+    }
+    parts.push(format!("The change:\n{diff}"));
+
+    json!({
+        "system": system,
+        "user": parts.join("\n\n"),
+    })
+}
+
 pub fn handle_review_parse_cli(raw: &str) -> Result<String, String> {
     let req: Value =
         serde_json::from_str(raw).map_err(|e| format!("Invalid review-parse JSON: {e}"))?;
@@ -450,6 +537,7 @@ pub fn handle_review_parse_cli(raw: &str) -> Result<String, String> {
             parse_code_review(text, root, has_input, hunks)
         }
         "render" => json!({ "text": render_code_review(&req) }),
+        "build" => build_code_review(&req),
         other => return Err(format!("Unknown review-parse op: {other}")),
     };
     serde_json::to_string(&out).map_err(|e| e.to_string())
@@ -489,5 +577,26 @@ mod tests {
         assert!(rendered.starts_with("Review · working tree\nNeeds changes · confidence 0.85"));
         assert!(rendered.contains("1. [P1] Bug  a.py:1-2  (0.90)"));
         assert!(rendered.contains("Not reviewed (too large to include): big.lock"));
+
+        let built = build_code_review(&json!({
+            "lang": "zh",
+            "rules": "AGENTS.md:\nCheck nil.",
+            "target": "working tree",
+            "target_kind": "uncommitted",
+            "files": ["a.py"],
+            "added": 1,
+            "removed": 0,
+            "omitted": ["big.lock"],
+            "diff": diff,
+        }));
+        assert!(built["system"]
+            .as_str()
+            .unwrap()
+            .contains("标题、正文和总体说明用简体中文书写"));
+        assert!(built["system"].as_str().unwrap().contains("AGENTS.md:"));
+        assert!(built["user"]
+            .as_str()
+            .unwrap()
+            .contains("Files: a.py (+1 -0)."));
     }
 }
