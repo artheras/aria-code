@@ -172,6 +172,7 @@ enum Mode {
     Index(IndexKind),
     Risk,
     VerifyPlan,
+    VerifyAnalyze,
     Diagnostics,
     ContractCheck,
     Run(Vec<OsString>),
@@ -353,6 +354,12 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("verify-plan reads its request from stdin".into());
                 }
                 break Mode::VerifyPlan;
+            }
+            Some("verify-analyze") => {
+                if args.next().is_some() {
+                    return Err("verify-analyze reads its request from stdin".into());
+                }
+                break Mode::VerifyAnalyze;
             }
             Some("diagnostics") => {
                 if args.next().is_some() {
@@ -1451,6 +1458,19 @@ fn run(options: Options) -> Result<i32, String> {
                 "{}",
                 serde_json::to_string(&out).map_err(|e| e.to_string())?
             );
+            Ok(0)
+        }
+        Mode::VerifyAnalyze => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("VerifyAnalyze request: {e}"))?;
+            if raw.len() > 1024 * 1024 {
+                return Err("VerifyAnalyze request exceeds 1 MiB".into());
+            }
+            let out = verify::handle_verify_analyze_cli(&raw)?;
+            println!("{out}");
             Ok(0)
         }
         Mode::Diagnostics => {
