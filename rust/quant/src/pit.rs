@@ -20,29 +20,9 @@ pub struct PitCheckResult {
     pub reasons: Vec<String>,
 }
 
-/// Normalize ISO-8601 timestamp/date strings to comparable UTC YYYY-MM-DDTHH:MM:SS form.
-fn normalize_iso_timestamp(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.len() == 10 && trimmed.as_bytes().get(4) == Some(&b'-') {
-        return Some(format!("{}T00:00:00", trimmed));
-    }
-    let cleaned = trimmed.trim_end_matches('Z').replace(' ', "T");
-    // Strip fractional seconds or timezone offset if present for simple UTC comparison.
-    let base = cleaned
-        .split('.')
-        .next()
-        .unwrap_or(&cleaned)
-        .split('+')
-        .next()
-        .unwrap_or(&cleaned);
-    if base.len() >= 19 {
-        Some(base[..19].to_string())
-    } else {
-        Some(base.to_string())
-    }
+/// Require an explicit UTC offset; date-only/naive values cannot establish availability.
+fn parse_timestamp(raw: &str) -> Option<time::OffsetDateTime> {
+    time::OffsetDateTime::parse(raw.trim(), &time::format_description::well_known::Rfc3339).ok()
 }
 
 /// Point-in-Time & data quality gate for research/backtest consumers.
@@ -58,17 +38,25 @@ pub fn validate_point_in_time(req: &PitCheckRequest) -> PitCheckResult {
         }
     }
 
-    if let (Some(avail_raw), Some(as_of_raw)) = (&req.available_at, &req.as_of) {
-        if let (Some(avail_norm), Some(as_of_norm)) = (
-            normalize_iso_timestamp(avail_raw),
-            normalize_iso_timestamp(as_of_raw),
-        ) {
-            if avail_norm > as_of_norm {
-                reasons.push(format!(
-                    "lookahead_leakage: available_at ({}) > as_of ({})",
-                    avail_raw, as_of_raw
-                ));
+    let parse_required = |value: &Option<String>, name: &str, reasons: &mut Vec<String>| match value
+    {
+        None => {
+            reasons.push(format!("missing_{}", name));
+            None
+        }
+        Some(raw) => match parse_timestamp(raw) {
+            Some(timestamp) => Some(timestamp),
+            None => {
+                reasons.push(format!("invalid_{}", name));
+                None
             }
+        },
+    };
+    let available = parse_required(&req.available_at, "available_at", &mut reasons);
+    let as_of = parse_required(&req.as_of, "as_of", &mut reasons);
+    if let (Some(available), Some(as_of)) = (available, as_of) {
+        if available > as_of {
+            reasons.push("lookahead_leakage: available_at > as_of".to_string());
         }
     }
 
@@ -84,5 +72,71 @@ pub fn validate_point_in_time(req: &PitCheckRequest) -> PitCheckResult {
         passed: reasons.is_empty(),
         quality_status: quality_status.to_string(),
         reasons,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn check(available: Option<&str>, as_of: Option<&str>) -> PitCheckResult {
+        validate_point_in_time(&PitCheckRequest {
+            kind: "quote".into(),
+            success: true,
+            price: Some(100.0),
+            available_at: available.map(str::to_owned),
+            as_of: as_of.map(str::to_owned),
+            stale: false,
+            missing_fields: vec![],
+        })
+    }
+    #[test]
+    fn offsets_compare_actual_instants() {
+        assert!(
+            !check(
+                Some("2026-12-03T09:00:00-05:00"),
+                Some("2026-12-03T13:00:00Z")
+            )
+            .passed
+        );
+        assert!(
+            check(
+                Some("2026-12-03T09:00:00-05:00"),
+                Some("2026-12-03T14:00:00Z")
+            )
+            .passed
+        );
+        assert!(
+            check(
+                Some("2026-12-04T01:00:00+08:00"),
+                Some("2026-12-03T18:00:00Z")
+            )
+            .passed
+        );
+    }
+    #[test]
+    fn subsecond_precision_is_not_discarded() {
+        assert!(
+            !check(
+                Some("2026-12-03T13:00:00.001Z"),
+                Some("2026-12-03T13:00:00Z")
+            )
+            .passed
+        );
+    }
+    #[test]
+    fn missing_or_invalid_times_never_verify() {
+        for bad in [
+            None,
+            Some(""),
+            Some("2026-12-03"),
+            Some("2026-12-03T13:00:00"),
+            Some("2026-02-30T13:00:00Z"),
+            Some("时间无效"),
+        ] {
+            let result = check(bad, Some("2026-12-03T14:00:00Z"));
+            assert!(!result.passed);
+            assert_eq!(result.quality_status, "rejected");
+            assert!(!check(Some("2026-12-03T13:00:00Z"), bad).passed);
+        }
     }
 }

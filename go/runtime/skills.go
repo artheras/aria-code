@@ -50,11 +50,32 @@ func skillRoots(root, workspace string) []string {
 }
 
 func frontmatterValue(lines []string, key string) string {
-	for _, line := range lines {
-		k, v, ok := strings.Cut(line, ":")
-		if ok && strings.TrimSpace(k) == key {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
+	for index, line := range lines {
+		if strings.TrimLeft(line, " \t") != line {
+			continue
 		}
+		k, v, ok := strings.Cut(line, ":")
+		if !ok || strings.TrimSpace(k) != key {
+			continue
+		}
+		value := strings.TrimSpace(v)
+		if value != ">" && value != ">-" && value != "|" && value != "|-" {
+			return strings.Trim(value, "\"'")
+		}
+		var parts []string
+		for _, next := range lines[index+1:] {
+			if next != "" && strings.TrimLeft(next, " \t") == next {
+				break
+			}
+			if part := strings.TrimSpace(next); part != "" {
+				parts = append(parts, part)
+			}
+		}
+		separator := " "
+		if strings.HasPrefix(value, "|") {
+			separator = "\n"
+		}
+		return strings.Join(parts, separator)
 	}
 	return ""
 }
@@ -275,11 +296,14 @@ func availableSkillsCatalog(root, workspace string) string {
 	var b strings.Builder
 	b.WriteString("\n\n<available_skills>")
 	limit := len(skills)
-	if limit > 15 {
-		limit = 15
+	if limit > 64 {
+		limit = 64
 	}
 	for _, sk := range skills[:limit] {
 		fmt.Fprintf(&b, "\n- $%s: %s", sk.name, capText(oneLine(sk.description), 120))
+	}
+	if limit < len(skills) {
+		fmt.Fprintf(&b, "\n%d additional skills are available; inspect the installed skill directories for the full catalog.", len(skills)-limit)
 	}
 	b.WriteString("\n</available_skills>")
 	return b.String()
