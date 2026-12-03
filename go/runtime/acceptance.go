@@ -14,6 +14,7 @@ package main
 // tests/test_native_go_acceptance.py compares the rest with Python.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -421,123 +422,32 @@ func exists(path string) bool {
 
 // planVerification is VerificationPlanner.infer.
 func planVerification(root string, paths []string) verificationPlan {
-	root = resolveLoose(expandUser(root))
-	var changed []string
-	for _, p := range paths {
-		if p != "" {
-			changed = append(changed, p)
-		}
+	resolved := resolveLoose(expandUser(root))
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return verificationPlan{Commands: []string{}, Reason: "No focused check inferred"}
 	}
-	if len(changed) == 0 {
-		changed = gitChangedFiles(root)
+	reqBody, err := json.Marshal(map[string]any{"paths": orEmpty(paths)})
+	if err != nil {
+		return verificationPlan{Commands: []string{}, Reason: "No focused check inferred"}
 	}
-	var commands, reasons []string
-	var py []string
-	for _, p := range changed {
-		if strings.HasSuffix(p, ".py") {
-			py = append(py, p)
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-C", resolved, "verify-plan")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
+	if err != nil {
+		return verificationPlan{Commands: []string{}, Reason: "No focused check inferred"}
 	}
-	if len(py) > 0 {
-		quoted := make([]string, 0, 20)
-		for _, p := range py[:min(20, len(py))] {
-			quoted = append(quoted, shellQuote(p))
-		}
-		commands = append(commands, "python3 -m py_compile "+strings.Join(quoted, " "))
-		reasons = append(reasons, "Python files changed")
-		if hasAny(root, "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini") || exists(filepath.Join(root, "tests")) || hasPythonTests(root) {
-			commands = append(commands, pythonTestCommand(root))
-		}
+	var plan verificationPlan
+	if err := json.Unmarshal(out, &plan); err != nil {
+		return verificationPlan{Commands: []string{}, Reason: "No focused check inferred"}
 	}
-	frontend := false
-	for _, p := range changed {
-		if hasSuffix(p, ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css") {
-			frontend = true
-		}
+	plan.Commands = orEmpty(plan.Commands)
+	if plan.Reason == "" {
+		plan.Reason = "No focused check inferred"
 	}
-	if frontend && exists(filepath.Join(root, "package.json")) {
-		scripts := packageScripts(root)
-		reasons = append(reasons, "Node/TypeScript files changed")
-		if _, ok := scripts["test"]; ok {
-			commands = append(commands, "npm test")
-		}
-		if _, ok := scripts["build"]; ok {
-			commands = append(commands, "npm run build")
-		} else if exists(filepath.Join(root, "tsconfig.json")) {
-			commands = append(commands, "npx tsc --noEmit")
-		}
-	}
-	if len(commands) == 0 {
-		if exists(filepath.Join(root, "pyproject.toml")) || exists(filepath.Join(root, "tests")) {
-			commands = append(commands, pythonTestCommand(root))
-			reasons = append(reasons, "Python project detected")
-		} else if exists(filepath.Join(root, "package.json")) {
-			scripts := packageScripts(root)
-			if _, ok := scripts["test"]; ok {
-				commands = append(commands, "npm test")
-				reasons = append(reasons, "Node project detected")
-			} else if _, ok := scripts["build"]; ok {
-				commands = append(commands, "npm run build")
-				reasons = append(reasons, "Node project detected")
-			}
-		}
-	}
-	reason := "No focused check inferred"
-	if len(reasons) > 0 {
-		reason = strings.Join(appendNew(nil, reasons...), "; ")
-	}
-	return verificationPlan{Commands: orEmpty(appendNew(nil, commands...)), Reason: reason}
-}
-
-var skipTestDirs = map[string]bool{
-	".git": true, "node_modules": true, ".venv": true, "venv": true, "env": true,
-	"__pycache__": true, "build": true, "dist": true, "site-packages": true,
-}
-
-// hasPythonTests is VerificationPlanner._has_python_tests: test files beside the
-// code count as a test suite even with no tests/ directory and no config file.
-// The root and two levels below it are looked at; virtualenvs and hidden
-// directories are not.
-func hasPythonTests(root string) bool {
-	found := false
-	filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || found {
-			return filepath.SkipDir
-		}
-		rel, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			return filepath.SkipDir
-		}
-		depth := 0
-		if rel != "." {
-			depth = strings.Count(rel, string(filepath.Separator)) + 1
-		}
-		if d.IsDir() {
-			if depth > 0 && (skipTestDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
-				return filepath.SkipDir
-			}
-			if depth > 2 {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		name := d.Name()
-		if strings.HasPrefix(name, "test_") && strings.HasSuffix(name, ".py") || strings.HasSuffix(name, "_test.py") || name == "conftest.py" {
-			found = true
-			return filepath.SkipAll
-		}
-		return nil
-	})
-	return found
-}
-
-func hasAny(root string, names ...string) bool {
-	for _, name := range names {
-		if exists(filepath.Join(root, name)) {
-			return true
-		}
-	}
-	return false
+	return plan
 }
 
 func packageScripts(root string) map[string]any {
