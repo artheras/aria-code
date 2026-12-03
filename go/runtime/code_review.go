@@ -526,51 +526,23 @@ func capRunes(text string, limit int) string {
 }
 
 func renderCodeReview(r codeReviewResult, lang string) string {
-	t := map[string]string{"title": "Review", "correct": "Looks correct", "incorrect": "Needs changes",
-		"unknown": "No verdict", "none": "No findings.", "outside": "Outside this change",
-		"omitted": "Not reviewed (too large to include)", "confidence": "confidence",
-		"unstructured": "The reviewer did not answer in the expected format; its reply:"}
-	if reviewLangZH(lang) {
-		t = map[string]string{"title": "审查", "correct": "可以合并", "incorrect": "需要修改", "unknown": "无结论",
-			"none": "没有发现问题。", "outside": "不在本次改动范围内", "omitted": "未审查（改动过大未纳入）",
-			"confidence": "置信度", "unstructured": "审查模型未按约定格式回答，原文如下："}
+	var resp struct {
+		Text string `json:"text"`
 	}
-	head := t["title"]
-	if r.target != "" {
-		head += " · " + r.target
+	if callReviewParse(map[string]any{
+		"op":          "render",
+		"lang":        lang,
+		"target":      r.target,
+		"structured":  r.structured,
+		"correct":     r.correct,
+		"confidence":  r.confidence,
+		"explanation": r.explanation,
+		"findings":    r.findings,
+		"omitted":     orEmpty(r.omitted),
+	}, &resp) {
+		return resp.Text
 	}
-	lines := []string{head}
-	if !r.structured {
-		return strings.Join(append(lines, t["unstructured"], r.explanation), "\n")
-	}
-	verdict := t["unknown"]
-	if r.correct != nil {
-		verdict = map[bool]string{true: t["correct"], false: t["incorrect"]}[*r.correct]
-	}
-	lines = append(lines, fmt.Sprintf("%s · %s %.2f", verdict, t["confidence"], r.confidence))
-	if r.explanation != "" {
-		lines = append(lines, r.explanation)
-	}
-	if len(r.findings) == 0 {
-		lines = append(lines, t["none"])
-	}
-	outside := false
-	for i, f := range r.findings {
-		if !f.InChange && !outside {
-			lines = append(lines, "— "+t["outside"]+" —")
-			outside = true
-		}
-		lines = append(lines, "", fmt.Sprintf("%d. [%s] %s  %s  (%.2f)", i+1, f.label(), f.Title, f.location(), f.Confidence))
-		for _, line := range strings.Split(f.Body, "\n") {
-			if strings.TrimSpace(line) != "" {
-				lines = append(lines, "   "+line)
-			}
-		}
-	}
-	if len(r.omitted) > 0 {
-		lines = append(lines, "", t["omitted"]+": "+strings.Join(r.omitted, ", "))
-	}
-	return strings.Join(lines, "\n")
+	return r.explanation
 }
 
 // reviewHistoryNote is what the conversation remembers, so "fix finding 2"
