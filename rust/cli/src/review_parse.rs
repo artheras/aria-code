@@ -289,6 +289,139 @@ pub fn parse_code_review(
     })
 }
 
+pub fn render_code_review(req: &Value) -> String {
+    let lang = req.get("lang").and_then(|v| v.as_str()).unwrap_or("");
+    let zh = lang.to_ascii_lowercase().starts_with("zh");
+    let (
+        title,
+        correct_lbl,
+        incorrect_lbl,
+        unknown_lbl,
+        none_lbl,
+        outside_lbl,
+        omitted_lbl,
+        conf_lbl,
+        unstruct_lbl,
+    ) = if zh {
+        (
+            "审查",
+            "可以合并",
+            "需要修改",
+            "无结论",
+            "没有发现问题。",
+            "不在本次改动范围内",
+            "未审查（改动过大未纳入）",
+            "置信度",
+            "审查模型未按约定格式回答，原文如下：",
+        )
+    } else {
+        (
+            "Review",
+            "Looks correct",
+            "Needs changes",
+            "No verdict",
+            "No findings.",
+            "Outside this change",
+            "Not reviewed (too large to include)",
+            "confidence",
+            "The reviewer did not answer in the expected format; its reply:",
+        )
+    };
+
+    let target = req.get("target").and_then(|v| v.as_str()).unwrap_or("");
+    let mut head = title.to_string();
+    if !target.is_empty() {
+        head.push_str(" · ");
+        head.push_str(target);
+    }
+    let mut lines = vec![head];
+    let structured = req
+        .get("structured")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let explanation = req
+        .get("explanation")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !structured {
+        lines.push(unstruct_lbl.to_string());
+        lines.push(explanation.to_string());
+        return lines.join("\n");
+    }
+
+    let verdict = match req.get("correct").and_then(|v| v.as_bool()) {
+        Some(true) => correct_lbl,
+        Some(false) => incorrect_lbl,
+        None => unknown_lbl,
+    };
+    let confidence = req
+        .get("confidence")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    lines.push(format!("{verdict} · {conf_lbl} {confidence:.2}"));
+    if !explanation.is_empty() {
+        lines.push(explanation.to_string());
+    }
+
+    let findings = req
+        .get("findings")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if findings.is_empty() {
+        lines.push(none_lbl.to_string());
+    }
+
+    let mut outside = false;
+    for (i, f) in findings.iter().enumerate() {
+        let in_change = f
+            .get("in_change")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !in_change && !outside {
+            lines.push(format!("— {outside_lbl} —"));
+            outside = true;
+        }
+        let label = match f.get("priority").and_then(|v| v.as_i64()) {
+            Some(p) => format!("P{p}"),
+            None => "P?".to_string(),
+        };
+        let f_title = f.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let file_path = f.get("file_path").and_then(|v| v.as_str()).unwrap_or("");
+        let start = f.get("start").and_then(|v| v.as_i64()).unwrap_or(0);
+        let end = f.get("end").and_then(|v| v.as_i64()).unwrap_or(0);
+        let loc = if end != start {
+            format!("{file_path}:{start}-{end}")
+        } else {
+            format!("{file_path}:{start}")
+        };
+        let f_conf = f.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        lines.push(String::new());
+        lines.push(format!(
+            "{}. [{label}] {f_title}  {loc}  ({f_conf:.2})",
+            i + 1
+        ));
+        let body = f.get("body").and_then(|v| v.as_str()).unwrap_or("");
+        for line in body.split('\n') {
+            if !line.trim().is_empty() {
+                lines.push(format!("   {line}"));
+            }
+        }
+    }
+
+    let omitted: Vec<&str> = req
+        .get("omitted")
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    if !omitted.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("{omitted_lbl}: {}", omitted.join(", ")));
+    }
+
+    lines.join("\n")
+}
+
 pub fn handle_review_parse_cli(raw: &str) -> Result<String, String> {
     let req: Value =
         serde_json::from_str(raw).map_err(|e| format!("Invalid review-parse JSON: {e}"))?;
@@ -316,6 +449,7 @@ pub fn handle_review_parse_cli(raw: &str) -> Result<String, String> {
                 .unwrap_or(&empty);
             parse_code_review(text, root, has_input, hunks)
         }
+        "render" => json!({ "text": render_code_review(&req) }),
         other => return Err(format!("Unknown review-parse op: {other}")),
     };
     serde_json::to_string(&out).map_err(|e| e.to_string())
@@ -341,5 +475,19 @@ mod tests {
         assert_eq!(parsed["findings"][0]["title"], "Bug");
         assert_eq!(parsed["findings"][0]["priority"], 1);
         assert_eq!(parsed["findings"][0]["in_change"], true);
+
+        let rendered = render_code_review(&json!({
+            "lang": "en",
+            "target": "working tree",
+            "structured": true,
+            "correct": false,
+            "confidence": 0.85,
+            "explanation": "fix it",
+            "findings": parsed["findings"],
+            "omitted": ["big.lock"]
+        }));
+        assert!(rendered.starts_with("Review · working tree\nNeeds changes · confidence 0.85"));
+        assert!(rendered.contains("1. [P1] Bug  a.py:1-2  (0.90)"));
+        assert!(rendered.contains("Not reviewed (too large to include): big.lock"));
     }
 }
