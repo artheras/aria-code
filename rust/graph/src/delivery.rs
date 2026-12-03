@@ -18,6 +18,24 @@ pub struct DeliveryChange {
     pub kind: String,
     pub name: String,
     pub symbol_kind: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+impl DeliveryChange {
+    fn new(kind: &str, name: String, symbol_kind: String) -> Self {
+        let suffix = match symbol_kind.as_str() {
+            "def" | "async def" | "function" | "method" | "func" | "fn" => "()",
+            _ => "",
+        };
+        let label = format!("{name}{suffix} {kind}");
+        Self {
+            kind: kind.to_string(),
+            name,
+            symbol_kind,
+            label,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -418,19 +436,19 @@ pub fn compare_symbol_bodies(before: &str, after: &str, language: &str) -> Vec<D
                 {
                     continue;
                 }
-                changes.push(DeliveryChange {
-                    kind: "added".to_string(),
-                    name: name.clone(),
-                    symbol_kind: body.kind.clone(),
-                });
+                changes.push(DeliveryChange::new(
+                    "added",
+                    name.clone(),
+                    body.kind.clone(),
+                ));
             }
             Some(prev) => {
                 if prev.text != body.text {
-                    changes.push(DeliveryChange {
-                        kind: "modified".to_string(),
-                        name: name.clone(),
-                        symbol_kind: body.kind.clone(),
-                    });
+                    changes.push(DeliveryChange::new(
+                        "modified",
+                        name.clone(),
+                        body.kind.clone(),
+                    ));
                 }
             }
         }
@@ -447,11 +465,11 @@ pub fn compare_symbol_bodies(before: &str, after: &str, language: &str) -> Vec<D
         {
             continue;
         }
-        changes.push(DeliveryChange {
-            kind: "removed".to_string(),
-            name: name.clone(),
-            symbol_kind: body.kind.clone(),
-        });
+        changes.push(DeliveryChange::new(
+            "removed",
+            name.clone(),
+            body.kind.clone(),
+        ));
     }
 
     changes.sort_by(|a, b| {
@@ -969,18 +987,12 @@ mod tests {
         assert_eq!(
             changes,
             vec![
-                DeliveryChange {
-                    kind: "added".to_string(),
-                    name: "mul".to_string(),
-                    symbol_kind: "def".to_string(),
-                },
-                DeliveryChange {
-                    kind: "modified".to_string(),
-                    name: "add".to_string(),
-                    symbol_kind: "def".to_string(),
-                },
+                DeliveryChange::new("added", "mul".to_string(), "def".to_string()),
+                DeliveryChange::new("modified", "add".to_string(), "def".to_string()),
             ]
         );
+        assert_eq!(changes[0].label, "mul() added");
+        assert_eq!(changes[1].label, "add() modified");
     }
 
     #[test]
