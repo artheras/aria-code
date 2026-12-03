@@ -121,9 +121,87 @@ fn is_mutating_cap(cap: &str) -> bool {
     )
 }
 
+fn render_contract(req: &Value) -> Value {
+    let policy_file = req
+        .get("policy_file")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ARIA_CONTRACT.yaml");
+    let load_error = req.get("load_error").and_then(|v| v.as_str()).unwrap_or("");
+    let goal = req.get("goal").and_then(|v| v.as_str()).unwrap_or("");
+    let allow = str_list(req.get("allow"));
+    let restrict = str_list(req.get("restrict"));
+    let forbid = str_list(req.get("forbid"));
+    let success = str_list(req.get("success"));
+    let max_level = req.get("max_level").and_then(|v| v.as_u64()).unwrap_or(4) as usize;
+
+    let mut lines = vec!["CHANGE CONTRACT".to_string()];
+    if !load_error.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("⚠ {policy_file} could not be read: {load_error}"));
+        lines.push(
+            "  Nothing may be changed until it is fixed; reading and verifying still work."
+                .to_string(),
+        );
+    }
+    if !goal.is_empty() {
+        lines.push(String::new());
+        lines.push("Goal".to_string());
+        lines.push(format!("  {goal}"));
+    }
+    lines.push(String::new());
+    lines.push("Allowed".to_string());
+    if allow.is_empty() {
+        lines.push("  ✓ modify files in the workspace".to_string());
+    } else {
+        for p in &allow {
+            lines.push(format!("  ✓ modify {p}"));
+        }
+    }
+    let mut restricted = Vec::new();
+    for p in &restrict {
+        restricted.push(format!("  × modify {p}"));
+    }
+    for name in &forbid {
+        restricted.push(format!("  × {name}"));
+    }
+    if max_level < 4 {
+        let level_name = LEVEL_NAMES[max_level.min(4)];
+        restricted.push(format!(
+            "  × actions above L{max_level} ({level_name} risk)"
+        ));
+    }
+    if !restricted.is_empty() {
+        lines.push(String::new());
+        lines.push("Restricted".to_string());
+        lines.extend(restricted);
+    }
+    if !success.is_empty() {
+        lines.push(String::new());
+        lines.push("Success criteria".to_string());
+        for item in &success {
+            lines.push(format!("  ✓ {item}"));
+        }
+    }
+    let rendered = lines.join("\n");
+    let prompt_block = format!(
+        "[Change contract]\n\
+         This task runs under the contract below. The runtime refuses any tool call \
+         that breaks it, so plan inside it; if the task cannot be done within it, \
+         stop and say which rule is in the way.\n\n{rendered}"
+    );
+    json!({
+        "render": rendered,
+        "prompt_block": prompt_block,
+    })
+}
+
 pub fn handle_contract_check_cli(raw: &str) -> Result<String, String> {
     let req: Value =
         serde_json::from_str(raw).map_err(|e| format!("Invalid contract-check JSON: {e}"))?;
+    if req.get("op").and_then(|v| v.as_str()) == Some("render") {
+        return serde_json::to_string(&render_contract(&req)).map_err(|e| e.to_string());
+    }
     let root = req.get("root").and_then(|v| v.as_str()).unwrap_or("");
     let allow = str_list(req.get("allow"));
     let restrict = str_list(req.get("restrict"));
@@ -229,5 +307,29 @@ mod tests {
         assert_eq!(out["allowed"], false);
         assert_eq!(out["rule"], "allow");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_render_contract_and_prompt_block() {
+        let req = json!({
+            "op": "render",
+            "goal": "Fix auth",
+            "allow": ["src/**"],
+            "restrict": ["src/secret/**"],
+            "forbid": ["git push"],
+            "max_level": 2,
+            "success": ["pytest passes"],
+        });
+        let out: Value =
+            serde_json::from_str(&handle_contract_check_cli(&req.to_string()).unwrap()).unwrap();
+        let rendered = out["render"].as_str().unwrap();
+        assert!(rendered.starts_with("CHANGE CONTRACT\n\nGoal\n  Fix auth"));
+        assert!(rendered.contains("  ✓ modify src/**"));
+        assert!(rendered.contains("  × actions above L2 (medium risk)"));
+        assert!(rendered.contains("Success criteria\n  ✓ pytest passes"));
+        assert!(out["prompt_block"]
+            .as_str()
+            .unwrap()
+            .starts_with("[Change contract]\n"));
     }
 }
