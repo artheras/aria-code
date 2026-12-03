@@ -96,6 +96,7 @@ enum IndexKind {
     Changes,
     FindSymbol,
     Impact,
+    ProjectGraph,
 }
 
 #[derive(Debug)]
@@ -318,8 +319,9 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                         Some("changes") => IndexKind::Changes,
                         Some("find-symbol") => IndexKind::FindSymbol,
                         Some("impact") => IndexKind::Impact,
+                        Some("project-graph") => IndexKind::ProjectGraph,
                         _ => return Err(
-                            "index requires a subcommand: imports, symbols, changes, find-symbol or impact"
+                            "index requires a subcommand: imports, symbols, changes, find-symbol, impact or project-graph"
                                 .into(),
                         ),
                     };
@@ -1331,6 +1333,10 @@ fn run(options: Options) -> Result<i32, String> {
                         })
                         .unwrap_or_default();
                     let res = engine::tools::impact_structured(&options.workspace, &paths)?;
+                    serde_json::to_string(&res)
+                }
+                IndexKind::ProjectGraph => {
+                    let res = aria_graph::project::build_project_graph(&options.workspace)?;
                     serde_json::to_string(&res)
                 }
             }
@@ -2360,6 +2366,10 @@ mod tests {
         assert!(matches!(
             options(&["index", "impact"]).unwrap().mode,
             Mode::Index(IndexKind::Impact)
+        ));
+        assert!(matches!(
+            options(&["index", "project-graph"]).unwrap().mode,
+            Mode::Index(IndexKind::ProjectGraph)
         ));
     }
     #[test]

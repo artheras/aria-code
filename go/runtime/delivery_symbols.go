@@ -18,6 +18,14 @@ type deliveryChange struct {
 
 var deliveryHunk = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
 
+var (
+	graphPyDef   = regexp.MustCompile(`(?m)^([ \t]*)(?:async[ \t]+)?(def|class)[ \t]+([A-Za-z_]\w*)`)
+	graphJsDef   = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?(?:default[ \t]+)?(?:async[ \t]+)?(function\*?|class|interface|type|enum|const|let)[ \t]+([A-Za-z_$][\w$]*)`)
+	graphGoFunc  = regexp.MustCompile(`(?m)^func[ \t]+(?:\([ \t]*\w*[ \t]*\*?([A-Za-z_]\w*)[^)]*\)[ \t]*)?([A-Za-z_]\w*)`)
+	graphGoType  = regexp.MustCompile(`(?m)^type[ \t]+([A-Za-z_]\w*)`)
+	graphRustDef = regexp.MustCompile(`(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:async[ \t]+)?(fn|struct|enum|trait|mod|type)[ \t]+([A-Za-z_]\w*)`)
+)
+
 func (l *DeliveryLedger) symbolChanges(path string) []deliveryChange {
 	diffs := l.fileDiffs[path]
 	language := graphLanguageOf(path)
