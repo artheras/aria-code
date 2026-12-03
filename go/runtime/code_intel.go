@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -387,203 +386,86 @@ func languagesIn(ctx context.Context, s *scope, dir string) (map[string]string, 
 
 var errEnoughLanguages = errors.New("enough languages")
 
-func checkerCommands(language, rel string) [][]string {
-	var specs [][]string
-	add := func(argv []string) {
-		if _, err := exec.LookPath(argv[0]); err == nil {
-			specs = append(specs, argv)
-		}
-	}
-	switch language {
-	case "python":
-		add([]string{"ruff", "check", "--output-format", "concise", rel})
-		add([]string{"pyright", "--outputjson", rel})
-		if len(specs) == 0 {
-			add([]string{"python3", "-c", pythonSyntaxScript, rel})
-		}
-	case "go":
-		dir := filepath.ToSlash(filepath.Dir(rel))
-		if dir == "." || dir == "" {
-			dir = "."
-		}
-		add([]string{"go", "vet", "./" + dir})
-	case "javascript":
-		add([]string{"npx", "--no-install", "tsc", "--noEmit", "--pretty", "false", "--incremental", "false"})
-	case "rust":
-		add([]string{"cargo", "check", "--message-format", "short"})
-	case "java":
-		add([]string{"javac", "-Xlint", rel})
-	case "kotlin":
-		add([]string{"kotlinc", rel})
-	}
-	return specs
-}
-
-const pythonSyntaxScript = `import ast,sys
-p=sys.argv[1]
-try:
-    ast.parse(open(p,encoding="utf-8").read())
-except SyntaxError as e:
-    print(f"{p}:{e.lineno or 1}: {e.msg}")
-    sys.exit(1)
-`
-
 func runLanguageChecks(ctx context.Context, workspace, language, rel string, timeout time.Duration) []map[string]any {
-	commands := checkerCommands(language, rel)
-	if len(commands) == 0 {
+	bin := findGraphNativeBinary()
+	if bin == "" {
 		return nil
 	}
-	var out []map[string]any
-	for _, args := range commands {
-		out = append(out, runOneCheck(ctx, workspace, language, rel, args, timeout))
+	reqBody, err := json.Marshal(map[string]any{
+		"op":       "run",
+		"language": language,
+		"rel":      rel,
+	})
+	if err != nil {
+		return nil
 	}
-	return out
-}
-
-func runOneCheck(ctx context.Context, workspace, language, rel string, args []string, timeout time.Duration) map[string]any {
 	if timeout <= 0 {
 		timeout = 45 * time.Second
 	}
-	runArgs := append([]string(nil), args...)
-	var cleanup func()
-	if runArgs[0] == "cargo" || runArgs[0] == "javac" || runArgs[0] == "kotlinc" {
-		dir, err := os.MkdirTemp("", "aria-check-")
-		if err == nil {
-			cleanup = func() { os.RemoveAll(dir) }
-			if runArgs[0] == "cargo" {
-				runArgs = append(runArgs, "--target-dir", dir)
-			} else {
-				runArgs = append([]string{runArgs[0], "-d", dir}, runArgs[1:]...)
-			}
-		}
-	}
-	if cleanup != nil {
-		defer cleanup()
-	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, runArgs[0], runArgs[1:]...)
-	cmd.Dir = workspace
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	err := cmd.Run()
-	code := 0
-	text := strings.TrimSpace(output.String())
+	cmd := exec.CommandContext(runCtx, bin, "-C", workspace, "diagnostics")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			code = exit.ExitCode()
-		} else if runCtx.Err() != nil {
-			code = -1
-			text = runCtx.Err().Error()
-		} else {
-			code = -1
-			if text == "" {
-				text = err.Error()
-			}
-		}
-	}
-	items := diagnosticItems(runArgs[0], text, rel)
-	if code != 0 && len(items) == 0 && text != "" {
-		items = []map[string]any{{"file": rel, "line": 1, "message": capText(text, 500)}}
-	}
-	if rel != "" && !strings.HasSuffix(rel, "/") {
-		items = filterDiagnosticFile(items, rel)
-	}
-	return map[string]any{
-		"language": language, "command": strings.Join(runArgs, " "), "ran": true,
-		"exit_code": code, "diagnostics": capText(text, 8000), "items": items,
-	}
-}
-
-var (
-	diagnosticLine = regexp.MustCompile(`(?m)^(?:\./)?([^\s:][^:\n]*?):(\d+)(?::\d+)?:\s*(.+)$`)
-	tscDiagnostic  = regexp.MustCompile(`(?m)^([^\s(][^(]*?)\((\d+),\d+\):\s*(.+)$`)
-)
-
-func diagnosticItems(command, text, fallback string) []map[string]any {
-	if command == "pyright" {
-		if items := pyrightItems(text); items != nil {
-			return items
-		}
-	}
-	var items []map[string]any
-	for _, match := range tscDiagnostic.FindAllStringSubmatch(text, -1) {
-		items = append(items, diagnosticItem(match[1], match[2], match[3], fallback))
-	}
-	if len(items) > 0 {
-		return items
-	}
-	for _, match := range diagnosticLine.FindAllStringSubmatch(text, -1) {
-		items = append(items, diagnosticItem(match[1], match[2], match[3], fallback))
-		if len(items) >= 40 {
-			break
-		}
-	}
-	return items
-}
-
-func diagnosticItem(file, lineText, message, fallback string) map[string]any {
-	file = filepath.ToSlash(strings.TrimSpace(file))
-	if file == "" {
-		file = fallback
-	}
-	line := 0
-	for _, r := range lineText {
-		if r < '0' || r > '9' {
-			break
-		}
-		line = line*10 + int(r-'0')
-	}
-	if line < 1 {
-		line = 1
-	}
-	return map[string]any{"file": file, "line": line, "message": capText(strings.TrimSpace(message), 400)}
-}
-
-func pyrightItems(text string) []map[string]any {
-	var doc struct {
-		GeneralDiagnostics []struct {
-			File    string `json:"file"`
-			Message string `json:"message"`
-			Range   struct {
-				Start struct {
-					Line int `json:"line"`
-				} `json:"start"`
-			} `json:"range"`
-		} `json:"generalDiagnostics"`
-	}
-	if json.Unmarshal([]byte(text), &doc) != nil || doc.GeneralDiagnostics == nil {
 		return nil
 	}
-	items := make([]map[string]any, 0, len(doc.GeneralDiagnostics))
-	for _, item := range doc.GeneralDiagnostics {
-		items = append(items, map[string]any{
-			"file": filepath.ToSlash(item.File), "line": item.Range.Start.Line + 1,
-			"message": capText(item.Message, 400),
-		})
-		if len(items) >= 40 {
-			break
+	var raw []map[string]any
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil
+	}
+	for _, check := range raw {
+		if code, ok := check["exit_code"].(float64); ok {
+			check["exit_code"] = int(code)
+		}
+		if rawItems, ok := check["items"].([]any); ok {
+			items := make([]map[string]any, 0, len(rawItems))
+			for _, item := range rawItems {
+				if m, ok := item.(map[string]any); ok {
+					if l, okL := m["line"].(float64); okL {
+						m["line"] = int(l)
+					}
+					items = append(items, m)
+				}
+			}
+			check["items"] = items
 		}
 	}
-	return items
+	return raw
 }
 
-func filterDiagnosticFile(items []map[string]any, rel string) []map[string]any {
-	rel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
-	var kept []map[string]any
-	for _, item := range items {
-		file, _ := item["file"].(string)
-		file = strings.TrimPrefix(filepath.ToSlash(file), "./")
-		if file == rel || strings.HasSuffix(file, "/"+rel) || strings.HasSuffix(rel, "/"+file) {
-			kept = append(kept, item)
+func diagnosticItems(command, text, fallback string) []map[string]any {
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return nil
+	}
+	reqBody, err := json.Marshal(map[string]any{
+		"op":       "parse",
+		"command":  command,
+		"text":     text,
+		"fallback": fallback,
+	})
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "diagnostics")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var raw []map[string]any
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil
+	}
+	for _, item := range raw {
+		if l, ok := item["line"].(float64); ok {
+			item["line"] = int(l)
 		}
 	}
-	if len(kept) == 0 {
-		return items
-	}
-	return kept
+	return raw
 }
 
 func formatDiagnostics(result toolResult) string {
