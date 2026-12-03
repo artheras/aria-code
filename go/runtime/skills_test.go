@@ -101,3 +101,32 @@ func TestNativeSkillBridgeContract(t *testing.T) {
 		t.Fatalf("expected allowed_tools [read_file], got %v", sk.allowedTools)
 	}
 }
+
+func TestFoldedSkillDescriptionMatchesCatalogText(t *testing.T) {
+	lines := []string{"name: profit-engine", "description: >-", "  Compute profit with explicit currencies.", "  Trigger for 净利润分析.", "metadata:", "  short-description: Other text"}
+	got := frontmatterValue(lines, "description")
+	if got != "Compute profit with explicit currencies. Trigger for 净利润分析." {
+		t.Fatalf("folded description = %q", got)
+	}
+	literal := frontmatterValue([]string{"description: |-", "  first", "  second", "name: another"}, "description")
+	if literal != "first\nsecond" {
+		t.Fatalf("literal description = %q", literal)
+	}
+}
+
+func TestSkillCatalogIncludesMoreThanFifteenSkills(t *testing.T) {
+	t.Setenv("ARIA_SKILLS_PATH", "")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	root, workspace := t.TempDir(), t.TempDir()
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t"} {
+		writeSkill(t, filepath.Join(root, "skills"), name, "---\nname: "+name+"\ndescription: >-\n  Useful "+name+" workflow\n---\nPerform the task.\n")
+	}
+	catalog := availableSkillsCatalog(root, workspace)
+	if !strings.Contains(catalog, "$t: Useful t workflow") {
+		t.Fatal("catalog silently omitted a discovered skill", catalog)
+	}
+	if strings.Contains(catalog, ": >-") {
+		t.Fatal("folded scalar marker leaked to the model", catalog)
+	}
+}

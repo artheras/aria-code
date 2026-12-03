@@ -14,6 +14,7 @@ fn print_usage() {
     eprintln!(
         "Usage: aria-quant <command> [json_payload]\n\
          Commands:\n\
+           price-batch   Batch Black-Scholes pricing and Greeks\n\
            price         Calculate Black-Scholes price and all Greeks\n\
            implied-vol   Solve for Black-Scholes implied volatility\n\
            american      Calculate American option price via CRR binomial tree\n\
@@ -56,6 +57,33 @@ fn main() {
     };
 
     match command {
+        "price-batch" => {
+            #[derive(serde::Deserialize)]
+            struct Batch {
+                specs: Vec<OptionSpec>,
+            }
+            let batch: Batch = serde_json::from_str(&raw_json).unwrap_or_else(|error| {
+                eprintln!("Invalid batch: {error}");
+                std::process::exit(1);
+            });
+            if batch.specs.is_empty()
+                || batch.specs.len() > 100_000
+                || batch.specs.iter().any(|s| {
+                    ![s.s, s.k, s.t, s.r, s.sigma, s.q]
+                        .iter()
+                        .all(|v| v.is_finite())
+                        || s.s <= 0.0
+                        || s.k <= 0.0
+                        || s.t <= 0.0
+                        || s.sigma <= 0.0
+                })
+            {
+                eprintln!("Batch needs 1..100000 finite specs with positive spot, strike, maturity, volatility");
+                std::process::exit(1);
+            }
+            let results: Vec<_> = batch.specs.iter().map(calculate_greeks).collect();
+            println!("{}", serde_json::json!({"results": results}));
+        }
         "price" => {
             let spec: OptionSpec = match serde_json::from_str(&raw_json) {
                 Ok(s) => s,
