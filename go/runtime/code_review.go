@@ -13,19 +13,16 @@ package main
 // they were leads for the reviewer, not findings.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -103,63 +100,58 @@ type codeReviewInput struct {
 	hunks       map[string][]reviewRange
 }
 
-var (
-	reviewFileHeader = regexp.MustCompile(`(?m)^diff --git a/(.+?) b/(.+)$`)
-	reviewHunk       = regexp.MustCompile(`(?m)^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
-)
-
-type reviewSection struct{ name, text string }
-
-func splitReviewFiles(diff string) []reviewSection {
-	matches := reviewFileHeader.FindAllStringSubmatchIndex(diff, -1)
-	out := make([]reviewSection, 0, len(matches))
-	for i, m := range matches {
-		end := len(diff)
-		if i+1 < len(matches) {
-			end = matches[i+1][0]
-		}
-		out = append(out, reviewSection{name: diff[m[4]:m[5]], text: diff[m[0]:end]})
+func callReviewParse(payload map[string]any, out any) bool {
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return false
 	}
-	return out
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "review-parse")
+	cmd.Stdin = bytes.NewReader(raw)
+	resp, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	return json.Unmarshal(resp, out) == nil
 }
 
-func reviewHunks(section string) []reviewRange {
-	var out []reviewRange
-	for _, m := range reviewHunk.FindAllStringSubmatch(section, -1) {
-		start, _ := strconv.Atoi(m[1])
-		count := 1
-		if m[2] != "" {
-			count, _ = strconv.Atoi(m[2])
-		}
-		if count > 0 {
-			out = append(out, reviewRange{start, start + count - 1})
-		}
-	}
-	return out
-}
-
-// fitReview keeps whole files until the budget is spent; the first file is
-// always kept so a single huge file is still reviewed.
+// fitReview delegates file-boundary diff slicing and hunk extraction to `aria-native review-parse`.
 func fitReview(target reviewTarget, root, diff string, maxChars int) codeReviewInput {
 	in := codeReviewInput{target: target, root: root, hunks: map[string][]reviewRange{}}
-	var kept strings.Builder
-	for _, sec := range splitReviewFiles(diff) {
-		if kept.Len()+len(sec.text) > maxChars && kept.Len() > 0 {
-			in.omitted = append(in.omitted, sec.name)
-			continue
-		}
-		kept.WriteString(sec.text)
-		in.files = append(in.files, sec.name)
-		in.hunks[sec.name] = reviewHunks(sec.text)
+	var res struct {
+		Diff    string   `json:"diff"`
+		Files   []string `json:"files"`
+		Omitted []string `json:"omitted"`
+		Added   int      `json:"added"`
+		Removed int      `json:"removed"`
+		Hunks   map[string][]struct {
+			Start int `json:"start"`
+			End   int `json:"end"`
+		} `json:"hunks"`
 	}
-	in.diff = kept.String()
-	for _, line := range strings.Split(in.diff, "\n") {
-		switch {
-		case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
-			in.added++
-		case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
-			in.removed++
+	if !callReviewParse(map[string]any{
+		"op":        "fit",
+		"diff":      diff,
+		"max_chars": maxChars,
+	}, &res) {
+		return in
+	}
+	in.diff = res.Diff
+	in.files = res.Files
+	in.omitted = res.Omitted
+	in.added = res.Added
+	in.removed = res.Removed
+	for k, ranges := range res.Hunks {
+		converted := make([]reviewRange, 0, len(ranges))
+		for _, r := range ranges {
+			converted = append(converted, reviewRange{start: r.Start, end: r.End})
 		}
+		in.hunks[k] = converted
 	}
 	return in
 }
@@ -452,79 +444,44 @@ func nonNil(values []string) []string {
 	return values
 }
 
-func clampUnit(value any, fallback float64) float64 {
-	var number float64
-	switch v := value.(type) {
-	case float64:
-		number = v
-	case string:
-		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil {
-			return fallback
-		}
-		number = parsed
-	default:
-		return fallback
-	}
-	if math.IsNaN(number) {
-		return fallback
-	}
-	return math.Max(0, math.Min(1, number))
-}
-
-var (
-	reviewTitlePriority = regexp.MustCompile(`^\s*\[P([0-3])\]`)
-	reviewTitlePrefix   = regexp.MustCompile(`^\s*\[P[0-3?]\]\s*`)
-	reviewFenced        = regexp.MustCompile("(?s)```(?:json)?\\s*(\\{.*\\})\\s*```")
-)
-
-func reviewJSON(text string) map[string]any {
-	text = strings.TrimSpace(text)
-	candidates := []string{text}
-	if m := reviewFenced.FindStringSubmatch(text); m != nil {
-		candidates = append(candidates, m[1])
-	}
-	if i, j := strings.Index(text, "{"), strings.LastIndex(text, "}"); i >= 0 && j > i {
-		candidates = append(candidates, text[i:j+1])
-	}
-	for _, c := range candidates {
-		var data map[string]any
-		if json.Unmarshal([]byte(c), &data) == nil && data != nil {
-			return data
-		}
-	}
-	return nil
-}
-
-func reviewPriority(raw map[string]any) *int {
-	if v, ok := raw["priority"].(float64); ok && v >= 0 && v <= 3 {
-		p := int(v)
-		return &p
-	}
-	title, _ := raw["title"].(string)
-	if m := reviewTitlePriority.FindStringSubmatch(title); m != nil {
-		p, _ := strconv.Atoi(m[1])
-		return &p
-	}
-	return nil
-}
-
-func reviewInt(value any) (int, bool) {
-	switch v := value.(type) {
-	case float64:
-		return int(v), true
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		return n, err == nil
-	}
-	return 0, false
-}
-
-// parseCodeReview never fails: a reply that is not the JSON asked for keeps
-// its text as the explanation and is marked unstructured.
+// parseCodeReview delegates structured review parsing to `aria-native review-parse`.
 func parseCodeReview(text string, in *codeReviewInput) codeReviewResult {
-	data := reviewJSON(text)
-	if data == nil {
+	root := ""
+	hasInput := in != nil
+	hunks := map[string][]map[string]int{}
+	if in != nil {
+		root = in.root
+		for path, ranges := range in.hunks {
+			list := make([]map[string]int, 0, len(ranges))
+			for _, r := range ranges {
+				list = append(list, map[string]int{"start": r.start, "end": r.end})
+			}
+			hunks[path] = list
+		}
+	}
+	var res struct {
+		Findings []struct {
+			Title      string  `json:"title"`
+			Body       string  `json:"body"`
+			Priority   *int    `json:"priority"`
+			Confidence float64 `json:"confidence"`
+			FilePath   string  `json:"file_path"`
+			Start      int     `json:"start"`
+			End        int     `json:"end"`
+			InChange   bool    `json:"in_change"`
+		} `json:"findings"`
+		Structured  bool    `json:"structured"`
+		Correct     *bool   `json:"correct"`
+		Explanation string  `json:"explanation"`
+		Confidence  float64 `json:"confidence"`
+	}
+	if !callReviewParse(map[string]any{
+		"op":        "parse",
+		"text":      text,
+		"root":      root,
+		"has_input": hasInput,
+		"hunks":     hunks,
+	}, &res) {
 		explanation := strings.TrimSpace(text)
 		if explanation == "" {
 			explanation = "The reviewer returned nothing."
@@ -535,81 +492,26 @@ func parseCodeReview(text string, in *codeReviewInput) codeReviewResult {
 		}
 		return r
 	}
-	var findings []codeReviewFinding
-	raws, _ := data["findings"].([]any)
-	for _, item := range raws {
-		raw, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		location, _ := raw["code_location"].(map[string]any)
-		lines, _ := location["line_range"].(map[string]any)
-		path, _ := location["file_path"].(string)
-		if path == "" {
-			path, _ = location["absolute_file_path"].(string)
-		}
-		path = strings.TrimSpace(path)
-		if in != nil && filepath.IsAbs(path) {
-			if rel, err := filepath.Rel(in.root, path); err == nil && !strings.HasPrefix(rel, "..") {
-				path = filepath.ToSlash(rel)
-			}
-		}
-		start, okStart := reviewInt(lines["start"])
-		end, okEnd := reviewInt(lines["end"])
-		if !okStart {
-			start = 0
-		}
-		if !okEnd || end == 0 {
-			end = start
-		}
-		if start > end {
-			start, end = end, start
-		}
-		title, _ := raw["title"].(string)
-		title = reviewTitlePrefix.ReplaceAllString(strings.TrimSpace(title), "")
-		body, _ := raw["body"].(string)
-		f := codeReviewFinding{Title: capRunes(title, 120), Body: strings.TrimSpace(body), Priority: reviewPriority(raw),
-			Confidence: clampUnit(raw["confidence_score"], 0.5), FilePath: path, Start: start, End: end, InChange: true}
-		if in != nil {
-			f.InChange = false
-			for _, r := range in.hunks[path] {
-				if start <= r.end && end >= r.start {
-					f.InChange = true
-					break
-				}
-			}
-		}
-		findings = append(findings, f)
+	findings := make([]codeReviewFinding, 0, len(res.Findings))
+	for _, f := range res.Findings {
+		findings = append(findings, codeReviewFinding{
+			Title:      f.Title,
+			Body:       f.Body,
+			Priority:   f.Priority,
+			Confidence: f.Confidence,
+			FilePath:   f.FilePath,
+			Start:      f.Start,
+			End:        f.End,
+			InChange:   f.InChange,
+		})
 	}
-	sort.SliceStable(findings, func(i, j int) bool {
-		a, b := findings[i], findings[j]
-		if a.InChange != b.InChange {
-			return a.InChange
-		}
-		pa, pb := 9, 9
-		if a.Priority != nil {
-			pa = *a.Priority
-		}
-		if b.Priority != nil {
-			pb = *b.Priority
-		}
-		if pa != pb {
-			return pa < pb
-		}
-		return a.Confidence > b.Confidence
-	})
-	r := codeReviewResult{findings: findings, structured: true, confidence: clampUnit(data["overall_confidence_score"], 0)}
-	verdict, _ := data["overall_correctness"].(string)
-	switch strings.ToLower(strings.TrimSpace(verdict)) {
-	case "patch is correct":
-		t := true
-		r.correct = &t
-	case "patch is incorrect":
-		f := false
-		r.correct = &f
+	r := codeReviewResult{
+		findings:    findings,
+		structured:  res.Structured,
+		correct:     res.Correct,
+		explanation: res.Explanation,
+		confidence:  res.Confidence,
 	}
-	explanation, _ := data["overall_explanation"].(string)
-	r.explanation = strings.TrimSpace(explanation)
 	if in != nil {
 		r.target, r.files, r.omitted = in.target.describe(), in.files, in.omitted
 	}
