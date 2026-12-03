@@ -18,12 +18,14 @@ type deliveryChange struct {
 	kind       string
 	name       string
 	symbolKind string
+	label      string
 }
 
 type nativeDeliveryChange struct {
 	Kind       string `json:"kind"`
 	Name       string `json:"name"`
 	SymbolKind string `json:"symbol_kind"`
+	Label      string `json:"label"`
 }
 
 func (l *DeliveryLedger) symbolChanges(path string) []deliveryChange {
@@ -69,6 +71,7 @@ func (l *DeliveryLedger) symbolChanges(path string) []deliveryChange {
 			kind:       item.Kind,
 			name:       item.Name,
 			symbolKind: item.SymbolKind,
+			label:      item.Label,
 		})
 	}
 	return changes
@@ -80,12 +83,11 @@ func symbolLabels(changes []deliveryChange) []string {
 	}
 	labels := make([]string, len(changes))
 	for i, change := range changes {
-		suffix := ""
-		switch change.symbolKind {
-		case "def", "async def", "function", "method", "func", "fn":
-			suffix = "()"
+		if change.label != "" {
+			labels[i] = change.label
+		} else {
+			labels[i] = change.name + " " + change.kind
 		}
-		labels[i] = change.name + suffix + " " + change.kind
 	}
 	return labels
 }
