@@ -17,13 +17,16 @@ package main
 // is empty.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"google.golang.org/genai"
 )
@@ -294,22 +297,45 @@ func isTestPath(path string) bool {
 	return testPath.MatchString(strings.ReplaceAll(path, `\`, "/"))
 }
 
-// diffStats is delivery._diff_stats.
-func diffStats(diff string) (added, removed int, created bool) {
-	for _, line := range pySplitLines(diff) {
-		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
-			if strings.HasPrefix(line, "--- /dev/null") {
-				created = true
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "+") {
-			added++
-		} else if strings.HasPrefix(line, "-") {
-			removed++
-		}
+func callDeliveryDiff(payload map[string]any) (diff string, added, removed int, created, ok bool) {
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return "", 0, 0, false, false
 	}
-	return
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", 0, 0, false, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "index", "delivery-diff")
+	cmd.Stdin = bytes.NewReader(raw)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", 0, 0, false, false
+	}
+	var res struct {
+		Diff    string `json:"diff"`
+		Added   int    `json:"added"`
+		Removed int    `json:"removed"`
+		Created bool   `json:"created"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		return "", 0, 0, false, false
+	}
+	return res.Diff, res.Added, res.Removed, res.Created, true
+}
+
+// diffStats delegates to `aria-native index delivery-diff`.
+func diffStats(diff string) (added, removed int, created bool) {
+	_, added, removed, created, ok := callDeliveryDiff(map[string]any{
+		"op":   "stats",
+		"diff": diff,
+	})
+	if ok {
+		return added, removed, created
+	}
+	return 0, 0, false
 }
 
 // pySplitLines is str.splitlines() for the separators diffs use.
@@ -626,91 +652,19 @@ func (c *checkLedger) acceptance() map[string]any {
 // report and the reviewer; the model never sees it. Common leading and
 // trailing lines are trimmed and the rest compared line by line, falling
 // back to replace-all for very large rewrites.
+// lineDiff delegates unified diff generation to `aria-native index delivery-diff`.
 func lineDiff(path string, before, after []byte, existed bool) string {
-	split := func(b []byte) []string {
-		text := strings.ReplaceAll(string(b), "\r\n", "\n")
-		if text == "" {
-			return nil
-		}
-		return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	diff, _, _, _, ok := callDeliveryDiff(map[string]any{
+		"op":      "diff",
+		"path":    path,
+		"before":  string(before),
+		"after":   string(after),
+		"existed": existed,
+	})
+	if ok {
+		return diff
 	}
-	a, b := split(before), split(after)
-	start := 0
-	for start < len(a) && start < len(b) && a[start] == b[start] {
-		start++
-	}
-	endA, endB := len(a), len(b)
-	for endA > start && endB > start && a[endA-1] == b[endB-1] {
-		endA--
-		endB--
-	}
-	if start == endA && start == endB {
-		return ""
-	}
-	var ops []string
-	midA, midB := a[start:endA], b[start:endB]
-	if len(midA)*len(midB) <= 4_000_000 {
-		lcs := make([][]int32, len(midA)+1)
-		for i := range lcs {
-			lcs[i] = make([]int32, len(midB)+1)
-		}
-		for i := len(midA) - 1; i >= 0; i-- {
-			for j := len(midB) - 1; j >= 0; j-- {
-				if midA[i] == midB[j] {
-					lcs[i][j] = lcs[i+1][j+1] + 1
-				} else {
-					lcs[i][j] = max(lcs[i+1][j], lcs[i][j+1])
-				}
-			}
-		}
-		i, j := 0, 0
-		for i < len(midA) || j < len(midB) {
-			switch {
-			case i < len(midA) && j < len(midB) && midA[i] == midB[j]:
-				ops = append(ops, " "+midA[i])
-				i++
-				j++
-			case j < len(midB) && (i == len(midA) || lcs[i][j+1] >= lcs[i+1][j]):
-				ops = append(ops, "+"+midB[j])
-				j++
-			default:
-				ops = append(ops, "-"+midA[i])
-				i++
-			}
-		}
-	} else {
-		for _, line := range midA {
-			ops = append(ops, "-"+line)
-		}
-		for _, line := range midB {
-			ops = append(ops, "+"+line)
-		}
-	}
-	lead := max(0, start-3)
-	tail := min(3, len(a)-endA)
-	var body []string
-	for _, line := range a[lead:start] {
-		body = append(body, " "+line)
-	}
-	body = append(body, ops...)
-	for _, line := range a[endA : endA+tail] {
-		body = append(body, " "+line)
-	}
-	oldCount, newCount := 0, 0
-	for _, line := range body {
-		if line[0] != '+' {
-			oldCount++
-		}
-		if line[0] != '-' {
-			newCount++
-		}
-	}
-	from := "a/" + filepath.ToSlash(path)
-	if !existed {
-		from = "/dev/null"
-	}
-	header := fmt.Sprintf("--- %s\n+++ b/%s\n@@ -%d,%d +%d,%d @@\n", from, filepath.ToSlash(path), lead+min(1, oldCount), oldCount, lead+min(1, newCount), newCount)
-	return header + strings.Join(body, "\n") + "\n"
+	return ""
 }
 
 // deliveryCommand answers `aria-runtime delivery`: {"root", "activities":

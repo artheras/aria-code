@@ -481,6 +481,174 @@ pub fn symbol_changes(req: &DeliverySymbolsRequest) -> Vec<DeliveryChange> {
     compare_symbol_bodies(&before, &req.after, language)
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeliveryDiffRequest {
+    pub op: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub before: String,
+    #[serde(default)]
+    pub after: String,
+    #[serde(default)]
+    pub existed: bool,
+    #[serde(default)]
+    pub diff: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeliveryDiffResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<bool>,
+}
+
+pub fn line_diff(path: &str, before: &str, after: &str, existed: bool) -> String {
+    let split_lines = |s: &str| -> Vec<String> {
+        let norm = s.replace("\r\n", "\n");
+        if norm.is_empty() {
+            return Vec::new();
+        }
+        let trimmed = norm.strip_suffix('\n').unwrap_or(&norm);
+        trimmed.split('\n').map(str::to_string).collect()
+    };
+    let a = split_lines(before);
+    let b = split_lines(after);
+
+    let mut start = 0;
+    while start < a.len() && start < b.len() && a[start] == b[start] {
+        start += 1;
+    }
+    let mut end_a = a.len();
+    let mut end_b = b.len();
+    while end_a > start && end_b > start && a[end_a - 1] == b[end_b - 1] {
+        end_a -= 1;
+        end_b -= 1;
+    }
+    if start == end_a && start == end_b {
+        return String::new();
+    }
+
+    let mid_a = &a[start..end_a];
+    let mid_b = &b[start..end_b];
+    let mut ops = Vec::new();
+    if mid_a.len().saturating_mul(mid_b.len()) <= 4_000_000 {
+        let m = mid_a.len();
+        let n = mid_b.len();
+        let mut lcs = vec![vec![0_i32; n + 1]; m + 1];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                if mid_a[i] == mid_b[j] {
+                    lcs[i][j] = lcs[i + 1][j + 1] + 1;
+                } else {
+                    lcs[i][j] = lcs[i + 1][j].max(lcs[i][j + 1]);
+                }
+            }
+        }
+        let mut i = 0;
+        let mut j = 0;
+        while i < m || j < n {
+            if i < m && j < n && mid_a[i] == mid_b[j] {
+                ops.push(format!(" {}", mid_a[i]));
+                i += 1;
+                j += 1;
+            } else if j < n && (i == m || lcs[i][j + 1] >= lcs[i + 1][j]) {
+                ops.push(format!("+{}", mid_b[j]));
+                j += 1;
+            } else {
+                ops.push(format!("-{}", mid_a[i]));
+                i += 1;
+            }
+        }
+    } else {
+        for line in mid_a {
+            ops.push(format!("-{line}"));
+        }
+        for line in mid_b {
+            ops.push(format!("+{line}"));
+        }
+    }
+
+    let lead = start.saturating_sub(3);
+    let tail = (a.len() - end_a).min(3);
+    let mut body = Vec::new();
+    for line in &a[lead..start] {
+        body.push(format!(" {line}"));
+    }
+    body.extend(ops);
+    for line in &a[end_a..end_a + tail] {
+        body.push(format!(" {line}"));
+    }
+
+    let mut old_count = 0usize;
+    let mut new_count = 0usize;
+    for line in &body {
+        if !line.starts_with('+') {
+            old_count += 1;
+        }
+        if !line.starts_with('-') {
+            new_count += 1;
+        }
+    }
+
+    let slash_path = path.replace('\\', "/");
+    let from = if existed {
+        format!("a/{slash_path}")
+    } else {
+        "/dev/null".to_string()
+    };
+    let old_start = lead + old_count.min(1);
+    let new_start = lead + new_count.min(1);
+    format!(
+        "--- {from}\n+++ b/{slash_path}\n@@ -{old_start},{old_count} +{new_start},{new_count} @@\n{}\n",
+        body.join("\n")
+    )
+}
+
+pub fn diff_stats(diff: &str) -> (usize, usize, bool) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut created = false;
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            if line.starts_with("--- /dev/null") {
+                created = true;
+            }
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed, created)
+}
+
+pub fn handle_delivery_diff(req: &DeliveryDiffRequest) -> DeliveryDiffResponse {
+    if req.op == "stats" {
+        let (added, removed, created) = diff_stats(&req.diff);
+        return DeliveryDiffResponse {
+            diff: None,
+            added: Some(added),
+            removed: Some(removed),
+            created: Some(created),
+        };
+    }
+    let diff = line_diff(&req.path, &req.before, &req.after, req.existed);
+    DeliveryDiffResponse {
+        diff: Some(diff),
+        added: None,
+        removed: None,
+        created: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,5 +680,13 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn test_line_diff_and_stats() {
+        let diff = line_diff("a/b.txt", "one\ntwo\n", "one\nthree\n", true);
+        assert!(diff.contains("--- a/a/b.txt\n+++ b/a/b.txt\n"));
+        let (added, removed, created) = diff_stats(&diff);
+        assert_eq!((added, removed, created), (1, 1, false));
     }
 }

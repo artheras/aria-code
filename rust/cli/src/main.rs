@@ -103,6 +103,7 @@ enum IndexKind {
     ProjectGraph,
     ProjectImpact,
     DeliverySymbols,
+    DeliveryDiff,
 }
 
 #[derive(Debug)]
@@ -333,8 +334,9 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                         Some("project-graph") => IndexKind::ProjectGraph,
                         Some("project-impact") => IndexKind::ProjectImpact,
                         Some("delivery-symbols") => IndexKind::DeliverySymbols,
+                        Some("delivery-diff") => IndexKind::DeliveryDiff,
                         _ => return Err(
-                            "index requires a subcommand: imports, symbols, changes, find-symbol, impact, project-graph, project-impact or delivery-symbols"
+                            "index requires a subcommand: imports, symbols, changes, find-symbol, impact, project-graph, project-impact, delivery-symbols or delivery-diff"
                                 .into(),
                         ),
                     };
@@ -1410,6 +1412,12 @@ fn run(options: Options) -> Result<i32, String> {
                     let req: aria_graph::delivery::DeliverySymbolsRequest =
                         serde_json::from_str(&raw).map_err(invalid)?;
                     let res = aria_graph::delivery::symbol_changes(&req);
+                    serde_json::to_string(&res)
+                }
+                IndexKind::DeliveryDiff => {
+                    let req: aria_graph::delivery::DeliveryDiffRequest =
+                        serde_json::from_str(&raw).map_err(invalid)?;
+                    let res = aria_graph::delivery::handle_delivery_diff(&req);
                     serde_json::to_string(&res)
                 }
             }
