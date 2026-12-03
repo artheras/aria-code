@@ -96,6 +96,8 @@ enum IndexKind {
     Changes,
     FindSymbol,
     Impact,
+    ProjectGraph,
+    ProjectImpact,
 }
 
 #[derive(Debug)]
@@ -318,8 +320,10 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                         Some("changes") => IndexKind::Changes,
                         Some("find-symbol") => IndexKind::FindSymbol,
                         Some("impact") => IndexKind::Impact,
+                        Some("project-graph") => IndexKind::ProjectGraph,
+                        Some("project-impact") => IndexKind::ProjectImpact,
                         _ => return Err(
-                            "index requires a subcommand: imports, symbols, changes, find-symbol or impact"
+                            "index requires a subcommand: imports, symbols, changes, find-symbol, impact, project-graph or project-impact"
                                 .into(),
                         ),
                     };
@@ -1331,6 +1335,34 @@ fn run(options: Options) -> Result<i32, String> {
                         })
                         .unwrap_or_default();
                     let res = engine::tools::impact_structured(&options.workspace, &paths)?;
+                    serde_json::to_string(&res)
+                }
+                IndexKind::ProjectGraph => {
+                    let res = aria_graph::project::build_project_graph(&options.workspace)?;
+                    serde_json::to_string(&res)
+                }
+                IndexKind::ProjectImpact => {
+                    let req: serde_json::Value = serde_json::from_str(&raw).map_err(invalid)?;
+                    let targets: Vec<String> = req
+                        .get("targets")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|item| item.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let res = if let Some(graph_val) = req.get("graph") {
+                        let g: aria_graph::project::ProjectGraphPayload =
+                            serde_json::from_value(graph_val.clone()).map_err(invalid)?;
+                        aria_graph::project::compute_project_impact_for_graph(
+                            &options.workspace,
+                            &g,
+                            &targets,
+                        )?
+                    } else {
+                        aria_graph::project::compute_project_impact(&options.workspace, &targets)?
+                    };
                     serde_json::to_string(&res)
                 }
             }
@@ -2360,6 +2392,10 @@ mod tests {
         assert!(matches!(
             options(&["index", "impact"]).unwrap().mode,
             Mode::Index(IndexKind::Impact)
+        ));
+        assert!(matches!(
+            options(&["index", "project-graph"]).unwrap().mode,
+            Mode::Index(IndexKind::ProjectGraph)
         ));
     }
     #[test]
