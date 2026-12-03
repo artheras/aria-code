@@ -494,6 +494,8 @@ pub struct DeliveryDiffRequest {
     pub existed: bool,
     #[serde(default)]
     pub diff: String,
+    #[serde(default)]
+    pub report: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -506,6 +508,8 @@ pub struct DeliveryDiffResponse {
     pub removed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rendered: Option<String>,
 }
 
 pub fn line_diff(path: &str, before: &str, after: &str, existed: bool) -> String {
@@ -638,6 +642,18 @@ pub fn handle_delivery_diff(req: &DeliveryDiffRequest) -> DeliveryDiffResponse {
             added: Some(added),
             removed: Some(removed),
             created: Some(created),
+            rendered: None,
+        };
+    }
+    if req.op == "render" {
+        let rendered =
+            render_delivery_report(req.report.as_ref().unwrap_or(&serde_json::Value::Null));
+        return DeliveryDiffResponse {
+            diff: None,
+            added: None,
+            removed: None,
+            created: None,
+            rendered: Some(rendered),
         };
     }
     let diff = line_diff(&req.path, &req.before, &req.after, req.existed);
@@ -646,7 +662,292 @@ pub fn handle_delivery_diff(req: &DeliveryDiffRequest) -> DeliveryDiffResponse {
         added: None,
         removed: None,
         created: None,
+        rendered: None,
     }
+}
+
+fn py_truthy(val: Option<&serde_json::Value>) -> bool {
+    match val {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(serde_json::Value::String(s)) => !s.is_empty(),
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        Some(serde_json::Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+fn py_str(val: Option<&serde_json::Value>) -> String {
+    let Some(v) = val else {
+        return "None".to_string();
+    };
+    match v {
+        serde_json::Value::Null => "None".to_string(),
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Bool(b) => {
+            if *b {
+                "True".to_string()
+            } else {
+                "False".to_string()
+            }
+        }
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
+            } else if let Some(f) = n.as_f64() {
+                let s = f.to_string();
+                if !s.contains(['.', 'e', 'E']) {
+                    format!("{s}.0")
+                } else {
+                    s
+                }
+            } else {
+                n.to_string()
+            }
+        }
+        _ => v.to_string(),
+    }
+}
+
+fn str_list(val: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(serde_json::Value::Array(arr)) = val else {
+        return Vec::new();
+    };
+    arr.iter().map(|v| py_str(Some(v))).collect()
+}
+
+fn level_name(level: i64) -> &'static str {
+    match level {
+        0 => "none",
+        1 => "low",
+        2 => "medium",
+        3 => "high",
+        4 => "critical",
+        _ => "",
+    }
+}
+
+pub fn render_delivery_report(report: &serde_json::Value) -> String {
+    let status = report
+        .get("status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_uppercase();
+    let mut lines = vec![status];
+
+    let changed = report
+        .get("changed")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if !changed.is_empty() {
+        let width = changed
+            .iter()
+            .map(|c| {
+                c.get("path")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        lines.push(String::new());
+        lines.push("Changed".to_string());
+        let mut total_added = 0i64;
+        let mut total_removed = 0i64;
+        for c in changed {
+            let path = c.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let added = c.get("added").and_then(|v| v.as_i64()).unwrap_or(0);
+            let removed = c.get("removed").and_then(|v| v.as_i64()).unwrap_or(0);
+            let created = c.get("created").and_then(|v| v.as_bool()).unwrap_or(false);
+            total_added += added;
+            total_removed += removed;
+            let mark = if created { "A" } else { "M" };
+            let mut stats = format!("+{added}");
+            if removed != 0 || !created {
+                stats.push_str(&format!(" -{removed}"));
+            }
+            let pad = width.saturating_sub(path.chars().count());
+            lines.push(format!("  {mark} {path}{}  {stats}", " ".repeat(pad)));
+
+            let symbols = str_list(c.get("symbols"));
+            if !symbols.is_empty() {
+                let mut shown = symbols[..symbols.len().min(4)].join(" · ");
+                if symbols.len() > 4 {
+                    shown.push_str(&format!(" · +{}", symbols.len() - 4));
+                }
+                lines.push(format!("      {shown}"));
+            }
+            let tested_by = str_list(c.get("tested_by"));
+            if !tested_by.is_empty() {
+                let mut shown = tested_by[..tested_by.len().min(3)].join(", ");
+                if tested_by.len() > 3 {
+                    shown.push_str(&format!(" +{}", tested_by.len() - 3));
+                }
+                lines.push(format!("      tested by {shown}"));
+            }
+        }
+        if changed.len() > 1 {
+            lines.push(format!(
+                "  {} files · +{total_added} / -{total_removed}",
+                changed.len()
+            ));
+        }
+        let impact = report.get("impact").and_then(|v| v.as_str()).unwrap_or("");
+        if !impact.is_empty() {
+            lines.push(format!("  impact {impact}"));
+        }
+    }
+
+    let checks = report
+        .get("checks")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let not_run = report
+        .get("not_run")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let has_verified = report.get("verified").is_some_and(|v| !v.is_null());
+
+    lines.push(String::new());
+    lines.push("Verified".to_string());
+    if !checks.is_empty() {
+        for check in checks {
+            let ok = py_truthy(check.get("passed"));
+            let (mark, tail) = if !ok {
+                let mut t = format!("  (exit {})", py_str(check.get("exit_code")));
+                if py_truthy(check.get("preexisting")) {
+                    t.push_str(" — already failing before this change");
+                }
+                ("✗", t)
+            } else {
+                ("✓", String::new())
+            };
+            let command = check.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            lines.push(format!("  {mark} {command}{tail}"));
+            let failures = str_list(check.get("new_failures"));
+            if !failures.is_empty() {
+                let mut shown = failures[..failures.len().min(3)].join(", ");
+                if failures.len() > 3 {
+                    shown.push_str(&format!(" … +{}", failures.len() - 3));
+                }
+                lines.push(format!("      new failures: {shown}"));
+            }
+        }
+        if !has_verified && !changed.is_empty() {
+            lines.push("  ⚠ changed again after the last check".to_string());
+        }
+    } else if not_run.is_empty() && !changed.is_empty() {
+        lines.push("  — no check ran (none could be inferred)".to_string());
+    } else if not_run.is_empty() {
+        lines.push("  — no check ran".to_string());
+    }
+    for item in not_run {
+        lines.push(format!(
+            "  · not run: {} — {}",
+            py_str(item.get("command")),
+            py_str(item.get("reason"))
+        ));
+    }
+
+    if let Some(serde_json::Value::Object(beh)) = report.get("behaviour") {
+        if !beh.is_empty() {
+            lines.push(String::new());
+            lines.push("Behaviour".to_string());
+            for key in ["before", "after", "why", "impact"] {
+                if py_truthy(beh.get(key)) {
+                    let label = format!("{}{}", key[..1].to_uppercase(), &key[1..]);
+                    let pad = 7usize.saturating_sub(label.len());
+                    lines.push(format!(
+                        "  {label}{}{}",
+                        " ".repeat(pad),
+                        py_str(beh.get(key))
+                    ));
+                }
+            }
+        }
+    }
+
+    lines.push(String::new());
+    lines.push("Review".to_string());
+    let review_lines = str_list(report.get("review_lines"));
+    if !review_lines.is_empty() {
+        for l in review_lines {
+            lines.push(format!("  {l}"));
+        }
+    } else {
+        let rev = report.get("review").and_then(|v| v.as_str()).unwrap_or("");
+        lines.push(format!("  {rev}"));
+    }
+
+    if let Some(level) = report.get("risk_level").and_then(|v| v.as_i64()) {
+        let mut risk = format!("  L{level} {}", level_name(level));
+        let risk_summary = report
+            .get("risk_summary")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !risk_summary.is_empty() {
+            risk.push_str(&format!(" · {risk_summary}"));
+        }
+        lines.push(String::new());
+        lines.push("Risk".to_string());
+        lines.push(risk);
+    }
+
+    let refused = report
+        .get("refused")
+        .and_then(|v| v.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if !refused.is_empty() {
+        lines.push(String::new());
+        lines.push("Contract".to_string());
+        for item in refused {
+            let tool = item
+                .get("tool")
+                .filter(|v| !v.is_null())
+                .map(|v| py_str(Some(v)))
+                .unwrap_or_default();
+            let reason = item
+                .get("reason")
+                .filter(|v| !v.is_null())
+                .map(|v| py_str(Some(v)))
+                .unwrap_or_default();
+            lines.push(format!("  × {tool}: {reason}"));
+        }
+    }
+
+    let checkpoints = str_list(report.get("checkpoints"));
+    if !checkpoints.is_empty() {
+        let mut label = format!("{} checkpoint", checkpoints.len());
+        if checkpoints.len() != 1 {
+            label.push('s');
+        }
+        let rewind_hint = report
+            .get("rewind_hint")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if !rewind_hint.is_empty() {
+            label.push_str(&format!(" · {rewind_hint}"));
+        }
+        lines.push(String::new());
+        lines.push("Checkpoint".to_string());
+        lines.push(format!("  {label}"));
+    }
+
+    let next = report.get("next").and_then(|v| v.as_str()).unwrap_or("");
+    if !next.is_empty() {
+        lines.push(String::new());
+        lines.push("Next".to_string());
+        lines.push(format!("  {next}"));
+    }
+
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -688,5 +989,27 @@ mod tests {
         assert!(diff.contains("--- a/a/b.txt\n+++ b/a/b.txt\n"));
         let (added, removed, created) = diff_stats(&diff);
         assert_eq!((added, removed, created), (1, 1, false));
+    }
+
+    #[test]
+    fn test_render_delivery_report() {
+        let out = render_delivery_report(&serde_json::json!({
+            "status": "complete",
+            "changed": [{"path": "a.go", "added": 3, "removed": 1, "created": false, "symbols": ["Foo"], "tested_by": ["a_test.go"]}],
+            "checks": [{"command": "go test ./...", "passed": true}],
+            "verified": true,
+            "behaviour": {"before": "old", "after": "new"},
+            "review_lines": ["✓ no blocking findings"],
+            "risk_level": 1,
+            "risk_summary": "low",
+            "checkpoints": ["cp1"],
+            "rewind_hint": "/rewind cp1",
+            "next": "done"
+        }));
+        assert!(out.starts_with("COMPLETE\n\nChanged\n  M a.go  +3 -1"));
+        assert!(out.contains("Behaviour\n  Before old\n  After  new"));
+        assert!(out.contains("Risk\n  L1 low · low"));
+        assert!(out.contains("Checkpoint\n  1 checkpoint · /rewind cp1"));
+        assert!(out.contains("Next\n  done"));
     }
 }

@@ -42,13 +42,6 @@ type changedFile struct {
 	TestedBy []string `json:"tested_by"`
 }
 
-func (c *changedFile) mark() string {
-	if c.Created {
-		return "A"
-	}
-	return "M"
-}
-
 type DeliveryReport struct {
 	Status      string
 	Changed     []*changedFile
@@ -69,14 +62,6 @@ type DeliveryReport struct {
 
 func (r DeliveryReport) worthShowing() bool {
 	return len(r.Changed) > 0 || len(r.Checks) > 0 || len(r.Refused) > 0
-}
-
-func (r DeliveryReport) totals() (added, removed int) {
-	for _, c := range r.Changed {
-		added += c.Added
-		removed += c.Removed
-	}
-	return
 }
 
 // asDict is DeliveryReport.as_dict.
@@ -169,118 +154,71 @@ func stringList(value any) []string {
 
 // Render is DeliveryReport.render.
 func (r DeliveryReport) Render(rewindHint, root string) string {
-	lines := []string{strings.ToUpper(r.Status)}
-	if len(r.Changed) > 0 {
-		width := 0
-		for _, c := range r.Changed {
-			width = max(width, len([]rune(displayPath(c.Path, root))))
-		}
-		lines = append(lines, "", "Changed")
-		for _, c := range r.Changed {
-			stats := fmt.Sprintf("+%d", c.Added)
-			if c.Removed != 0 || !c.Created {
-				stats += fmt.Sprintf(" -%d", c.Removed)
-			}
-			lines = append(lines, fmt.Sprintf("  %s %-*s  %s", c.mark(), width, displayPath(c.Path, root), stats))
-			if len(c.Symbols) > 0 {
-				shown := strings.Join(c.Symbols[:min(4, len(c.Symbols))], " · ")
-				if len(c.Symbols) > 4 {
-					shown += fmt.Sprintf(" · +%d", len(c.Symbols)-4)
-				}
-				lines = append(lines, "      "+shown)
-			}
-			if len(c.TestedBy) > 0 {
-				shown := strings.Join(c.TestedBy[:min(3, len(c.TestedBy))], ", ")
-				if len(c.TestedBy) > 3 {
-					shown += fmt.Sprintf(" +%d", len(c.TestedBy)-3)
-				}
-				lines = append(lines, "      tested by "+shown)
-			}
-		}
-		if len(r.Changed) > 1 {
-			added, removed := r.totals()
-			lines = append(lines, fmt.Sprintf("  %d files · +%d / -%d", len(r.Changed), added, removed))
-		}
-		if r.Impact != "" {
-			lines = append(lines, "  impact "+r.Impact)
-		}
+	bin := findGraphNativeBinary()
+	if bin == "" {
+		return strings.ToUpper(r.Status)
 	}
-	lines = append(lines, "", "Verified")
-	if len(r.Checks) > 0 {
-		for _, check := range r.Checks {
-			ok := truthy(check["passed"])
-			tail, mark := "", "✓"
-			if !ok {
-				mark = "✗"
-				tail = fmt.Sprintf("  (exit %s)", pyValue(check["exit_code"]))
-				if truthy(check["preexisting"]) {
-					tail += " — already failing before this change"
-				}
-			}
-			command, _ := check["command"].(string)
-			lines = append(lines, fmt.Sprintf("  %s %s%s", mark, command, tail))
-			if failures := stringList(check["new_failures"]); len(failures) > 0 {
-				shown := strings.Join(failures[:min(3, len(failures))], ", ")
-				if len(failures) > 3 {
-					shown += fmt.Sprintf(" … +%d", len(failures)-3)
-				}
-				lines = append(lines, "      new failures: "+shown)
-			}
-		}
-		if r.Verified == nil && len(r.Changed) > 0 {
-			lines = append(lines, "  ⚠ changed again after the last check")
-		}
-	} else if len(r.NotRun) == 0 && len(r.Changed) > 0 {
-		lines = append(lines, "  — no check ran (none could be inferred)")
-	} else if len(r.NotRun) == 0 {
-		lines = append(lines, "  — no check ran")
+	changed := make([]map[string]any, 0, len(r.Changed))
+	for _, c := range r.Changed {
+		changed = append(changed, map[string]any{
+			"path":      displayPath(c.Path, root),
+			"added":     c.Added,
+			"removed":   c.Removed,
+			"created":   c.Created,
+			"symbols":   orEmpty(c.Symbols),
+			"tested_by": orEmpty(c.TestedBy),
+		})
 	}
-	for _, item := range r.NotRun {
-		lines = append(lines, fmt.Sprintf("  · not run: %s — %s", pyStr(item["command"]), pyStr(item["reason"])))
+	var verified any
+	if r.Verified != nil {
+		verified = *r.Verified
 	}
-	if len(r.Behaviour) > 0 {
-		lines = append(lines, "", "Behaviour")
-		for _, key := range []string{"before", "after", "why", "impact"} {
-			if truthy(r.Behaviour[key]) {
-				lines = append(lines, fmt.Sprintf("  %-7s%s", strings.ToUpper(key[:1])+key[1:], pyStr(r.Behaviour[key])))
-			}
-		}
-	}
-	lines = append(lines, "", "Review")
-	review := r.ReviewLines
-	if len(review) == 0 {
-		review = []string{r.Review}
-	}
-	for _, line := range review {
-		lines = append(lines, "  "+line)
-	}
+	var riskLevel any
 	if r.RiskLevel != nil {
-		risk := fmt.Sprintf("  L%d %s", *r.RiskLevel, levelNames[*r.RiskLevel])
-		if r.RiskSummary != "" {
-			risk += " · " + r.RiskSummary
-		}
-		lines = append(lines, "", "Risk", risk)
+		riskLevel = *r.RiskLevel
 	}
-	if len(r.Refused) > 0 {
-		lines = append(lines, "", "Contract")
-		for _, item := range r.Refused {
-			lines = append(lines, fmt.Sprintf("  × %s: %s", pyStr(orNone(item["tool"])), pyStr(orNone(item["reason"]))))
-		}
+	reqBody, err := json.Marshal(map[string]any{
+		"op": "render",
+		"report": map[string]any{
+			"status":       r.Status,
+			"changed":      changed,
+			"checks":       orEmptyMaps(r.Checks),
+			"not_run":      orEmptyMaps(r.NotRun),
+			"verified":     verified,
+			"review":       r.Review,
+			"review_lines": orEmpty(r.ReviewLines),
+			"behaviour":    r.Behaviour,
+			"risk_level":   riskLevel,
+			"risk_summary": r.RiskSummary,
+			"checkpoints":  orEmpty(r.Checkpoints),
+			"refused":      orEmptyMaps(r.Refused),
+			"rewind_hint":  rewindHint,
+			"next":         r.Next,
+			"impact":       r.Impact,
+		},
+	})
+	if err != nil {
+		return strings.ToUpper(r.Status)
 	}
-	if len(r.Checkpoints) > 0 {
-		label := fmt.Sprintf("%d checkpoint", len(r.Checkpoints))
-		if len(r.Checkpoints) != 1 {
-			label += "s"
-		}
-		if rewindHint != "" {
-			label += " · " + rewindHint
-		}
-		lines = append(lines, "", "Checkpoint", "  "+label)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	workRoot := root
+	if workRoot == "" {
+		workRoot = "."
 	}
-	if r.Next != "" {
-		lines = append(lines, "", "Next", "  "+r.Next)
+	cmd := exec.CommandContext(ctx, bin, "-C", workRoot, "index", "delivery-diff")
+	cmd.Stdin = bytes.NewReader(reqBody)
+	out, err := cmd.Output()
+	if err != nil {
+		return strings.ToUpper(r.Status)
 	}
-	return strings.Join(lines, "\n")
+	var resp struct {
+		Rendered string `json:"rendered"`
+	}
+	if json.Unmarshal(out, &resp) != nil {
+		return strings.ToUpper(r.Status)
+	}
+	return resp.Rendered
 }
 
 // orNone stands in for dict.get(key, ""): a missing key renders as "".
