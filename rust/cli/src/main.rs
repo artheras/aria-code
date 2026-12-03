@@ -9,6 +9,7 @@ mod sessions;
 mod state;
 mod stream;
 mod updates;
+mod verify;
 mod worker;
 
 use serde_json::{json, Value};
@@ -168,6 +169,7 @@ enum Mode {
     Version,
     Index(IndexKind),
     Risk,
+    VerifyPlan,
     Run(Vec<OsString>),
     Chat {
         args: Vec<OsString>,
@@ -341,6 +343,12 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("risk reads its request from stdin".into());
                 }
                 break Mode::Risk;
+            }
+            Some("verify-plan") => {
+                if args.next().is_some() {
+                    return Err("verify-plan reads its request from stdin".into());
+                }
+                break Mode::VerifyPlan;
             }
             Some("run") => {
                 let mut rest: Vec<_> = args.collect();
@@ -1397,6 +1405,36 @@ fn run(options: Options) -> Result<i32, String> {
             }
             let out = risk::handle_risk_cli(&raw)?;
             println!("{out}");
+            Ok(0)
+        }
+        Mode::VerifyPlan => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("VerifyPlan request: {e}"))?;
+            if raw.len() > 1024 * 1024 {
+                return Err("VerifyPlan request exceeds 1 MiB".into());
+            }
+            let req: Value = if raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&raw).map_err(|e| format!("Invalid verify-plan JSON: {e}"))?
+            };
+            let paths: Vec<String> = req
+                .get("paths")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let out = verify::plan_verification(&options.workspace, &paths);
+            println!(
+                "{}",
+                serde_json::to_string(&out).map_err(|e| e.to_string())?
+            );
             Ok(0)
         }
         Mode::Run(args) => run_python(options.python, options.workspace, args, None),
