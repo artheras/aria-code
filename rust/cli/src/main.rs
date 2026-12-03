@@ -1,5 +1,6 @@
 mod chat;
 mod completions;
+mod diagnostics;
 mod engine;
 mod frontend;
 mod render;
@@ -170,6 +171,7 @@ enum Mode {
     Index(IndexKind),
     Risk,
     VerifyPlan,
+    Diagnostics,
     Run(Vec<OsString>),
     Chat {
         args: Vec<OsString>,
@@ -349,6 +351,12 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("verify-plan reads its request from stdin".into());
                 }
                 break Mode::VerifyPlan;
+            }
+            Some("diagnostics") => {
+                if args.next().is_some() {
+                    return Err("diagnostics reads its request from stdin".into());
+                }
+                break Mode::Diagnostics;
             }
             Some("run") => {
                 let mut rest: Vec<_> = args.collect();
@@ -1435,6 +1443,19 @@ fn run(options: Options) -> Result<i32, String> {
                 "{}",
                 serde_json::to_string(&out).map_err(|e| e.to_string())?
             );
+            Ok(0)
+        }
+        Mode::Diagnostics => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(1024 * 1024 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("Diagnostics request: {e}"))?;
+            if raw.len() > 1024 * 1024 {
+                return Err("Diagnostics request exceeds 1 MiB".into());
+            }
+            let out = diagnostics::handle_diagnostics_cli(&options.workspace, &raw)?;
+            println!("{out}");
             Ok(0)
         }
         Mode::Run(args) => run_python(options.python, options.workspace, args, None),
