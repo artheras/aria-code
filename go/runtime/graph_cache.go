@@ -5,7 +5,6 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -42,38 +41,7 @@ func cachedImpactLine(sources []string) string {
 }
 
 func (r graphImpact) reportLine() string {
-	if len(r.targets) == 0 || sameStrings(r.unresolved, r.targets) {
-		return ""
-	}
-	reach := len(r.direct) + len(r.indirect)
-	fileWord, testWord := "files", "tests"
-	if reach == 1 {
-		fileWord = "file"
-	}
-	if len(r.tests) == 1 {
-		testWord = "test"
-	}
-	parts := []string{
-		r.breadth(),
-		fmt.Sprintf("%d %s depend on it", reach, fileWord),
-		fmt.Sprintf("%d %s", len(r.tests), testWord),
-	}
-	if len(r.services) > 0 {
-		parts = append(parts, strings.Join(r.services, ", "))
-	}
-	return strings.Join(parts, " · ")
-}
-
-func sameStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	return r.cachedReportLine
 }
 
 func repositoryOf(raw string) (origin, relative string, ok bool) {
