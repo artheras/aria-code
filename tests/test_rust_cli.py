@@ -1,5 +1,6 @@
 """Integration tests against the real compiled executable on all three OSes."""
 import json
+import locale
 import os
 from pathlib import Path
 import signal
@@ -19,6 +20,9 @@ def native(tmp_path):
            "ARIA_USER_OUTPUT_ROOT": str(tmp_path / "outputs"), "PYTHONIOENCODING": "utf-8"}
 
     def call(*args, **kwargs):
+        # The wire is UTF-8 even when Windows' default text encoding is not.
+        if kwargs.get("text") or kwargs.get("universal_newlines"):
+            kwargs.setdefault("encoding", "utf-8")
         return subprocess.run([binary, "--python", sys.executable, "-C", str(tmp_path), *args],
                               capture_output=True, env=env, timeout=20, **kwargs)
     return binary, env, call
@@ -120,7 +124,11 @@ def test_ctrl_c_cancels_instead_of_waiting_for_tool(native, tmp_path):
         process.wait()
 
 
-def test_app_protocol_preserves_future_events_and_request_payloads(native, tmp_path):
+def test_app_protocol_preserves_future_events_and_request_payloads(native, tmp_path, monkeypatch):
+    # Reproduce a Windows legacy locale on every OS. Explicit UTF-8 must keep
+    # both the child input and the Rust stdout correct without ASCII-only data.
+    monkeypatch.setattr(locale, "getencoding", lambda: "cp1252", raising=False)
+    monkeypatch.setattr(locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252")
     _, env, call = native
     env["ARIA_ENGINE"] = "python"
     env["PYTHONPATH"] = fake_package(tmp_path, "app_server", """
