@@ -1,6 +1,7 @@
 //! Reusable agent logic without terminal, filesystem, subprocess or HTTP dependencies.
 //! Hosts execute tools and provide their outcomes; this crate does not grant permissions.
 pub mod conversation;
+pub mod execution;
 pub mod response;
 pub mod tool_loop;
 
