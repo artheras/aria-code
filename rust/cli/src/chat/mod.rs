@@ -2687,7 +2687,7 @@ fn try_dispatch_native_turn(
                 if use_agent {
                     if let Some(api_key) = cloud.resolve_api_key() {
                         let ws_path = Path::new(&workspace).to_path_buf();
-                        let res = crate::engine::agent::run_cloud_agent_with_history(
+                        let res = crate::engine::agent::run_cloud_agent_with_history_cancelable(
                             cloud,
                             &api_key,
                             &model,
@@ -2697,13 +2697,16 @@ fn try_dispatch_native_turn(
                             allow_write,
                             6,
                             timeout,
-                            |tool, args, result| {
+                            || cancel.is_cancelled(),
+                            |tool, args| {
                                 let _ = tx.send(json!({
                                     "protocol": 1,
                                     "type": "tool.started",
                                     "tool": tool,
                                     "params": args
                                 }));
+                            },
+                            |tool, _args, result| {
                                 let _ = tx.send(json!({
                                     "protocol": 1,
                                     "type": "tool.completed",
@@ -2730,6 +2733,7 @@ fn try_dispatch_native_turn(
                                 );
                                 "ok"
                             }
+                            Err(e) if e == "cancelled" => "cancelled",
                             Err(e) => {
                                 let _ = tx.send(json!({
                                     "protocol": 1,

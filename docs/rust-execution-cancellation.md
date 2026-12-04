@@ -27,8 +27,9 @@ An operation admitted just before cancellation may finish, and completed writes
 are not automatically rolled back. Completed tool callbacks and in-memory proof
 state are retained; durable interrupted-turn journals/proof recovery are separate
 work. This slice does not change approval-mode semantics or implement a new
-approval dialog engine. Non-cancelable cloud agent adapters retain their existing
-compatibility wrappers and need a later cancellation migration.
+approval dialog engine. Interactive OpenAI-compatible, Anthropic and Gemini tool loops now share these
+checks; see [cloud cancellation and transport limits](rust-cloud-cancellation.md).
+Legacy non-cancelable entrypoints retain compatibility wrappers.
 
 Public core tests cover shared cross-thread visibility, monotonic cancellation
 and independent new turns. Host tests exercise token retirement in actual turn

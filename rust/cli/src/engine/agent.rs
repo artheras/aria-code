@@ -220,6 +220,7 @@ impl ToolLoopGuard {
         Value::Array(arr)
     }
 
+    #[cfg(test)]
     fn execute(
         &mut self,
         workspace: &Path,
@@ -258,6 +259,7 @@ impl ToolLoopGuard {
         None
     }
 
+    #[cfg(test)]
     fn execute_with_start(
         &mut self,
         workspace: &Path,
@@ -362,6 +364,7 @@ impl ToolLoopGuard {
     }
 
     /// Execute a batch of tool calls, running pure read-only local tools concurrently.
+    #[cfg(test)]
     fn execute_batch<FStart, FDone>(
         &mut self,
         workspace: &Path,
@@ -755,6 +758,14 @@ pub fn run_native_agent_with_history_streaming_steerable(
     Err("Native agent exceeded max_rounds without final answer".into())
 }
 
+fn cloud_io_error(cancelled: bool, context: &str, error: impl std::fmt::Display) -> String {
+    if cancelled {
+        aria_core::execution::Cancelled.into()
+    } else {
+        format!("{context}: {error}")
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_messages_agent_with_history(
     endpoint_url: &str,
@@ -766,7 +777,9 @@ fn run_messages_agent_with_history(
     allow_write: bool,
     max_rounds: usize,
     timeout: Duration,
-    mut on_tool: impl FnMut(&str, &Value, &Value),
+    should_cancel: &impl Fn() -> bool,
+    on_tool_start: &mut impl FnMut(&str, &Value),
+    on_tool: &mut impl FnMut(&str, &Value, &Value),
 ) -> Result<String, String> {
     let model_id = model.split('/').next_back().unwrap_or(model);
     let mut guard = ToolLoopGuard::new(workspace);
@@ -784,6 +797,7 @@ fn run_messages_agent_with_history(
         .new_agent();
 
     for _ in 0..max_rounds.clamp(1, 16) {
+        aria_core::execution::ensure_running(should_cancel())?;
         compact::compact_messages_if_needed(&mut messages, 24_000, 8);
         let payload = json!({
             "model": model_id,
@@ -798,11 +812,13 @@ fn run_messages_agent_with_history(
             .header("anthropic-version", "2023-06-01")
             .content_type("application/json")
             .send(payload.to_string())
-            .map_err(|e| format!("Native cloud agent request failed: {e}"))?;
+            .map_err(|e| cloud_io_error(should_cancel(), "Native cloud agent request failed", e))?;
+        aria_core::execution::ensure_running(should_cancel())?;
         let raw = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| format!("Read response failed: {e}"))?;
+            .map_err(|e| cloud_io_error(should_cancel(), "Read response failed", e))?;
+        aria_core::execution::ensure_running(should_cancel())?;
         let (content, calls) = parse_messages_turn(&raw)?;
         if calls.is_empty() {
             if let Some(nudge) = guard.verify_nudge(workspace) {
@@ -812,6 +828,7 @@ fn run_messages_agent_with_history(
                 messages.push(json!({ "role": "user", "content": nudge }));
                 continue;
             }
+            aria_core::execution::ensure_running(should_cancel())?;
             return Ok(guard.finalize_turn(workspace, content));
         }
 
@@ -831,34 +848,40 @@ fn run_messages_agent_with_history(
 
         let mut tool_results = Vec::new();
         for (id, call) in calls {
-            let content_str = guard.execute(workspace, &call, allow_write, &mut on_tool);
+            let content_str = guard.execute_with_start_cancelable(
+                workspace,
+                &call,
+                allow_write,
+                should_cancel,
+                on_tool_start,
+                on_tool,
+            )?;
             tool_results.push(json!({
                 "type": "tool_result",
                 "tool_use_id": id,
                 "content": content_str,
             }));
         }
+        aria_core::execution::ensure_running(should_cancel())?;
         messages.push(json!({ "role": "user", "content": tool_results }));
     }
+    aria_core::execution::ensure_running(should_cancel())?;
     Err("Native cloud agent exceeded max_rounds without final answer".into())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn run_gemini_agent_with_history(
-    api_key: &str,
-    model: &str,
+    endpoint_url: &str,
     workspace: &Path,
     history: &[(String, String)],
     prompt: &str,
     allow_write: bool,
     max_rounds: usize,
     timeout: Duration,
-    mut on_tool: impl FnMut(&str, &Value, &Value),
+    should_cancel: &impl Fn() -> bool,
+    on_tool_start: &mut impl FnMut(&str, &Value),
+    on_tool: &mut impl FnMut(&str, &Value, &Value),
 ) -> Result<String, String> {
-    let model_id = model.split('/').next_back().unwrap_or(model);
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={api_key}"
-    );
     let mut guard = ToolLoopGuard::new(workspace);
     let tools_decl = gemini_tool_schemas(&guard.all_tool_schemas());
     let system_prompt = build_coding_system_prompt(workspace);
@@ -877,20 +900,23 @@ fn run_gemini_agent_with_history(
         .new_agent();
 
     for _ in 0..max_rounds.clamp(1, 16) {
+        aria_core::execution::ensure_running(should_cancel())?;
         let payload = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents,
             "tools": tools_decl,
         });
         let mut resp = agent
-            .post(&url)
+            .post(endpoint_url)
             .content_type("application/json")
             .send(payload.to_string())
-            .map_err(|e| format!("Native cloud agent request failed: {e}"))?;
+            .map_err(|e| cloud_io_error(should_cancel(), "Native cloud agent request failed", e))?;
+        aria_core::execution::ensure_running(should_cancel())?;
         let raw = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| format!("Read response failed: {e}"))?;
+            .map_err(|e| cloud_io_error(should_cancel(), "Read response failed", e))?;
+        aria_core::execution::ensure_running(should_cancel())?;
         let (content, calls) = parse_gemini_turn(&raw)?;
         if calls.is_empty() {
             if let Some(nudge) = guard.verify_nudge(workspace) {
@@ -900,6 +926,7 @@ fn run_gemini_agent_with_history(
                 contents.push(json!({ "role": "user", "parts": [{ "text": nudge }] }));
                 continue;
             }
+            aria_core::execution::ensure_running(should_cancel())?;
             return Ok(guard.finalize_turn(workspace, content));
         }
 
@@ -914,7 +941,14 @@ fn run_gemini_agent_with_history(
         }
         contents.push(json!({ "role": "model", "parts": model_parts }));
 
-        let results = guard.execute_batch(workspace, &calls, allow_write, |_, _| {}, &mut on_tool);
+        let results = guard.execute_batch_cancelable(
+            workspace,
+            &calls,
+            allow_write,
+            should_cancel,
+            &mut *on_tool_start,
+            &mut *on_tool,
+        )?;
         let mut response_parts = Vec::new();
         for (call, content_str) in calls.into_iter().zip(results) {
             response_parts.push(json!({
@@ -926,6 +960,7 @@ fn run_gemini_agent_with_history(
         }
         contents.push(json!({ "role": "user", "parts": response_parts }));
     }
+    aria_core::execution::ensure_running(should_cancel())?;
     Err("Native cloud agent exceeded max_rounds without final answer".into())
 }
 
@@ -968,12 +1003,79 @@ pub fn run_cloud_agent_with_history(
     allow_write: bool,
     max_rounds: usize,
     timeout: Duration,
+    on_tool: impl FnMut(&str, &Value, &Value),
+) -> Result<String, String> {
+    run_cloud_agent_with_history_cancelable(
+        provider,
+        api_key,
+        model,
+        workspace,
+        history,
+        prompt,
+        allow_write,
+        max_rounds,
+        timeout,
+        || false,
+        |_, _| {},
+        on_tool,
+    )
+}
+
+/// Cooperative cancellation at provider-response and tool-dispatch boundaries.
+#[allow(clippy::too_many_arguments)]
+pub fn run_cloud_agent_with_history_cancelable(
+    provider: CloudProvider,
+    api_key: &str,
+    model: &str,
+    workspace: &Path,
+    history: &[(String, String)],
+    prompt: &str,
+    allow_write: bool,
+    max_rounds: usize,
+    timeout: Duration,
+    should_cancel: impl Fn() -> bool,
+    mut on_tool_start: impl FnMut(&str, &Value),
     mut on_tool: impl FnMut(&str, &Value, &Value),
 ) -> Result<String, String> {
+    let endpoint = provider.agent_endpoint(model, api_key);
+    run_cloud_agent_at_endpoint(
+        provider,
+        &endpoint,
+        api_key,
+        model,
+        workspace,
+        history,
+        prompt,
+        allow_write,
+        max_rounds,
+        timeout,
+        &should_cancel,
+        &mut on_tool_start,
+        &mut on_tool,
+    )
+}
+
+// Endpoint injection is private and used by real loopback transport tests.
+#[allow(clippy::too_many_arguments)]
+fn run_cloud_agent_at_endpoint(
+    provider: CloudProvider,
+    endpoint_url: &str,
+    api_key: &str,
+    model: &str,
+    workspace: &Path,
+    history: &[(String, String)],
+    prompt: &str,
+    allow_write: bool,
+    max_rounds: usize,
+    timeout: Duration,
+    should_cancel: &impl Fn() -> bool,
+    on_tool_start: &mut impl FnMut(&str, &Value),
+    on_tool: &mut impl FnMut(&str, &Value, &Value),
+) -> Result<String, String> {
+    aria_core::execution::ensure_running(should_cancel())?;
     if matches!(provider, CloudProvider::Anthropic) {
-        let endpoint_url = provider.endpoint(model, api_key);
         return run_messages_agent_with_history(
-            &endpoint_url,
+            endpoint_url,
             api_key,
             model,
             workspace,
@@ -982,23 +1084,25 @@ pub fn run_cloud_agent_with_history(
             allow_write,
             max_rounds,
             timeout,
+            should_cancel,
+            on_tool_start,
             on_tool,
         );
     }
     if matches!(provider, CloudProvider::Gemini) {
         return run_gemini_agent_with_history(
-            api_key,
-            model,
+            endpoint_url,
             workspace,
             history,
             prompt,
             allow_write,
             max_rounds,
             timeout,
+            should_cancel,
+            on_tool_start,
             on_tool,
         );
     }
-    let url = provider.endpoint(model, api_key);
     let model_id = model.split('/').next_back().unwrap_or(model);
     let mut guard = ToolLoopGuard::new(workspace);
     let schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
@@ -1010,6 +1114,7 @@ pub fn run_cloud_agent_with_history(
         .new_agent();
 
     for _ in 0..max_rounds.clamp(1, 16) {
+        aria_core::execution::ensure_running(should_cancel())?;
         compact::compact_messages_if_needed(&mut messages, 24_000, 8);
         let payload = json!({
             "model": model_id,
@@ -1017,15 +1122,23 @@ pub fn run_cloud_agent_with_history(
             "tools": schemas,
         });
         let mut resp = agent
-            .post(&url)
+            .post(endpoint_url)
             .header("Authorization", &format!("Bearer {api_key}"))
             .content_type("application/json")
             .send(payload.to_string())
-            .map_err(|e| format!("{} agent request failed: {e}", provider.display_name()))?;
+            .map_err(|e| {
+                cloud_io_error(
+                    should_cancel(),
+                    &format!("{} agent request failed", provider.display_name()),
+                    e,
+                )
+            })?;
+        aria_core::execution::ensure_running(should_cancel())?;
         let raw = resp
             .body_mut()
             .read_to_string()
-            .map_err(|e| format!("Read response failed: {e}"))?;
+            .map_err(|e| cloud_io_error(should_cancel(), "Read response failed", e))?;
+        aria_core::execution::ensure_running(should_cancel())?;
         let (content, calls) = parse_openai_turn(&raw)?;
         if calls.is_empty() {
             if let Some(nudge) = guard.verify_nudge(workspace) {
@@ -1035,6 +1148,7 @@ pub fn run_cloud_agent_with_history(
                 messages.push(json!({ "role": "user", "content": nudge }));
                 continue;
             }
+            aria_core::execution::ensure_running(should_cancel())?;
             return Ok(guard.finalize_turn(workspace, content));
         }
 
@@ -1048,7 +1162,14 @@ pub fn run_cloud_agent_with_history(
             })).collect::<Vec<_>>()
         }));
         for (id, call) in calls {
-            let content_str = guard.execute(workspace, &call, allow_write, &mut on_tool);
+            let content_str = guard.execute_with_start_cancelable(
+                workspace,
+                &call,
+                allow_write,
+                should_cancel,
+                on_tool_start,
+                on_tool,
+            )?;
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": id,
@@ -1056,6 +1177,7 @@ pub fn run_cloud_agent_with_history(
             }));
         }
     }
+    aria_core::execution::ensure_running(should_cancel())?;
     Err("Cloud agent exceeded max_rounds without final answer".into())
 }
 
@@ -1879,3 +2001,6 @@ for line in sys.stdin:
         assert!(!followup.contains("PRIVATE_MODEL_MARKER"));
     }
 }
+
+#[cfg(test)]
+mod cloud_tests;
