@@ -111,9 +111,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
       - name: Install pinned Rust toolchain
         working-directory: rust
         run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
       - name: Install Python runtime and regression runner
         run: python -m pip install -e ".[finance]" pytest pytest-timeout pytest-asyncio pyinstaller pyte
       - name: Format, lint, test and build Rust
@@ -122,7 +126,7 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
-          cargo build --release --locked
+          cargo build --release --locked -p aria-native -p aria-quant
       - name: Bundle into a PyInstaller-style directory (what native releases do)
         run: |
           mkdir -p "$RUNNER_TEMP/onedir/_internal"
