@@ -590,17 +590,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut session = start_canvas_session(dir.path(), Some(0), None).unwrap();
         let mut stream = TcpStream::connect((DEFAULT_HOST, session.port)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_millis(150)))
-            .unwrap();
         stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
-        let error = stream
-            .read(&mut [0; 1])
-            .expect_err("No response before headers complete");
-        assert!(matches!(
-            error.kind(),
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-        ));
+        // Winsock leaves a connection indeterminate after SO_RCVTIMEO expires.
+        // Probe without a blocking timeout so this connection remains reusable.
+        stream.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_millis(150);
+        while std::time::Instant::now() < deadline {
+            match stream.peek(&mut [0; 1]) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result => panic!("No response or close before headers complete: {result:?}"),
+            }
+        }
+        stream.set_nonblocking(false).unwrap();
         stream
             .write_all(b"Host: localhost\r\nConnection: close\r\n")
             .unwrap();
