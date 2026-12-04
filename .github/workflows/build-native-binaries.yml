@@ -50,6 +50,9 @@ env:
   PYTHON_VERSION: "3.13"
   BIN_NAME: aria-code-bin
   MCP_BIN_NAME: aria-code-mcp-bin
+  # setup-go installs go 1.27.0 from go.mod; avoid secondary proxy.golang.org
+  # toolchain downloads (e.g. go1.27.3) that can time out on CI runners.
+  GOTOOLCHAIN: local
 
 jobs:
   frozen-resources:
