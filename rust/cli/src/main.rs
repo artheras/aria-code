@@ -61,6 +61,7 @@ Usage:
   aria-native [-C DIR] handoff save --goal TEXT [--platform NAME] [--id ID] [--decision TEXT]... [--next TEXT]... [--json]
   aria-native [-C DIR] handoff load [--id ID] [--json]
   aria-native [-C DIR] proof verify [<PATH>|--latest] [--json]
+  aria-native session-export < REQUEST.json
   aria-native index imports|symbols < REQUEST.json
   aria-native completions bash|zsh|fish
   aria-native --version
@@ -180,6 +181,7 @@ enum Mode {
     Diagnostics,
     ContractCheck,
     ModelSelect,
+    SessionExport,
     ReviewGate,
     ReviewParse,
     Run(Vec<OsString>),
@@ -380,6 +382,12 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("contract-check reads its request from stdin".into());
                 }
                 break Mode::ContractCheck;
+            }
+            Some("session-export") => {
+                if args.next().is_some() {
+                    return Err("session-export reads its request from stdin".into());
+                }
+                break Mode::SessionExport;
             }
             Some("model-select") => {
                 if args.next().is_some() {
@@ -1555,6 +1563,16 @@ fn run(options: Options) -> Result<i32, String> {
             }
             let out = contract::handle_contract_check_cli(&raw)?;
             println!("{out}");
+            Ok(0)
+        }
+        Mode::SessionExport => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(aria_session::MAX_REQUEST_BYTES as u64 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("Session export request: {e}"))?;
+            let result = aria_session::handle_request(&raw)?;
+            println!("{result}");
             Ok(0)
         }
         Mode::ModelSelect => {

@@ -1,5 +1,5 @@
 [workspace]
-members = ["cli", "graph", "physical", "quant"]
+members = ["cli", "graph", "physical", "quant", "session"]
 resolver = "2"
 
 [workspace.package]

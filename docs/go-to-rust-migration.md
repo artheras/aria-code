@@ -1,0 +1,92 @@
+# Go to Rust: capability migration plan
+
+Current client direction (2026-12-04): Rust owns the local client runtime and
+shared execution logic. Go remains a compatibility/independent-service boundary
+until each replacement is exercised through its real callers. Python numerical
+and vendor-SDK services remain separate. This supersedes the older documents'
+choice of Go as the default target for new client runtime work.
+
+## What Codex does
+
+The upstream [Cargo workspace](https://github.com/openai/codex/blob/main/codex-rs/Cargo.toml)
+separates CLI, TUI, core, application server, protocol, execution, skills,
+persistence and platform support into Rust crates. The
+[CLI dependencies](https://github.com/openai/codex/blob/main/codex-rs/cli/Cargo.toml)
+compose these libraries rather than treating every operation as a subprocess.
+The [protocol crate](https://github.com/openai/codex/blob/main/codex-rs/protocol/Cargo.toml)
+uses serde/schemars/ts-rs for structured contracts and language bindings.
+
+These are observations of upstream source, not a claim that Codex migrated a Go
+runtime or that matching its file layout proves product parity. For Aria, the
+useful pattern is shared Rust libraries plus explicit process boundaries where
+needed by an editor/service/compatibility client.
+
+## Current Aria boundary
+
+- `rust/cli`: terminal/frontend, native agent/tool paths and compatibility routing.
+  Many execution modules still live directly under this binary's `engine/`.
+- `rust/graph`, `rust/physical`, `rust/quant`: existing native libraries/engines.
+- `go/runtime`: retained application protocol, provider/session/tool orchestration
+  and compatibility commands. Some deterministic operations already call Rust.
+- `go/buildtools`, `go/projectreview`, `go/relay`: distinct build/service programs;
+  removing Go from the local agent does not automatically replace these programs.
+
+New Rust-to-Rust callers should call libraries directly. Keep temporary Go-to-Rust
+adapters at command/service boundaries, not in the per-token or per-tool hot path.
+Do not add a separate process for each small formatting function.
+
+## First complete capability: conversation export
+
+`rust/session` (`aria-session`) owns JSON, CSV, Markdown, text-only SFT and notebook
+serialization. Its public `render` function takes messages and an explicit RFC3339
+timestamp; it has no filesystem, model, network or implicit clock side effects.
+
+`aria-native session-export` exposes the same library for the existing Go client:
+
+```json
+{"format":"md","timestamp":"2026-12-04T12:00:00+08:00","messages":[{"role":"user","content":"你好"}]}
+```
+
+One request on stdin returns `body`, `extension` and `prefix` as JSON. Invalid
+requests/formats return a nonzero exit with an error on stderr. Requests are
+bounded to 10 MiB and rendered output to 4 MiB. This transport does not write files
+or grant permission to export.
+
+The existing Go `/export` now calls this library through the serializer command.
+Go still owns session state, project contracts, persistent tool denials, approval,
+cancellation, checkpointed file writes and private file modes. Full-session
+snapshots and diagnostic bundles stay on their existing Go paths. A missing or
+failed native serializer is an explicit failure, never an empty successful export.
+The Rust TUI's existing Markdown/JSON export envelope is unchanged in this slice.
+
+Compatibility covers Unicode, time offsets, attachment-block placeholders,
+unknown JSON fields, CSV quoting and the text-only SFT thresholds/exclusions.
+The original Go serializer is retained **only in a `_test.go` oracle**, and
+actual executable tests compare its outputs with Rust and exercise real writes,
+denials, cancellation and session round trips. Compiler success is not the
+migration acceptance criterion.
+
+## Next migration sequence
+
+1. **Shared session and protocol types.** Extract the native engine's reusable
+   state/messages/events into libraries. Preserve unknown attachment/provider
+   metadata and saved snapshots before unifying the two `/export` envelopes.
+2. **Agent core library.** Move Rust `engine/` orchestration into `aria-core` in
+   bounded slices. CLI, TUI and MCP call that library. Replace the remaining Go
+   application protocol with a Rust server using the same event/cancellation
+   contract; validate resume, approvals and interrupted turns end to end.
+3. **Providers and state.** Port remaining Go provider/auth/config/session paths
+   with fixture servers and persisted-state compatibility. Keep unsupported
+   vendor SDK integrations as explicit adapters until replacements work.
+4. **Tools and platform lifecycle.** Replace remaining Go process, checkpoint,
+   worktree and document adapters. Test process cleanup and filesystem effects
+   on Windows, Linux and macOS, including denial and rollback behavior.
+5. **Build/release tools, then independent services.** Move release assembly to
+   a Rust build-tool crate, update scripts/workflows/archives/npm/wheels, and
+   remove bundled `aria-runtime` only when no active launcher still needs it.
+   Migrate relay/project-review separately against their API and storage tests.
+
+Each slice identifies callers, replaces production logic, compares behavior,
+switches actual entrypoints and preserves a deliberate compatibility route.
+Only then remove the old production implementation. This plan does not claim
+that the remaining Go runtime or whole product has already been migrated.

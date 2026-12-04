@@ -8,6 +8,7 @@ publish = false
 description = "Rust frontend for Aria Code with its provider and tool application runtime"
 
 [dependencies]
+aria-session = { path = "../session" }
 aria-graph = { path = "../graph" }
 aria-physical = { path = "../physical" }
 regex = "1.10"
