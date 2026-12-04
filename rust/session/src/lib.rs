@@ -1,5 +1,8 @@
-//! Conversation export shared by native callers and the legacy runtime adapter.
+//! Session storage and export contracts shared by native callers and runtime adapters.
 //! No filesystem, provider, clock or approval side effects belong in this crate.
+mod snapshot;
+pub use snapshot::{validate_id, SessionSnapshot};
+
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
