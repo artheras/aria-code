@@ -78,6 +78,9 @@ The actual native agent backends and cloud streaming use it directly. The host
 retains IO, authorization, hooks, MCP, cancellation and persistence. Verification
 and proof share one outcome predicate, and serial/parallel tool calls now share
 host preflight/completion paths. See [scope and evidence](rust-agent-core.md).
+Shared monotonic cancellation tokens now protect native turn ownership of the
+cancellation signal and the Ollama loop's actual tool-dispatch boundaries; see
+[execution cancellation and limits](rust-execution-cancellation.md).
 
 ## Shared session contracts
 

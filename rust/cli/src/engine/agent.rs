@@ -266,11 +266,34 @@ impl ToolLoopGuard {
         on_tool_start: &mut impl FnMut(&str, &Value),
         on_tool: &mut impl FnMut(&str, &Value, &Value),
     ) -> String {
+        self.execute_with_start_cancelable(
+            workspace,
+            call,
+            allow_write,
+            &|| false,
+            on_tool_start,
+            on_tool,
+        )
+        .expect("non-cancelable tool execution")
+    }
+
+    fn execute_with_start_cancelable(
+        &mut self,
+        workspace: &Path,
+        call: &ToolCall,
+        allow_write: bool,
+        should_cancel: &impl Fn() -> bool,
+        on_tool_start: &mut impl FnMut(&str, &Value),
+        on_tool: &mut impl FnMut(&str, &Value, &Value),
+    ) -> Result<String, String> {
+        aria_core::execution::ensure_running(should_cancel())?;
         on_tool_start(&call.name, &call.arguments);
+        aria_core::execution::ensure_running(should_cancel())?;
         if let Some(blocked) = self.preflight(workspace, call) {
             on_tool(&call.name, &call.arguments, &blocked);
-            return clip_tool_output(&blocked, 16_000);
+            return Ok(clip_tool_output(&blocked, 16_000));
         }
+        aria_core::execution::ensure_running(should_cancel())?;
         let tool_started = std::time::Instant::now();
         let output = self
             .mcp
@@ -278,13 +301,13 @@ impl ToolLoopGuard {
             .unwrap_or_else(|| {
                 tools::execute_tool(workspace, &call.name, &call.arguments, allow_write)
             });
-        self.finish_output(
+        Ok(self.finish_output(
             workspace,
             call,
             output,
             tool_started.elapsed().as_millis() as u64,
             on_tool,
-        )
+        ))
     }
 
     fn finish_output(
@@ -344,36 +367,65 @@ impl ToolLoopGuard {
         workspace: &Path,
         calls: &[ToolCall],
         allow_write: bool,
-        mut on_tool_start: FStart,
-        mut on_tool: FDone,
+        on_tool_start: FStart,
+        on_tool: FDone,
     ) -> Vec<String>
     where
         FStart: FnMut(&str, &Value),
         FDone: FnMut(&str, &Value, &Value),
     {
+        self.execute_batch_cancelable(
+            workspace,
+            calls,
+            allow_write,
+            &|| false,
+            on_tool_start,
+            on_tool,
+        )
+        .expect("non-cancelable batch execution")
+    }
+
+    fn execute_batch_cancelable<FStart, FDone>(
+        &mut self,
+        workspace: &Path,
+        calls: &[ToolCall],
+        allow_write: bool,
+        should_cancel: &impl Fn() -> bool,
+        mut on_tool_start: FStart,
+        mut on_tool: FDone,
+    ) -> Result<Vec<String>, String>
+    where
+        FStart: FnMut(&str, &Value),
+        FDone: FnMut(&str, &Value, &Value),
+    {
+        aria_core::execution::ensure_running(should_cancel())?;
         let can_parallel = can_parallelize(calls);
         if !can_parallel {
-            return calls
-                .iter()
-                .map(|call| {
-                    self.execute_with_start(
-                        workspace,
-                        call,
-                        allow_write,
-                        &mut on_tool_start,
-                        &mut on_tool,
-                    )
-                })
-                .collect();
+            let mut results = Vec::with_capacity(calls.len());
+            for call in calls {
+                results.push(self.execute_with_start_cancelable(
+                    workspace,
+                    call,
+                    allow_write,
+                    should_cancel,
+                    &mut on_tool_start,
+                    &mut on_tool,
+                )?);
+            }
+            aria_core::execution::ensure_running(should_cancel())?;
+            return Ok(results);
         }
 
         for call in calls {
+            aria_core::execution::ensure_running(should_cancel())?;
             on_tool_start(&call.name, &call.arguments);
         }
-        let blocked: Vec<_> = calls
-            .iter()
-            .map(|call| self.preflight(workspace, call))
-            .collect();
+        let mut blocked = Vec::with_capacity(calls.len());
+        for call in calls {
+            aria_core::execution::ensure_running(should_cancel())?;
+            blocked.push(self.preflight(workspace, call));
+        }
+        aria_core::execution::ensure_running(should_cancel())?;
         let outputs: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = calls
                 .iter()
@@ -401,7 +453,7 @@ impl ToolLoopGuard {
                 })
                 .collect()
         });
-        calls
+        let results = calls
             .iter()
             .zip(outputs)
             .map(|(call, (output, elapsed, executed))| {
@@ -412,7 +464,9 @@ impl ToolLoopGuard {
                     clip_tool_output(&output, 16_000)
                 }
             })
-            .collect()
+            .collect();
+        aria_core::execution::ensure_running(should_cancel())?;
+        Ok(results)
     }
 }
 
@@ -677,13 +731,14 @@ pub fn run_native_agent_with_history_streaming_steerable(
         if should_cancel() {
             return Err("cancelled".into());
         }
-        let results = guard.execute_batch(
+        let results = guard.execute_batch_cancelable(
             workspace,
             &calls,
             allow_write,
+            &should_cancel,
             &mut on_tool_start,
             &mut on_tool,
-        );
+        )?;
         for content_str in results {
             messages.push(json!({
                 "role": "tool",
@@ -1513,6 +1568,216 @@ for line in sys.stdin:
         assert_eq!(proof.commands_run.last().unwrap().exit_code, 3);
         assert!(!proof.commands_run.last().unwrap().ok);
     }
+    fn cancellation_write(path: &str) -> ToolCall {
+        ToolCall {
+            name: "write_file".into(),
+            arguments: json!({"path":path,"content":"saved"}),
+        }
+    }
+
+    #[test]
+    fn cancelled_batch_does_not_start_tools_or_write_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = aria_core::execution::CancellationToken::default();
+        token.cancel();
+        let mut started = 0;
+        let mut completed = 0;
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let result = guard.execute_batch_cancelable(
+            dir.path(),
+            &[cancellation_write("never.txt")],
+            true,
+            &|| token.is_cancelled(),
+            |_, _| started += 1,
+            |_, _, _| completed += 1,
+        );
+        assert_eq!(result.unwrap_err(), "cancelled");
+        assert_eq!((started, completed), (0, 0));
+        assert!(!dir.path().join("never.txt").exists());
+        assert!(!guard.proof.has_evidence());
+    }
+
+    #[test]
+    fn cancellation_after_one_write_stops_later_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = aria_core::execution::CancellationToken::default();
+        let mut started = 0;
+        let mut completed = 0;
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let result = guard.execute_batch_cancelable(
+            dir.path(),
+            &[
+                cancellation_write("first.txt"),
+                cancellation_write("never.txt"),
+            ],
+            true,
+            &|| token.is_cancelled(),
+            |_, _| started += 1,
+            |_, _, output| {
+                assert_eq!(output["ok"], true);
+                completed += 1;
+                token.cancel();
+            },
+        );
+        assert_eq!(result.unwrap_err(), "cancelled");
+        assert_eq!((started, completed), (1, 1));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("first.txt")).unwrap(),
+            "saved"
+        );
+        assert!(!dir.path().join("never.txt").exists());
+        assert!(guard.proof.has_evidence());
+    }
+
+    #[test]
+    fn cancellation_from_start_callback_prevents_serial_and_parallel_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".aria")).unwrap();
+        std::fs::write(
+            dir.path().join(".aria/hooks.json"),
+            r#"{"PreToolUse":[{"matcher":"*","command":"echo preflight > hook-ran.txt"}]}"#,
+        )
+        .unwrap();
+        let read = ToolCall {
+            name: "read_file".into(),
+            arguments: json!({"path":"source.txt"}),
+        };
+        std::fs::write(dir.path().join("source.txt"), "private read marker").unwrap();
+        for calls in [
+            vec![cancellation_write("never.txt")],
+            vec![read.clone(), read],
+        ] {
+            let token = aria_core::execution::CancellationToken::default();
+            let mut guard = ToolLoopGuard::new(dir.path());
+            let result = guard.execute_batch_cancelable(
+                dir.path(),
+                &calls,
+                true,
+                &|| token.is_cancelled(),
+                |_, _| token.cancel(),
+                |_, _, _| panic!("Tool must not execute"),
+            );
+            assert_eq!(result.unwrap_err(), "cancelled");
+            assert!(!dir.path().join("never.txt").exists());
+            assert!(!dir.path().join("hook-ran.txt").exists());
+            assert!(!guard.proof.has_evidence());
+        }
+    }
+
+    #[test]
+    fn cancellation_at_completion_is_not_reported_as_batch_success() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("source.txt"), "read marker").unwrap();
+        let read = ToolCall {
+            name: "read_file".into(),
+            arguments: json!({"path":"source.txt"}),
+        };
+        for calls in [
+            vec![cancellation_write("last.txt")],
+            vec![read.clone(), read],
+        ] {
+            let token = aria_core::execution::CancellationToken::default();
+            let mut guard = ToolLoopGuard::new(dir.path());
+            let mut completed = Vec::new();
+            let result = guard.execute_batch_cancelable(
+                dir.path(),
+                &calls,
+                true,
+                &|| token.is_cancelled(),
+                |_, _| {},
+                |_, _, output| {
+                    completed.push(output.clone());
+                    token.cancel();
+                },
+            );
+            assert_eq!(result.unwrap_err(), "cancelled");
+            // Already admitted read-only workers drain and retain their results.
+            assert_eq!(completed.len(), calls.len());
+            assert!(completed.iter().all(|output| output["ok"] == true));
+        }
+    }
+
+    #[test]
+    fn actual_agent_loop_stops_a_model_batch_after_cancellation() {
+        use std::io::{BufRead, Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut length = None;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+            }
+            let length = length.unwrap();
+            assert!(length < 1_048_576);
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["model"], "fixture");
+            let reply = json!({"done":true,"message":{"content":"Writing.","tool_calls":[
+                {"function":{"name":"write_file","arguments":{"path":"first.txt","content":"first"}}},
+                {"function":{"name":"write_file","arguments":{"path":"never.txt","content":"never"}}}]}});
+            let body = format!("{reply}\n");
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            stream.flush().unwrap();
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let token = aria_core::execution::CancellationToken::default();
+        let mut completed = 0;
+        let result = run_native_agent_with_history_streaming_cancelable(
+            &format!("http://{address}"),
+            "fixture",
+            dir.path(),
+            &[],
+            "Write both files",
+            true,
+            3,
+            Duration::from_secs(5),
+            || token.is_cancelled(),
+            |_, _| {},
+            |_, _, output| {
+                assert_eq!(output["ok"], true);
+                completed += 1;
+                token.cancel();
+            },
+            |_| {},
+        );
+        server.join().unwrap();
+        assert_eq!(result.unwrap_err(), "cancelled");
+        assert_eq!(completed, 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("first.txt")).unwrap(),
+            "first"
+        );
+        assert!(!dir.path().join("never.txt").exists());
+    }
+
     #[test]
     fn real_agent_batch_does_not_send_denied_file_contents_to_model() {
         use std::io::{Read, Write};

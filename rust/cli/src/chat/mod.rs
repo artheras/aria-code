@@ -156,7 +156,7 @@ pub fn run(
         spawn_mcp_skill_discovery(workspace.to_path_buf(), native_tx.clone());
     }
     let mut native_active = false;
-    let native_cancel = Arc::new(AtomicBool::new(false));
+    let mut native_cancel = aria_core::execution::CancellationToken::default();
     let native_steer: Arc<std::sync::Mutex<std::collections::VecDeque<String>>> =
         Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
     let mut native_picker_models: Vec<(String, String)> = Vec::new();
@@ -227,7 +227,7 @@ pub fn run(
                     &mut app,
                     &request,
                     &native_tx,
-                    &native_cancel,
+                    &mut native_cancel,
                     &native_steer,
                     &mut native_picker_models,
                     &mut native_allow_write,
@@ -298,6 +298,7 @@ pub fn run(
             break;
         }
         if cancelled.swap(false, Ordering::SeqCst) {
+            native_cancel.cancel();
             external_signal = true;
             shutting_down = true;
             if let Some(ref mut sess) = session {
@@ -309,6 +310,7 @@ pub fn run(
             }
         }
         if deadline.is_some_and(|end| Instant::now() >= end) {
+            native_cancel.cancel();
             if shutting_down {
                 return Ok(if external_signal { 130 } else { 0 });
             }
@@ -396,7 +398,7 @@ pub fn run(
                     native_picker_models.clear();
                     deadline = None;
                 } else if kind == "turn.cancel" && native_active {
-                    native_cancel.store(true, Ordering::Relaxed);
+                    native_cancel.cancel();
                     deadline = Some(Instant::now() + Duration::from_secs(2));
                 } else if kind == "turn.steer" {
                     if native_active {
@@ -462,7 +464,7 @@ pub fn run(
                         &mut app,
                         &request,
                         &native_tx,
-                        &native_cancel,
+                        &mut native_cancel,
                         &native_steer,
                         &mut native_picker_models,
                         &mut native_allow_write,
@@ -472,6 +474,7 @@ pub fn run(
                     } else if let Some(ref mut sess) = session {
                         sess.send(request)?;
                     } else if kind == "shutdown" {
+                        native_cancel.cancel();
                         app.closed = true;
                         break;
                     } else {
@@ -1232,7 +1235,7 @@ fn try_dispatch_native_turn(
     app: &mut App,
     request: &Value,
     tx: &mpsc::Sender<Value>,
-    cancel: &Arc<AtomicBool>,
+    cancel: &mut aria_core::execution::CancellationToken,
     steer: &Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
     picker_models: &mut Vec<(String, String)>,
     allow_write_state: &mut bool,
@@ -1241,7 +1244,8 @@ fn try_dispatch_native_turn(
     let Some(route) = classify_native_route(app, request) else {
         return false;
     };
-    cancel.store(false, Ordering::Relaxed);
+    cancel.cancel();
+    *cancel = aria_core::execution::CancellationToken::default();
     if let Ok(mut q) = steer.lock() {
         q.clear();
     }
@@ -1371,9 +1375,8 @@ fn try_dispatch_native_turn(
         return true;
     }
     let allow_write = *allow_write_state;
-    cancel.store(false, Ordering::Relaxed);
     let tx = tx.clone();
-    let cancel = Arc::clone(cancel);
+    let cancel = cancel.clone();
     let steer = Arc::clone(steer);
     let url = ollama_base_url();
     let model = app.model.clone();
@@ -1956,7 +1959,7 @@ fn try_dispatch_native_turn(
                                     allow_write,
                                     6,
                                     timeout,
-                                    || cancel.load(Ordering::Relaxed),
+                                    || cancel.is_cancelled(),
                                     || {
                                         steer
                                             .lock()
@@ -2450,7 +2453,7 @@ fn try_dispatch_native_turn(
                         &sys,
                         &review_prompt,
                         timeout,
-                        || cancel.load(Ordering::Relaxed),
+                        || cancel.is_cancelled(),
                         |delta| {
                             let _ = tx.send(json!({
                                 "protocol": 1,
@@ -2484,7 +2487,7 @@ fn try_dispatch_native_turn(
                                 &sys,
                                 &review_prompt,
                                 timeout,
-                                || cancel.load(Ordering::Relaxed),
+                                || cancel.is_cancelled(),
                                 |delta| {
                                     let _ = tx.send(json!({
                                         "protocol": 1,
@@ -2541,7 +2544,7 @@ fn try_dispatch_native_turn(
                     allow_write,
                     6,
                     timeout,
-                    || cancel.load(Ordering::Relaxed),
+                    || cancel.is_cancelled(),
                     || {
                         steer
                             .lock()
@@ -2642,7 +2645,7 @@ fn try_dispatch_native_turn(
                     &history,
                     &prompt,
                     timeout,
-                    || cancel.load(Ordering::Relaxed),
+                    || cancel.is_cancelled(),
                     |delta| {
                         reply.push_str(delta);
                         let _ = tx.send(json!({
@@ -2753,7 +2756,7 @@ fn try_dispatch_native_turn(
                     &sys,
                     &prompt,
                     timeout,
-                    || cancel.load(Ordering::Relaxed),
+                    || cancel.is_cancelled(),
                     |delta| {
                         let _ = tx.send(json!({
                             "protocol": 1,
@@ -3577,6 +3580,44 @@ mod tests {
 
         app.provider = "google".into();
         assert_eq!(classify_native_route(&app, &cap), None);
+    }
+
+    #[test]
+    fn dispatch_retires_the_previous_token_without_resetting_worker_clones() {
+        let mut app = App::default();
+        let (tx, _rx) = mpsc::channel();
+        let mut token = aria_core::execution::CancellationToken::default();
+        let previous_worker = token.clone();
+        let steer = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let mut picker = Vec::new();
+        let mut allow_write = false;
+        assert!(try_dispatch_native_turn(
+            &mut app,
+            &json!({"type":"turn.submit","text":"/write-mode on"}),
+            &tx,
+            &mut token,
+            &steer,
+            &mut picker,
+            &mut allow_write,
+            Duration::from_secs(1)
+        ));
+        assert!(previous_worker.is_cancelled());
+        assert!(!token.is_cancelled());
+        assert!(allow_write);
+        token.cancel();
+        // Requests that are not dispatched must not clear active cancellation.
+        assert!(!try_dispatch_native_turn(
+            &mut app,
+            &json!({"type":"turn.cancel"}),
+            &tx,
+            &mut token,
+            &steer,
+            &mut picker,
+            &mut allow_write,
+            Duration::from_secs(1)
+        ));
+        assert!(token.is_cancelled());
+        assert!(previous_worker.is_cancelled());
     }
 
     #[test]

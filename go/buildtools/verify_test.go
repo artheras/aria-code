@@ -51,6 +51,11 @@ func verificationFixture(mode string) int {
 			return 9
 		}
 		if mode == "timeout" {
+			if marker := os.Getenv("BUILDTOOLS_VERIFY_STARTED"); marker != "" {
+				if err := os.WriteFile(marker, []byte("started"), 0o600); err != nil {
+					return 13
+				}
+			}
 			time.Sleep(10 * time.Second)
 			return 0
 		}
@@ -141,12 +146,45 @@ func TestVerifyRejectsBrokenDistribution(t *testing.T) {
 func TestVerificationSessionTimeout(t *testing.T) {
 	t.Setenv("BUILDTOOLS_VERIFY_FIXTURE", "timeout")
 	root := verifierDistribution(t, true)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	marker := filepath.Join(t.TempDir(), "started")
+	t.Setenv("BUILDTOOLS_VERIFY_STARTED", marker)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	start := time.Now()
-	_, err := verificationSession(ctx, t.TempDir(), verificationEnv(t.TempDir()), filepath.Join(contentsDir(root), executable("aria-native")))
-	if err == nil || time.Since(start) > 4*time.Second {
-		t.Fatalf("timeout did not stop child: %v", err)
+	cwd, env := t.TempDir(), verificationEnv(t.TempDir())
+	done := make(chan error, 1)
+	go func() {
+		_, err := verificationSession(ctx, cwd, env, filepath.Join(contentsDir(root), executable("aria-native")))
+		done <- err
+	}()
+	// Windows process creation / executable scanning can exceed the old 200 ms
+	// timeout. Test termination of a running child, independently of startup cost.
+	startup := time.NewTimer(15 * time.Second)
+	defer startup.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("fixture exited before startup handshake: %v", err)
+		case <-startup.C:
+			t.Fatal("fixture did not start")
+		case <-tick.C:
+		}
+	}
+	// A timed cancellation must kill the sleeping child and reap it, rather
+	// than waiting for its ten-second sleep to finish.
+	timer := time.AfterFunc(200*time.Millisecond, cancel)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		if err == nil || ctx.Err() != context.Canceled {
+			t.Fatalf("expected timed cancellation, got %v", err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timeout did not stop running child")
 	}
 }
 

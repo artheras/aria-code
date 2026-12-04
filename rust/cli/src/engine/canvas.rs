@@ -208,6 +208,8 @@ fn write_http_response(
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
+    // Signal EOF explicitly instead of relying on closesocket's implicit teardown.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
 }
 
 fn serialize_artifacts(items: &[ArtifactItem]) -> String {
@@ -278,13 +280,19 @@ fn read_request_head(reader: &mut impl BufRead) -> io::Result<String> {
 
 fn handle_connection(mut stream: TcpStream, workspace: &Path) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
-    let request_line = match read_request_head(&mut reader) {
-        Ok(line) => line,
-        Err(_) => return,
+    let request_line = {
+        // Reading is finished before writing starts; no duplicate socket handle
+        // needs to survive response teardown (notably on Winsock).
+        let mut reader = BufReader::new(&mut stream);
+        match read_request_head(&mut reader) {
+            Ok(line) => line,
+            Err(error) => {
+                #[cfg(test)]
+                eprintln!("Canvas request head read failed: {error}");
+                let _ = error;
+                return;
+            }
+        }
     };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 || parts[0] != "GET" {
@@ -590,17 +598,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut session = start_canvas_session(dir.path(), Some(0), None).unwrap();
         let mut stream = TcpStream::connect((DEFAULT_HOST, session.port)).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_millis(150)))
-            .unwrap();
         stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
-        let error = stream
-            .read(&mut [0; 1])
-            .expect_err("No response before headers complete");
-        assert!(matches!(
-            error.kind(),
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-        ));
+        // Winsock leaves a connection indeterminate after SO_RCVTIMEO expires.
+        // Probe without a blocking timeout so this connection remains reusable.
+        stream.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_millis(150);
+        while std::time::Instant::now() < deadline {
+            match stream.peek(&mut [0; 1]) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result => panic!("No response or close before headers complete: {result:?}"),
+            }
+        }
+        stream.set_nonblocking(false).unwrap();
         stream
             .write_all(b"Host: localhost\r\nConnection: close\r\n")
             .unwrap();
@@ -609,7 +620,14 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
         let mut response = String::new();
-        stream.read_to_string(&mut response).unwrap();
+        stream
+            .read_to_string(&mut response)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "Canvas response read failed after {} bytes: {error}",
+                    response.len()
+                )
+            });
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         let (head, body) = response.split_once("\r\n\r\n").unwrap();
         let declared: usize = head
