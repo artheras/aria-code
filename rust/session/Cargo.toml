@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Shared, side-effect-free session export contracts for Aria runtimes"
+description = "Shared, side-effect-free session storage and export contracts for Aria runtimes"
 
 [dependencies]
 serde_json = "1.0"

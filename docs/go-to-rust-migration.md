@@ -77,6 +77,13 @@ retains IO, authorization, hooks, MCP, cancellation and persistence. Verificatio
 and proof share one outcome predicate, and serial/parallel tool calls now share
 host preflight/completion paths. See [scope and evidence](rust-agent-core.md).
 
+## Shared session contracts
+
+Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
+unknown message/provider fields and JSONL recovery. Invalid saved snapshots fail
+append without being cleared. See [contracts and compatibility](rust-session-contracts.md).
+Application event/request types remain a separate next slice.
+
 ## Next migration sequence
 
 1. **Shared session and protocol types.** Extract the native engine's reusable

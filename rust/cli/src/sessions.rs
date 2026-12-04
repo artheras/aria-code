@@ -1,6 +1,6 @@
 //! Read Python's JSON snapshots and append-only JSONL without rewriting them.
 use crate::state;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
@@ -10,64 +10,16 @@ use std::{
 
 const MAX_FILES: usize = 10_000;
 
-pub fn validate_id(id: &str) -> Result<(), String> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
-        return Err(
-            "Session ID must be 1..128 ASCII letters, digits, underscores or hyphens".into(),
-        );
-    }
-    Ok(())
-}
+pub use aria_session::validate_id;
 
 fn load(path: &Path, id: &str) -> Result<Value, String> {
     let raw = state::read_text(path, state::MAX_STATE)?;
-    if path.extension().is_some_and(|v| v == "json") {
-        let mut data: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        let object = data
-            .as_object_mut()
-            .ok_or("Session must be a JSON object")?;
-        if object.get("id").and_then(Value::as_str) != Some(id) {
-            return Err("Session ID does not match its filename".into());
-        }
-        if !object.get("messages").is_some_and(Value::is_array) {
-            return Err("Session messages must be an array".into());
-        }
-        object.insert("id".into(), id.into());
-        return Ok(data);
-    }
-    let mut meta = Map::new();
-    let mut messages = Vec::new();
-    for line in raw.lines().filter(|v| !v.trim().is_empty()) {
-        // A crash may leave one partial JSONL line; preceding messages survive.
-        let Ok(Value::Object(mut entry)) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        match entry
-            .remove("type")
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .as_deref()
-        {
-            Some("meta") => meta.extend(entry),
-            Some("message") => messages
-                .push(json!({"role":entry.get("role").unwrap_or(&json!("user")),
-                "content":entry.get("content").unwrap_or(&json!(""))})),
-            _ => (),
-        }
-    }
-    if meta.is_empty() && messages.is_empty() {
-        return Err("No valid session records".into());
-    }
-    if meta.get("id").is_some_and(|v| v.as_str() != Some(id)) {
-        return Err("Session ID does not match its filename".into());
-    }
-    Ok(
-        json!({"id":id,"messages":messages,"updated_at":meta.get("updated_at").unwrap_or(&json!("")),"metadata":meta}),
-    )
+    let snapshot = if path.extension().is_some_and(|v| v == "json") {
+        aria_session::SessionSnapshot::from_json(&raw, id)?
+    } else {
+        aria_session::SessionSnapshot::from_jsonl(&raw, id)?
+    };
+    Ok(snapshot.into_value())
 }
 
 pub fn show(root: &Path, id: &str, json_only: bool) -> Result<Value, String> {
@@ -230,37 +182,30 @@ pub fn save_native_turn(
     validate_id(id)?;
     fs::create_dir_all(root).map_err(|e| format!("Failed to create sessions dir: {e}"))?;
     let path = root.join(format!("{id}.json"));
-    let mut data: Value = if path.exists() {
-        load(&path, id).unwrap_or_else(|_| json!({"id": id, "messages": [], "metadata": {}}))
+    let mut snapshot = if path.exists() {
+        aria_session::SessionSnapshot::from_value(load(&path, id)?, id)?
     } else {
-        json!({
-            "id": id,
-            "messages": [],
-            "metadata": {
-                "title": user_msg.chars().take(60).collect::<String>(),
-                "workspace": workspace,
-                "model": model,
-            }
-        })
+        aria_session::SessionSnapshot::from_value(
+            json!({
+                "id": id,
+                "messages": [],
+                "metadata": {
+                    "title": user_msg.chars().take(60).collect::<String>(),
+                    "workspace": workspace,
+                    "model": model,
+                }
+            }),
+            id,
+        )?
     };
-    let obj = data
-        .as_object_mut()
-        .ok_or("Session snapshot must be an object")?;
-    let messages = obj
-        .entry("messages")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or("Session messages must be an array")?;
-    messages.push(json!({"role": "user", "content": user_msg}));
-    messages.push(json!({"role": "assistant", "content": assistant_msg}));
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs().to_string())
         .unwrap_or_default();
-    obj.insert("updated_at".into(), json!(now));
+    snapshot.append_turn(user_msg, assistant_msg, &now);
     fs::write(
         &path,
-        serde_json::to_string_pretty(&data).unwrap_or_else(|_| "{}".into()),
+        serde_json::to_string_pretty(&snapshot.into_value()).map_err(|e| e.to_string())?,
     )
     .map_err(|e| format!("Failed to write session snapshot: {e}"))
 }
@@ -394,6 +339,43 @@ mod tests {
         let data = show(dir.path(), "native_1", true).unwrap();
         assert_eq!(data["messages"].as_array().unwrap().len(), 4);
         assert_eq!(data["metadata"]["workspace"], "/tmp/ws");
+    }
+
+    #[test]
+    fn append_refuses_to_overwrite_invalid_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved.json");
+        for raw in [
+            "{partial",
+            r#"{"id":"other","messages":[]}"#,
+            r#"{"id":"saved","messages":{}}"#,
+        ] {
+            fs::write(&path, raw).unwrap();
+            assert!(save_native_turn(dir.path(), "saved", "/ws", "model", "hi", "reply").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn append_and_jsonl_show_preserve_unknown_message_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let message = json!({"role":"tool","content":[{"type":"image","data":"opaque"}],
+            "tool_call_id":"call1","future":{"signature":"keep"}});
+        let original = json!({"id":"saved","messages":[message],"provider_state":{"cursor":7}});
+        fs::write(dir.path().join("saved.json"), original.to_string()).unwrap();
+        save_native_turn(dir.path(), "saved", "/ws", "model", "hi", "reply").unwrap();
+        let saved = show(dir.path(), "saved", true).unwrap();
+        assert_eq!(saved["messages"][0], original["messages"][0]);
+        assert_eq!(saved["provider_state"], original["provider_state"]);
+        let mut record = message.clone();
+        record["type"] = json!("message");
+        fs::write(
+            dir.path().join("history.jsonl"),
+            format!("{record}\n{{partial"),
+        )
+        .unwrap();
+        let history = show(dir.path(), "history", false).unwrap();
+        assert_eq!(history["messages"][0], message);
     }
 
     #[test]
