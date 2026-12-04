@@ -26,6 +26,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 ctrlc = "3.4"
 tempfile = "3"
 ureq = { version = "3.4", default-features = false, features = ["rustls", "platform-verifier"] }
+fs2 = "0.4.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

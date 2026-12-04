@@ -22,3 +22,6 @@ tests exercise actual files and verify rejected writes leave their bytes intact.
 This slice does not change either transcript export envelope, add an application
 server, or replace the remaining Go persistence implementation. Shared streaming
 and application protocol types remain the next separate migration slice.
+
+Native host writes now use locked private atomic replacement; see
+[local state reliability and compatibility](local-state-reliability.md).

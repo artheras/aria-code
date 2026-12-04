@@ -117,7 +117,7 @@ pub fn run(
         app.event(json!({
             "protocol": 1,
             "type": "session.ready",
-            "session_id": "native",
+            "session_id": new_native_session_id(),
             "version": env!("ARIA_PRODUCT_VERSION"),
             "model": default_model,
             "provider": "ollama",
@@ -129,7 +129,13 @@ pub fn run(
             "commands": native_commands_json()
         }))?;
         if let Some(resume_target) = startup_resume {
-            let _ = restore_saved_session(&mut app, resume_target.as_deref());
+            if restore_saved_session(&mut app, resume_target.as_deref()).is_err() {
+                app.add(
+                    "system",
+                    "Could not resume the saved session; history was not changed.",
+                    false,
+                );
+            }
         }
         app.status = "Native ready".into();
     }
@@ -365,7 +371,7 @@ pub fn run(
                             let _ = native_tx.send(json!({
                                 "protocol": 1,
                                 "type": "session.ready",
-                                "session_id": "native",
+                                "session_id": app.session,
                                 "model": mdl,
                                 "provider": prov,
                                 "workspace": ws,
@@ -428,7 +434,7 @@ pub fn run(
                         let _ = native_tx.send(json!({
                             "protocol": 1,
                             "type": "session.ready",
-                            "session_id": "native",
+                            "session_id": new_native_session_id(),
                             "version": env!("ARIA_PRODUCT_VERSION"),
                             "model": app.model,
                             "provider": app.provider,
@@ -1008,12 +1014,21 @@ fn classify_native_route(app: &App, request: &Value) -> Option<NativeRoute> {
     None
 }
 
-fn sessions_root() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(
-        std::path::PathBuf::from(home)
-            .join(".aria")
-            .join("sessions"),
+fn sessions_root() -> Result<std::path::PathBuf, String> {
+    crate::sessions::root()
+}
+
+fn new_native_session_id() -> String {
+    use std::sync::atomic::AtomicU64;
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "native-{nanos:x}-{:x}-{:x}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )
 }
 
@@ -1058,20 +1073,44 @@ fn restore_saved_session(
     app: &mut App,
     requested_id: Option<&str>,
 ) -> Result<(String, usize), String> {
-    let root = sessions_root().ok_or("Sessions directory unavailable")?;
+    restore_saved_session_at(app, requested_id, &sessions_root()?)
+}
+
+fn restore_saved_session_at(
+    app: &mut App,
+    requested_id: Option<&str>,
+    root: &Path,
+) -> Result<(String, usize), String> {
+    let matches_workspace = |data: &Value| {
+        data.pointer("/metadata/workspace").and_then(Value::as_str).is_none_or(|saved| {
+            let saved = Path::new(saved);
+            let current = Path::new(&app.workspace);
+            saved == current || matches!((saved.canonicalize(), current.canonicalize()), (Ok(a), Ok(b)) if a == b)
+        })
+    };
     let id = match requested_id {
         Some(explicit) => explicit.to_owned(),
         None => {
-            let listed = crate::sessions::list(&root, 1, None)?;
+            let listed = crate::sessions::list(root, 1000, None)?;
             listed["sessions"]
                 .as_array()
-                .and_then(|rows| rows.first())
-                .and_then(|r| r["id"].as_str())
+                .into_iter()
+                .flatten()
+                .filter_map(|row| row["id"].as_str())
+                .find(|id| {
+                    crate::sessions::show(root, id, true).is_ok_and(|data| matches_workspace(&data))
+                })
                 .map(str::to_owned)
-                .ok_or_else(|| "No saved sessions found".to_owned())?
+                .ok_or_else(|| "No resumable sessions found for this workspace".to_owned())?
         }
     };
-    let data = crate::sessions::show(&root, &id, false)?;
+    let data = crate::sessions::show(root, &id, true)?;
+    if !matches_workspace(&data) {
+        return Err(
+            "Saved session belongs to another workspace; open that workspace before resuming"
+                .into(),
+        );
+    }
     let messages = data["messages"]
         .as_array()
         .ok_or("Saved session has no messages")?;
@@ -1097,6 +1136,7 @@ fn restore_saved_session(
             restored += 1;
         }
     }
+    app.session = id.clone();
     Ok((id, restored))
 }
 
@@ -1145,14 +1185,28 @@ fn native_file_completions(workspace: &str, draft: &str) -> Vec<String> {
         .collect()
 }
 
-fn persist_native_turn(workspace: &str, model: &str, prompt: &str, answer: &str) {
+fn persist_native_turn(
+    tx: &mpsc::Sender<Value>,
+    session_id: &str,
+    workspace: &str,
+    model: &str,
+    prompt: &str,
+    answer: &str,
+) {
     if prompt.trim().is_empty() || answer.trim().is_empty() {
         return;
     }
-    let Some(root) = sessions_root() else {
-        return;
-    };
-    let _ = crate::sessions::save_native_turn(&root, "native", workspace, model, prompt, answer);
+    let result = sessions_root().and_then(|root| {
+        crate::sessions::save_native_turn(&root, session_id, workspace, model, prompt, answer)
+    });
+    report_session_save(tx, result);
+}
+
+fn report_session_save(tx: &mpsc::Sender<Value>, result: Result<(), String>) {
+    if result.is_err() {
+        let _ = tx.send(json!({"protocol":1,"type":"state.warning",
+            "text":"Session save could not be confirmed. Your response is still visible; keep a copy before closing and check local storage."}));
+    }
 }
 
 fn collect_agent_history(app: &App, current_prompt: &str) -> Vec<(String, String)> {
@@ -1192,7 +1246,9 @@ fn try_dispatch_native_turn(
         q.clear();
     }
     if let NativeRoute::Resume(target) = route {
-        let msg = match restore_saved_session(app, target.as_deref()) {
+        let result = restore_saved_session(app, target.as_deref());
+        let status = if result.is_ok() { "ok" } else { "failed" };
+        let msg = match result {
             Ok((id, count)) => {
                 if app.zh() {
                     format!("已恢复会话 `{id}`（共 {count} 条历史消息）。")
@@ -1210,7 +1266,7 @@ fn try_dispatch_native_turn(
         };
         let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
         let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
-        let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+        let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
         return true;
     }
     if let NativeRoute::WriteMode(requested) = route {
@@ -1321,6 +1377,7 @@ fn try_dispatch_native_turn(
     let steer = Arc::clone(steer);
     let url = ollama_base_url();
     let model = app.model.clone();
+    let session_id = app.session.clone();
     let workspace = app.workspace.clone();
     let zh = app.zh();
     let prompt = request["text"].as_str().unwrap_or("").trim().to_owned();
@@ -1490,7 +1547,7 @@ fn try_dispatch_native_turn(
                     let _ = tx.send(json!({
                         "protocol": 1,
                         "type": "session.ready",
-                        "session_id": "native",
+                        "session_id": session_id,
                         "model": next_model,
                         "provider": "ollama",
                         "workspace": workspace,
@@ -1542,8 +1599,9 @@ fn try_dispatch_native_turn(
             }
             NativeRoute::Sessions(query) => {
                 let mut lines: Vec<String> = Vec::new();
-                match sessions_root().map(|r| crate::sessions::list(&r, 12, query.as_deref())) {
-                    Some(Ok(data)) => {
+                match sessions_root().and_then(|r| crate::sessions::list(&r, 12, query.as_deref()))
+                {
+                    Ok(data) => {
                         let rows = data["sessions"].as_array().cloned().unwrap_or_default();
                         if rows.is_empty() {
                             lines.push(if zh {
@@ -1566,8 +1624,7 @@ fn try_dispatch_native_turn(
                             }
                         }
                     }
-                    Some(Err(e)) => lines.push(format!("[sessions error: {e}]")),
-                    None => lines.push("Sessions directory unavailable.".to_owned()),
+                    Err(e) => lines.push(format!("[sessions error: {e}]")),
                 }
                 let _ = tx
                     .send(json!({"protocol": 1, "type": "answer.delta", "text": lines.join("\n")}));
@@ -1950,6 +2007,8 @@ fn try_dispatch_native_turn(
                                         }
                                     }
                                     persist_native_turn(
+                                        &tx,
+                                        &session_id,
                                         &workspace,
                                         &model,
                                         &combined_prompt,
@@ -2532,7 +2591,7 @@ fn try_dispatch_native_turn(
                                 }));
                             }
                         }
-                        persist_native_turn(&workspace, &model, &prompt, &answer);
+                        persist_native_turn(&tx, &session_id, &workspace, &model, &prompt, &answer);
                         "ok"
                     }
                     Err(e) if e == "cancelled" => "cancelled",
@@ -2595,7 +2654,7 @@ fn try_dispatch_native_turn(
                 );
                 let status = match res {
                     Ok(_) => {
-                        persist_native_turn(&workspace, &model, &prompt, &reply);
+                        persist_native_turn(&tx, &session_id, &workspace, &model, &prompt, &reply);
                         "ok"
                     }
                     Err(e) if e == "cancelled" => "cancelled",
@@ -2658,7 +2717,14 @@ fn try_dispatch_native_turn(
                                     "type": "answer.delta",
                                     "text": answer
                                 }));
-                                persist_native_turn(&workspace, &model, &prompt, &answer);
+                                persist_native_turn(
+                                    &tx,
+                                    &session_id,
+                                    &workspace,
+                                    &model,
+                                    &prompt,
+                                    &answer,
+                                );
                                 "ok"
                             }
                             Err(e) => {
@@ -3724,6 +3790,98 @@ mod tests {
         assert_eq!(steer_req["type"], "turn.steer");
         assert_eq!(steer_req["text"], "focus on unit tests first");
         assert!(app.queued.is_empty());
+    }
+
+    #[test]
+    fn native_ids_and_resume_keep_sessions_isolated() {
+        let first = new_native_session_id();
+        let second = new_native_session_id();
+        assert_ne!(first, second);
+        crate::sessions::validate_id(&first).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        crate::sessions::save_native_turn(
+            dir.path(),
+            &first,
+            "/workspace-a",
+            "model",
+            "hello",
+            "answer",
+        )
+        .unwrap();
+        crate::sessions::save_native_turn(
+            dir.path(),
+            &second,
+            "/workspace-b",
+            "model",
+            "other",
+            "other answer",
+        )
+        .unwrap();
+        let mut app = App {
+            workspace: "/workspace-a".into(),
+            session: "unsaved".into(),
+            ..App::default()
+        };
+        app.add("user", "keep on failed resume", false);
+        assert!(restore_saved_session_at(&mut app, Some(&second), dir.path()).is_err());
+        assert_eq!(app.session, "unsaved");
+        assert_eq!(app.entries.len(), 1);
+        assert_eq!(
+            restore_saved_session_at(&mut app, None, dir.path())
+                .unwrap()
+                .0,
+            first
+        );
+        assert_eq!(app.session, first);
+        assert_eq!(app.entries.len(), 2);
+        crate::sessions::save_native_turn(
+            dir.path(),
+            &app.session,
+            &app.workspace,
+            "model",
+            "next",
+            "reply",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::sessions::show(dir.path(), &first, true).unwrap()["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            crate::sessions::show(dir.path(), &second, true).unwrap()["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn save_warning_is_visible_without_entering_model_history() {
+        let (tx, rx) = mpsc::channel();
+        report_session_save(&tx, Err("private filesystem error".into()));
+        let event = rx.try_recv().unwrap();
+        assert_eq!(event["type"], "state.warning");
+        assert!(!event.to_string().contains("private filesystem error"));
+        let mut app = App::default();
+        app.add("assistant", "answer", false);
+        app.event(event).unwrap();
+        assert_eq!(app.entries.back().unwrap().role, "system");
+        assert!(app
+            .entries
+            .back()
+            .unwrap()
+            .text
+            .contains("could not be confirmed"));
+        assert_eq!(
+            collect_agent_history(&app, "next"),
+            vec![("assistant".into(), "answer".into())]
+        );
+        report_session_save(&tx, Ok(()));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
