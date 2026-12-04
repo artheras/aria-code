@@ -266,11 +266,10 @@ impl ProofCollector {
         args: &Value,
         output: &Value,
     ) {
-        let ok = output.get("ok").and_then(Value::as_bool).unwrap_or(false)
-            || output
-                .get("success")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+        let (_, ok) = aria_core::tool_loop::command_outcome(output);
+        if aria_core::tool_loop::tool_mutates(tool_name, args) {
+            self.verified = false;
+        }
 
         if tool_name.starts_with("mcp__") {
             let name = tool_name.to_owned();
@@ -312,17 +311,14 @@ impl ProofCollector {
                 .and_then(Value::as_str)
                 .unwrap_or(tool_name)
                 .to_owned();
-            let exit_code = output
-                .get("exit_code")
-                .and_then(Value::as_i64)
-                .unwrap_or(if ok { 0 } else { 1 });
+            let (exit_code, ok) = aria_core::tool_loop::command_outcome(output);
             self.commands_run.push(CommandProof {
                 command: cmd,
                 exit_code,
                 ok,
             });
-            if tool_name == "verify_workspace" && ok {
-                self.verified = true;
+            if tool_name == "verify_workspace" {
+                self.verified = aria_core::tool_loop::verification_succeeded(output);
             }
         }
 

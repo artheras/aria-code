@@ -39,6 +39,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aria-core"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "aria-graph"
 version = "0.1.0"
 dependencies = [
@@ -53,6 +60,7 @@ dependencies = [
 name = "aria-native"
 version = "0.5.0"
 dependencies = [
+ "aria-core",
  "aria-graph",
  "aria-physical",
  "aria-session",
@@ -60,6 +68,7 @@ dependencies = [
  "crossterm",
  "ctrlc",
  "flate2",
+ "fs2",
  "libc",
  "pulldown-cmark",
  "ratatui",
@@ -491,6 +500,16 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
+]
 
 [[package]]
 name = "generic-array"

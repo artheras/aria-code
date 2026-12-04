@@ -788,6 +788,9 @@ impl App {
                     self.status = self.tr("Preparing response", "正在准备回复").into();
                 }
             }
+            "state.warning" => {
+                self.add("system", text("text"), false);
+            }
             "turn.status" => {
                 let reviewing = format!("{} {}", text("state"), text("message")).to_lowercase();
                 if reviewing.contains("review") {

@@ -1,6 +1,6 @@
 //! Read Python's JSON snapshots and append-only JSONL without rewriting them.
 use crate::state;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs,
@@ -10,64 +10,44 @@ use std::{
 
 const MAX_FILES: usize = 10_000;
 
-pub fn validate_id(id: &str) -> Result<(), String> {
-    if id.is_empty()
-        || id.len() > 128
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    {
-        return Err(
-            "Session ID must be 1..128 ASCII letters, digits, underscores or hyphens".into(),
-        );
-    }
-    Ok(())
-}
+pub use aria_session::validate_id;
 
 fn load(path: &Path, id: &str) -> Result<Value, String> {
     let raw = state::read_text(path, state::MAX_STATE)?;
-    if path.extension().is_some_and(|v| v == "json") {
-        let mut data: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        let object = data
-            .as_object_mut()
-            .ok_or("Session must be a JSON object")?;
-        if object.get("id").and_then(Value::as_str) != Some(id) {
-            return Err("Session ID does not match its filename".into());
-        }
-        if !object.get("messages").is_some_and(Value::is_array) {
-            return Err("Session messages must be an array".into());
-        }
-        object.insert("id".into(), id.into());
-        return Ok(data);
+    let snapshot = if path.extension().is_some_and(|v| v == "json") {
+        aria_session::SessionSnapshot::from_json(&raw, id)?
+    } else {
+        aria_session::SessionSnapshot::from_jsonl(&raw, id)?
+    };
+    Ok(snapshot.into_value())
+}
+
+/// Preserve the former native TUI's single snapshot when using the default home.
+/// ARIA_HOME explicitly isolates state and disables implicit legacy imports.
+pub fn root() -> Result<PathBuf, String> {
+    let root = state::root()?.join("sessions");
+    if std::env::var_os("ARIA_HOME").is_none_or(|value| value.is_empty()) {
+        import_legacy_native(&root, &state::home()?.join(".aria/sessions"))?;
     }
-    let mut meta = Map::new();
-    let mut messages = Vec::new();
-    for line in raw.lines().filter(|v| !v.trim().is_empty()) {
-        // A crash may leave one partial JSONL line; preceding messages survive.
-        let Ok(Value::Object(mut entry)) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        match entry
-            .remove("type")
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .as_deref()
-        {
-            Some("meta") => meta.extend(entry),
-            Some("message") => messages
-                .push(json!({"role":entry.get("role").unwrap_or(&json!("user")),
-                "content":entry.get("content").unwrap_or(&json!(""))})),
-            _ => (),
-        }
+    Ok(root)
+}
+
+fn import_legacy_native(root: &Path, legacy: &Path) -> Result<(), String> {
+    let source = legacy.join("native.json");
+    let destination = root.join("native.json");
+    if source == destination
+        || !source.try_exists().map_err(|e| e.to_string())?
+        || destination.try_exists().map_err(|e| e.to_string())?
+    {
+        return Ok(());
     }
-    if meta.is_empty() && messages.is_empty() {
-        return Err("No valid session records".into());
+    let _lock = crate::storage::StateLock::acquire(&destination)?;
+    if destination.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
     }
-    if meta.get("id").is_some_and(|v| v.as_str() != Some(id)) {
-        return Err("Session ID does not match its filename".into());
-    }
-    Ok(
-        json!({"id":id,"messages":messages,"updated_at":meta.get("updated_at").unwrap_or(&json!("")),"metadata":meta}),
-    )
+    let snapshot = load(&source, "native")?;
+    let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|e| e.to_string())?;
+    crate::storage::write_private(&destination, &bytes, state::MAX_STATE)
 }
 
 pub fn show(root: &Path, id: &str, json_only: bool) -> Result<Value, String> {
@@ -230,39 +210,30 @@ pub fn save_native_turn(
     validate_id(id)?;
     fs::create_dir_all(root).map_err(|e| format!("Failed to create sessions dir: {e}"))?;
     let path = root.join(format!("{id}.json"));
-    let mut data: Value = if path.exists() {
-        load(&path, id).unwrap_or_else(|_| json!({"id": id, "messages": [], "metadata": {}}))
+    let _lock = crate::storage::StateLock::acquire(&path)?;
+    let mut snapshot = if path.try_exists().map_err(|e| e.to_string())? {
+        aria_session::SessionSnapshot::from_value(load(&path, id)?, id)?
     } else {
-        json!({
-            "id": id,
-            "messages": [],
-            "metadata": {
-                "title": user_msg.chars().take(60).collect::<String>(),
-                "workspace": workspace,
-                "model": model,
-            }
-        })
+        aria_session::SessionSnapshot::from_value(
+            json!({
+                "id": id,
+                "messages": [],
+                "metadata": {
+                    "title": user_msg.chars().take(60).collect::<String>(),
+                    "workspace": workspace,
+                    "model": model,
+                }
+            }),
+            id,
+        )?
     };
-    let obj = data
-        .as_object_mut()
-        .ok_or("Session snapshot must be an object")?;
-    let messages = obj
-        .entry("messages")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or("Session messages must be an array")?;
-    messages.push(json!({"role": "user", "content": user_msg}));
-    messages.push(json!({"role": "assistant", "content": assistant_msg}));
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_secs().to_string())
         .unwrap_or_default();
-    obj.insert("updated_at".into(), json!(now));
-    fs::write(
-        &path,
-        serde_json::to_string_pretty(&data).unwrap_or_else(|_| "{}".into()),
-    )
-    .map_err(|e| format!("Failed to write session snapshot: {e}"))
+    snapshot.append_turn(user_msg, assistant_msg, &now);
+    let bytes = serde_json::to_vec_pretty(&snapshot.into_value()).map_err(|e| e.to_string())?;
+    crate::storage::write_private(&path, &bytes, state::MAX_STATE)
 }
 
 /// Export conversation transcript to `.md` or `.json` inside the workspace.
@@ -394,6 +365,136 @@ mod tests {
         let data = show(dir.path(), "native_1", true).unwrap();
         assert_eq!(data["messages"].as_array().unwrap().len(), 4);
         assert_eq!(data["metadata"]["workspace"], "/tmp/ws");
+    }
+
+    #[test]
+    fn append_refuses_to_overwrite_invalid_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved.json");
+        for raw in [
+            "{partial",
+            r#"{"id":"other","messages":[]}"#,
+            r#"{"id":"saved","messages":{}}"#,
+        ] {
+            fs::write(&path, raw).unwrap();
+            assert!(save_native_turn(dir.path(), "saved", "/ws", "model", "hi", "reply").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn append_and_jsonl_show_preserve_unknown_message_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let message = json!({"role":"tool","content":[{"type":"image","data":"opaque"}],
+            "tool_call_id":"call1","future":{"signature":"keep"}});
+        let original = json!({"id":"saved","messages":[message],"provider_state":{"cursor":7}});
+        fs::write(dir.path().join("saved.json"), original.to_string()).unwrap();
+        save_native_turn(dir.path(), "saved", "/ws", "model", "hi", "reply").unwrap();
+        let saved = show(dir.path(), "saved", true).unwrap();
+        assert_eq!(saved["messages"][0], original["messages"][0]);
+        assert_eq!(saved["provider_state"], original["provider_state"]);
+        let mut record = message.clone();
+        record["type"] = json!("message");
+        fs::write(
+            dir.path().join("history.jsonl"),
+            format!("{record}\n{{partial"),
+        )
+        .unwrap();
+        let history = show(dir.path(), "history", false).unwrap();
+        assert_eq!(history["messages"][0], message);
+    }
+
+    #[test]
+    fn legacy_native_import_preserves_source_and_never_overwrites_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("legacy");
+        let root = dir.path().join("current");
+        fs::create_dir_all(&legacy).unwrap();
+        let source = legacy.join("native.json");
+        let data = json!({"id":"native","messages":[{"role":"assistant","content":"old","future":42}],"provider":{"cursor":9}});
+        fs::write(&source, data.to_string()).unwrap();
+        import_legacy_native(&root, &legacy).unwrap();
+        assert_eq!(show(&root, "native", true).unwrap(), data);
+        assert_eq!(fs::read_to_string(&source).unwrap(), data.to_string());
+        fs::write(&source, "{partial").unwrap();
+        import_legacy_native(&root, &legacy).unwrap();
+        assert_eq!(show(&root, "native", true).unwrap(), data);
+        fs::remove_file(root.join("native.json")).unwrap();
+        assert!(import_legacy_native(&root, &legacy).is_err());
+        assert!(!root.join("native.json").exists());
+    }
+
+    // Invoked in isolated child processes by the concurrent-writer regression.
+    #[test]
+    fn session_writer_process() {
+        let Some(root) = std::env::var_os("ARIA_TEST_SESSION_WRITER_ROOT") else {
+            return;
+        };
+        let label = std::env::var("ARIA_TEST_SESSION_WRITER_LABEL").unwrap();
+        for turn in 0..8 {
+            save_native_turn(
+                Path::new(&root),
+                "shared",
+                "/ws",
+                "model",
+                &format!("{label}-{turn}"),
+                "answer",
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn concurrent_process_appends_do_not_lose_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut children = Vec::new();
+        for label in 0..4 {
+            children.push(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "sessions::tests::session_writer_process"])
+                    .env("ARIA_TEST_SESSION_WRITER_ROOT", dir.path())
+                    .env("ARIA_TEST_SESSION_WRITER_LABEL", label.to_string())
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let data = show(dir.path(), "shared", true).unwrap();
+        let messages = data["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 64);
+        for label in 0..4 {
+            for turn in 0..8 {
+                let prompt = format!("{label}-{turn}");
+                assert_eq!(
+                    messages
+                        .iter()
+                        .filter(|message| message["role"] == "user" && message["content"] == prompt)
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_append_keeps_existing_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        save_native_turn(dir.path(), "saved", "/ws", "model", "initial", "reply").unwrap();
+        let path = dir.path().join("saved.json");
+        let before = fs::read(&path).unwrap();
+        assert!(save_native_turn(
+            dir.path(),
+            "saved",
+            "/ws",
+            "model",
+            &"x".repeat(state::MAX_STATE as usize),
+            "reply"
+        )
+        .is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
     }
 
     #[test]

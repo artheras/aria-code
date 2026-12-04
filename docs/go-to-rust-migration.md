@@ -26,6 +26,8 @@ needed by an editor/service/compatibility client.
 - `rust/cli`: terminal/frontend, native agent/tool paths and compatibility routing.
   Many execution modules still live directly under this binary's `engine/`.
 - `rust/graph`, `rust/physical`, `rust/quant`: existing native libraries/engines.
+- `rust/core`: shared response decoding, tool-loop state and outcome predicates;
+  see [the first core extraction](rust-agent-core.md). Host IO stays in `rust/cli`.
 - `go/runtime`: retained application protocol, provider/session/tool orchestration
   and compatibility commands. Some deterministic operations already call Rust.
 - `go/buildtools`, `go/projectreview`, `go/relay`: distinct build/service programs;
@@ -65,6 +67,22 @@ The original Go serializer is retained **only in a `_test.go` oracle**, and
 actual executable tests compare its outputs with Rust and exercise real writes,
 denials, cancellation and session round trips. Compiler success is not the
 migration acceptance criterion.
+
+## Shared agent core foundation
+
+The first `aria-core` extraction moves deterministic response/schema parsing,
+history/output presentation and tool-loop state out of the CLI's host adapter.
+The actual native agent backends and cloud streaming use it directly. The host
+retains IO, authorization, hooks, MCP, cancellation and persistence. Verification
+and proof share one outcome predicate, and serial/parallel tool calls now share
+host preflight/completion paths. See [scope and evidence](rust-agent-core.md).
+
+## Shared session contracts
+
+Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
+unknown message/provider fields and JSONL recovery. Invalid saved snapshots fail
+append without being cleared. See [contracts and compatibility](rust-session-contracts.md).
+Application event/request types remain a separate next slice.
 
 ## Next migration sequence
 

@@ -1,0 +1,11 @@
+[package]
+name = "aria-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Shared deterministic agent response and tool-loop state logic"
+
+[dependencies]
+serde_json = "1.0"
