@@ -1543,6 +1543,9 @@ for line in sys.stdin:
                         Err(error) => panic!("{error}"),
                     }
                 };
+                // Accepted sockets can inherit O_NONBLOCK on macOS. This fixture
+                // polls accept(), but reads each accepted HTTP request synchronously.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
