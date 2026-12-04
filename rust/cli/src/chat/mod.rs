@@ -2808,7 +2808,11 @@ fn key_request(app: &mut App, key: KeyEvent) -> Option<Value> {
     if request.is_none() && app.wants_reference_lookup() {
         app.file_asked = app.editor.text().to_owned();
         return Some(
-            json!({"type":"completion.request","protocol":1,"session_id":app.session,"text":app.editor.text()}),
+            aria_protocol::Request::Complete {
+                session_id: &app.session,
+                text: app.editor.text(),
+            }
+            .into_value(),
         );
     }
     request
@@ -2971,7 +2975,11 @@ fn key_request_inner(app: &mut App, key: KeyEvent) -> Option<Value> {
                 && app.editor.text().contains('@')
             {
                 return Some(
-                    json!({"type":"completion.request","protocol":1,"session_id":app.session,"text":app.editor.text()}),
+                    aria_protocol::Request::Complete {
+                        session_id: &app.session,
+                        text: app.editor.text(),
+                    }
+                    .into_value(),
                 );
             }
             app.complete();
@@ -3069,10 +3077,9 @@ fn machine(
         }
         match session.events.recv_timeout(Duration::from_millis(10)) {
             Ok(Ok(Some(value))) => {
-                if value["protocol"] != 1 || !value["type"].is_string() {
-                    return Err("Invalid application event".into());
-                }
-                match value["type"].as_str().unwrap() {
+                let envelope = aria_protocol::EnvelopeRef::parse(&value)
+                    .map_err(|_| "Invalid application event")?;
+                match envelope.kind() {
                     "session.ready" | "turn.completed" if !eof => deadline = None,
                     "approval.requested" | "input.requested" if !eof => deadline = None,
                     "dialog.closed" => deadline = Some(Instant::now() + timeout),
@@ -3115,7 +3122,7 @@ fn machine(
                 }
                 Ok(Ok(None)) => {
                     eof = true;
-                    session.send(json!({"type":"shutdown","protocol":1}))?;
+                    session.send(aria_protocol::Request::Shutdown.into_value())?;
                     deadline = Some(Instant::now() + Duration::from_secs(2));
                 }
                 Ok(Err(error)) => return Err(error),

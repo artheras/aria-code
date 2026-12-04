@@ -14,7 +14,7 @@ use std::{
 pub struct Session {
     pub worker: Worker,
     pub events: Receiver<Result<Option<Value>, String>>,
-    requests: SyncSender<Value>,
+    requests: SyncSender<Vec<u8>>,
 }
 impl Session {
     pub fn spawn(python: &OsStr, workspace: &Path, args: &[OsString]) -> Result<Self, String> {
@@ -52,10 +52,8 @@ impl Session {
             let mut reader = BufReader::new(stdout);
             loop {
                 let result = render::read_event(&mut reader).and_then(|line| {
-                    line.map(|bytes| {
-                        serde_json::from_slice(&bytes).map_err(|e| format!("Runtime JSON: {e}"))
-                    })
-                    .transpose()
+                    line.map(|bytes| aria_protocol::decode_message(&bytes))
+                        .transpose()
                 });
                 let done = !matches!(result, Ok(Some(_)));
                 if tx.send(result).is_err() || done {
@@ -83,14 +81,9 @@ impl Session {
                 }
             }
         });
-        let (requests, rx) = mpsc::sync_channel::<Value>(32);
+        let (requests, rx) = mpsc::sync_channel::<Vec<u8>>(32);
         thread::spawn(move || {
-            while let Ok(value) = rx.recv() {
-                let mut bytes = match serde_json::to_vec(&value) {
-                    Ok(v) => v,
-                    Err(_) => break,
-                };
-                bytes.push(b'\n');
+            while let Ok(bytes) = rx.recv() {
                 if input.write_all(&bytes).is_err() || input.flush().is_err() {
                     break;
                 }
@@ -103,12 +96,8 @@ impl Session {
         })
     }
     pub fn send(&self, value: Value) -> Result<(), String> {
-        if serde_json::to_vec(&value).map_err(|e| e.to_string())?.len()
-            >= crate::worker::MAX_MESSAGE
-        {
-            return Err("Application request exceeds 1 MiB".into());
-        }
-        self.requests.try_send(value).map_err(|e| match e {
+        let bytes = aria_protocol::encode_request(&value)?;
+        self.requests.try_send(bytes).map_err(|e| match e {
             TrySendError::Full(_) => "Runtime input queue is full".into(),
             TrySendError::Disconnected(_) => "Runtime input disconnected".into(),
         })

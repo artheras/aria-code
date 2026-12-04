@@ -11,7 +11,7 @@
 //!   and `Cache-Control: no-store`.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -233,16 +233,59 @@ fn serialize_artifacts(items: &[ArtifactItem]) -> String {
     json!({ "artifacts": arr }).to_string()
 }
 
+const MAX_REQUEST_HEAD: u64 = 16 * 1024;
+
+// Consume the complete HTTP head before responding. Closing a socket with unread
+// request headers can reset it on Windows and truncate an otherwise valid reply.
+fn read_request_head(reader: &mut impl BufRead) -> io::Result<String> {
+    let mut limited = reader.take(MAX_REQUEST_HEAD + 1);
+    let mut request_line = String::new();
+    let mut count = limited.read_line(&mut request_line)? as u64;
+    if count == 0 || !request_line.ends_with('\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Incomplete HTTP request line",
+        ));
+    }
+    let mut line = Vec::new();
+    loop {
+        if count > MAX_REQUEST_HEAD {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP request headers exceed 16 KiB",
+            ));
+        }
+        line.clear();
+        let read = limited.read_until(b'\n', &mut line)?;
+        count += read as u64;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "Incomplete HTTP request headers",
+            ));
+        }
+        if count > MAX_REQUEST_HEAD {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTP request headers exceed 16 KiB",
+            ));
+        }
+        if line == b"\r\n" || line == b"\n" {
+            return Ok(request_line);
+        }
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, workspace: &Path) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     });
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).is_err() {
-        return;
-    }
+    let request_line = match read_request_head(&mut reader) {
+        Ok(line) => line,
+        Err(_) => return,
+    };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 || parts[0] != "GET" {
         write_http_response(
@@ -505,6 +548,78 @@ mod tests {
         let mut resp = String::new();
         stream.read_to_string(&mut resp).expect("read");
         resp
+    }
+
+    #[test]
+    fn request_head_is_bounded_and_requires_complete_headers() {
+        let raw = b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Test: value\r\n\r\nbody";
+        let mut reader = BufReader::with_capacity(1, io::Cursor::new(raw));
+        assert_eq!(
+            read_request_head(&mut reader).unwrap(),
+            "GET / HTTP/1.1\r\n"
+        );
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "body");
+        for raw in [
+            b"".as_slice(),
+            b"GET / HTTP/1.1",
+            b"GET / HTTP/1.1\r\nHost: localhost\r\n",
+        ] {
+            assert_eq!(
+                read_request_head(&mut io::Cursor::new(raw))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+        }
+        let oversized = format!(
+            "GET / HTTP/1.1\r\nX-Test: {}\r\n\r\n",
+            "x".repeat(MAX_REQUEST_HEAD as usize)
+        );
+        assert_eq!(
+            read_request_head(&mut io::Cursor::new(oversized))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn fragmented_headers_are_consumed_before_responding() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = start_canvas_session(dir.path(), Some(0), None).unwrap();
+        let mut stream = TcpStream::connect((DEFAULT_HOST, session.port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        stream.write_all(b"GET / HTTP/1.1\r\n").unwrap();
+        let error = stream
+            .read(&mut [0; 1])
+            .expect_err("No response before headers complete");
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+        stream
+            .write_all(b"Host: localhost\r\nConnection: close\r\n")
+            .unwrap();
+        stream.write_all(b"\r\n").unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"));
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let declared: usize = head
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length: "))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(body.len(), declared);
+        session.stop();
     }
 
     #[test]

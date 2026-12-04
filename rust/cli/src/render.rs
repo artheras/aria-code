@@ -1,8 +1,8 @@
 //! A bounded, single-turn JSONL consumer. Rendering never executes event data.
 use serde_json::Value;
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 
-pub const MAX_EVENT: usize = 1_048_576;
+pub const MAX_EVENT: usize = aria_protocol::MAX_RECORD_BYTES;
 const MAX_STREAM: usize = 16 * MAX_EVENT;
 const MAX_EVENTS: usize = 50_000;
 
@@ -287,15 +287,7 @@ impl Renderer {
 
 /// Do not allocate an unbounded line when a worker or replay file is corrupt.
 pub fn read_event(reader: &mut impl BufRead) -> Result<Option<Vec<u8>>, String> {
-    let mut bytes = Vec::new();
-    let count = reader
-        .take((MAX_EVENT + 1) as u64)
-        .read_until(b'\n', &mut bytes)
-        .map_err(|e| format!("Reading event: {e}"))?;
-    if count > MAX_EVENT {
-        return Err("Event exceeds 1 MiB".into());
-    }
-    Ok((count > 0).then_some(bytes))
+    aria_protocol::read_record(reader)
 }
 
 pub fn replay(reader: &mut impl BufRead, jsonl: bool) -> Result<i32, String> {

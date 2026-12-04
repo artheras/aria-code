@@ -153,3 +153,33 @@ def test_unsupported_native_provider_preserves_existing_user_state(tmp_path):
     assert not (tmp_path / "sessions").exists()
     events = [json.loads(line) for line in process.stdout.splitlines()]
     assert [event["type"] for event in events] == ["session.failed", "session.closed"]
+
+
+def test_rust_app_transport_stays_compatible_with_go_protocol(tmp_path):
+    """Exercise the Rust host and the actual Go worker together without cloud calls."""
+    import shutil
+
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    if not native:
+        pytest.skip("Build the Rust frontend first")
+    worker = tmp_path / ("aria-runtime.exe" if os.name == "nt" else "aria-runtime")
+    shutil.copy2(binary(), worker)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "config.json").write_text('{"local_provider":"google","model":"fixture"}', encoding="utf-8")
+    requests = [
+        {"protocol": 1, "type": "extension.future", "vendor": {"unknown": True}},
+        {"protocol": 1, "type": "shutdown"},
+    ]
+    result = subprocess.run(
+        [native, "--python", str(worker), "-C", str(tmp_path), "chat", "--jsonl"],
+        input="".join(json.dumps(request) + "\n" for request in requests),
+        env=dict(os.environ, ARIA_HOME=str(state), ARIA_ENGINE="go"),
+        capture_output=True, text=True, encoding="utf-8", timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert events[0]["type"] == "session.ready"
+    assert any(event["type"] == "protocol.error" for event in events)
+    assert events[-1]["type"] == "session.closed"
+    assert all(event["protocol"] == 1 for event in events)
