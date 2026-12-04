@@ -1,7 +1,7 @@
 //! Native Rust cloud LLM SSE streaming client (OpenAI-compatible, Anthropic, Gemini).
 //! Keeps cloud provider routing and streaming compiled inside the native binary.
 
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{
     env,
     io::{BufRead, BufReader},
@@ -161,61 +161,9 @@ pub fn probe_arthera_backend(timeout: Duration) -> (bool, u128, Option<String>) 
     }
 }
 
-/// Parse one SSE `data: ...` payload for OpenAI-compatible chat completions.
-pub fn parse_openai_sse_data(data: &str) -> Option<(String, bool)> {
-    let trimmed = data.trim();
-    if trimmed == "[DONE]" {
-        return Some((String::new(), true));
-    }
-    let val: Value = serde_json::from_str(trimmed).ok()?;
-    let delta = val
-        .get("choices")?
-        .get(0)?
-        .get("delta")?
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let done = val
-        .get("choices")?
-        .get(0)?
-        .get("finish_reason")
-        .is_some_and(|r| !r.is_null());
-    Some((delta, done))
-}
-
-/// Parse one SSE `data: ...` payload for Anthropic Messages API.
-pub fn parse_anthropic_sse_data(data: &str) -> Option<(String, bool)> {
-    let val: Value = serde_json::from_str(data.trim()).ok()?;
-    match val.get("type").and_then(Value::as_str)? {
-        "content_block_delta" => {
-            let text = val
-                .get("delta")?
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            Some((text, false))
-        }
-        "message_stop" => Some((String::new(), true)),
-        _ => None,
-    }
-}
-
-/// Parse one SSE `data: ...` payload for Gemini `streamGenerateContent?alt=sse`.
-pub fn parse_gemini_sse_data(data: &str) -> Option<(String, bool)> {
-    let val: Value = serde_json::from_str(data.trim()).ok()?;
-    let candidate = val.get("candidates")?.get(0)?;
-    let text = candidate
-        .get("content")?
-        .get("parts")?
-        .as_array()?
-        .iter()
-        .filter_map(|part| part.get("text").and_then(Value::as_str))
-        .collect::<String>();
-    let done = candidate.get("finishReason").is_some_and(|r| !r.is_null());
-    Some((text, done))
-}
+pub use aria_core::response::{
+    parse_anthropic_sse_data, parse_gemini_sse_data, parse_openai_sse_data,
+};
 
 /// Stream a cloud LLM completion natively via SSE without spawning Python.
 pub fn stream_cloud_chat_cancelable(
