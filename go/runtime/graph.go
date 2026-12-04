@@ -249,15 +249,16 @@ func graphSetOf(items []string) map[string]bool {
 }
 
 type graphImpact struct {
-	root           string
-	targets        []string
-	unresolved     []string
-	direct         []string
-	indirect       []string
-	tests          []string
-	services       []string
-	cachedBreadth  string
-	cachedRendered string
+	root             string
+	targets          []string
+	unresolved       []string
+	direct           []string
+	indirect         []string
+	tests            []string
+	services         []string
+	cachedBreadth    string
+	cachedRendered   string
+	cachedReportLine string
 }
 
 type nativeProjectImpactPayload struct {
@@ -269,6 +270,7 @@ type nativeProjectImpactPayload struct {
 	Services   []string `json:"services"`
 	Breadth    string   `json:"breadth"`
 	Rendered   string   `json:"rendered"`
+	ReportLine string   `json:"report_line"`
 }
 
 func (g *projectGraph) impact(targets []string) graphImpact {
@@ -304,6 +306,7 @@ func (g *projectGraph) impact(targets []string) graphImpact {
 	result.services = raw.Services
 	result.cachedBreadth = raw.Breadth
 	result.cachedRendered = raw.Rendered
+	result.cachedReportLine = raw.ReportLine
 	return result
 }
 

@@ -817,6 +817,31 @@ pub struct ProjectImpactPayload {
     pub breadth: String,
     #[serde(default)]
     pub rendered: String,
+    #[serde(default)]
+    pub report_line: String,
+}
+
+pub fn impact_report_line(r: &ProjectImpactPayload) -> String {
+    if r.targets.is_empty() || r.unresolved == r.targets {
+        return String::new();
+    }
+    let reach = r.direct.len() + r.indirect.len();
+    let file_word = if reach == 1 { "file" } else { "files" };
+    let test_word = if r.tests.len() == 1 { "test" } else { "tests" };
+    let breadth = if r.breadth.is_empty() {
+        impact_breadth(r.direct.len(), r.indirect.len())
+    } else {
+        r.breadth.as_str()
+    };
+    let mut parts = vec![
+        breadth.to_string(),
+        format!("{reach} {file_word} depend on it"),
+        format!("{} {test_word}", r.tests.len()),
+    ];
+    if !r.services.is_empty() {
+        parts.push(r.services.join(", "));
+    }
+    parts.join(" · ")
 }
 
 pub fn impact_breadth(direct_len: usize, indirect_len: usize) -> &'static str {
@@ -1084,9 +1109,11 @@ pub fn compute_project_impact_for_graph(
         services: services_set.into_iter().collect(),
         breadth: String::new(),
         rendered: String::new(),
+        report_line: String::new(),
     };
     payload.breadth = impact_breadth(payload.direct.len(), payload.indirect.len()).to_string();
     payload.rendered = render_project_impact(&payload, 12);
+    payload.report_line = impact_report_line(&payload);
     Ok(payload)
 }
 
@@ -1162,6 +1189,10 @@ mod tests {
         let impact = compute_project_impact_for_graph(&tmp, &g, &["app/session.py".to_string()])
             .expect("compute_project_impact_for_graph should succeed");
         assert_eq!(impact.breadth, "narrow");
+        assert_eq!(
+            impact.report_line,
+            "narrow · 1 file depend on it · 0 tests · api"
+        );
         assert!(impact.rendered.contains("Impact of app/session.py: narrow"));
         assert!(impact.rendered.contains("app/api.py"));
         assert_eq!(render_project_impact(&impact, 1), impact.rendered);
