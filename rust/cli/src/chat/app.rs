@@ -1,6 +1,7 @@
 //! UI state/reducer. Protocol events cannot create host approval grants.
 use super::editor::Editor;
 use super::phase::{self, Phase, PhaseTrack};
+use aria_protocol::{DialogAnswer, EnvelopeRef, Request};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -444,21 +445,10 @@ impl App {
         }
     }
     pub fn event(&mut self, v: Value) -> Result<(), String> {
-        if v["protocol"] != 1 || !v["type"].is_string() {
-            return Err("Unsupported runtime protocol".into());
-        }
-        let kind = v["type"].as_str().unwrap();
+        let envelope = EnvelopeRef::parse(&v)?;
+        envelope.require_turn(self.turn.as_deref())?;
+        let kind = envelope.kind();
         let text = |key: &str| v[key].as_str().unwrap_or("");
-        if (kind.starts_with("answer.")
-            || kind.starts_with("tool.")
-            || kind.starts_with("turn.")
-            || kind.starts_with("approval.")
-            || kind.starts_with("input.")
-            || kind == "dialog.closed")
-            && (v["turn_id"].as_str() != self.turn.as_deref() || self.turn.is_none())
-        {
-            return Err("Runtime event belongs to an unknown turn".into());
-        }
         match kind {
             "completion.result" => {
                 // Discard responses after typing, sending, or changing sessions.
@@ -970,12 +960,13 @@ impl App {
                 let steer_msg = steer_msg.to_owned();
                 self.add("user", &format!("[steer] {steer_msg}"), false);
                 self.scroll = 0;
-                return Some(json!({
-                    "type": "turn.steer",
-                    "protocol": 1,
-                    "turn_id": self.turn,
-                    "text": steer_msg
-                }));
+                return Some(
+                    Request::Steer {
+                        turn_id: self.turn.as_deref(),
+                        text: &steer_msg,
+                    }
+                    .into_value(),
+                );
             }
             self.queued.push_back(text);
             self.scroll = 0;
@@ -991,12 +982,10 @@ impl App {
         self.approval_context.clear();
         self.scroll = 0;
         match text.trim() {
-            "/exit" | "/quit" | "exit" | "quit" => {
-                return Some(json!({"type":"shutdown","protocol":1}))
-            }
+            "/exit" | "/quit" | "exit" | "quit" => return Some(Request::Shutdown.into_value()),
             "/new" => {
                 self.ready = false;
-                return Some(json!({"type":"session.new","protocol":1}));
+                return Some(Request::NewSession.into_value());
             }
             "/help-native" => {
                 self.help = true;
@@ -1026,7 +1015,7 @@ impl App {
                 return None;
             }
             self.ready = false;
-            return Some(json!({"type":"session.resume","protocol":1,"session_id":id}));
+            return Some(Request::Resume { session_id: id }.into_value());
         }
         self.next_turn += 1;
         let id = format!("turn-{}", self.next_turn);
@@ -1035,7 +1024,13 @@ impl App {
         self.started = Some(Instant::now());
         self.elapsed = None;
         self.status = self.tr("Submitting…", "正在提交…").into();
-        Some(json!({"type":"turn.submit","protocol":1,"turn_id":id,"text":text}))
+        Some(
+            Request::Submit {
+                turn_id: &id,
+                text: &text,
+            }
+            .into_value(),
+        )
     }
     /// The next queued message, submitted, once the session is free for it.
     pub fn next_queued(&mut self) -> Option<Value> {
@@ -1067,10 +1062,14 @@ impl App {
         self.turn.clone().map(|id| {
             if let Some(task) = self.active_subagent_task() {
                 self.status = self.tr("Cancelling task…", "正在取消任务…").into();
-                return json!({"type":"task.cancel","protocol":1,"turn_id":id,"task_id":task});
+                return Request::CancelTask {
+                    turn_id: &id,
+                    task_id: &task,
+                }
+                .into_value();
             }
             self.status = self.tr("Cancelling…", "正在取消…").into();
-            json!({"type":"turn.cancel","protocol":1,"turn_id":id})
+            Request::Cancel { turn_id: &id }.into_value()
         })
     }
     /// The newest status line names a subagent that has not finished.
@@ -1096,14 +1095,18 @@ impl App {
     }
     pub fn respond(&mut self, choice: Option<i64>) -> Option<Value> {
         let d = self.dialog.as_mut()?;
-        let fields = if d.choices.is_empty() {
-            json!({"text": d.editor.text()})
+        let answer = if d.choices.is_empty() {
+            DialogAnswer::Text(d.editor.text())
         } else {
-            json!({"choice":choice.unwrap_or(d.selected as i64)})
+            DialogAnswer::Choice(choice.unwrap_or(d.selected as i64))
         };
-        // Secret input is never added to history or the transcript.
-        let request = json!({"type":"dialog.respond","protocol":1,"turn_id":self.turn,
-                            "request_id":d.id,"choice":fields.get("choice"),"text":fields.get("text")});
+        // Secret input stays out of model history and the displayed transcript.
+        let request = Request::Respond {
+            turn_id: self.turn.as_deref(),
+            request_id: &d.id,
+            answer,
+        }
+        .into_value();
         self.dialog = None;
         self.status = self.tr("Continuing…", "正在继续…").into();
         Some(request)

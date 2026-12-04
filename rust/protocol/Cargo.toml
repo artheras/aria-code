@@ -1,0 +1,11 @@
+[package]
+name = "aria-protocol"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Lossless application protocol envelopes, requests and bounded JSONL framing"
+
+[dependencies]
+serde_json = "1.0"

@@ -8,6 +8,7 @@ publish = false
 description = "Rust frontend for Aria Code with its provider and tool application runtime"
 
 [dependencies]
+aria-protocol = { path = "../protocol" }
 aria-core = { path = "../core" }
 aria-session = { path = "../session" }
 aria-graph = { path = "../graph" }

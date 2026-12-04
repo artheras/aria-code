@@ -28,6 +28,8 @@ needed by an editor/service/compatibility client.
 - `rust/graph`, `rust/physical`, `rust/quant`: existing native libraries/engines.
 - `rust/core`: shared response decoding, tool-loop state and outcome predicates;
   see [the first core extraction](rust-agent-core.md). Host IO stays in `rust/cli`.
+- `rust/protocol`: application v1 envelopes, frontend request constructors and
+  bounded JSONL framing; see [contracts and callers](rust-app-protocol.md).
 - `go/runtime`: retained application protocol, provider/session/tool orchestration
   and compatibility commands. Some deterministic operations already call Rust.
 - `go/buildtools`, `go/projectreview`, `go/relay`: distinct build/service programs;
@@ -82,13 +84,16 @@ host preflight/completion paths. See [scope and evidence](rust-agent-core.md).
 Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
 unknown message/provider fields and JSONL recovery. Invalid saved snapshots fail
 append without being cleared. See [contracts and compatibility](rust-session-contracts.md).
-Application event/request types remain a separate next slice.
+Application envelopes, frontend request constructors and framing now use
+`aria-protocol`; see [the protocol foundation](rust-app-protocol.md). Backend
+server replacement and generated payload schemas remain separate work.
 
 ## Next migration sequence
 
-1. **Shared session and protocol types.** Extract the native engine's reusable
-   state/messages/events into libraries. Preserve unknown attachment/provider
-   metadata and saved snapshots before unifying the two `/export` envelopes.
+1. **Complete session/protocol consumers.** The session and application envelope
+   foundations are shared libraries. Expand typed payload contracts as Rust
+   backend consumers migrate, preserving unknown attachment/provider metadata
+   and saved snapshots before unifying the two `/export` envelopes.
 2. **Agent core library.** Move Rust `engine/` orchestration into `aria-core` in
    bounded slices. CLI, TUI and MCP call that library. Replace the remaining Go
    application protocol with a Rust server using the same event/cancellation

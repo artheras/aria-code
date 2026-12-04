@@ -118,3 +118,81 @@ def test_ctrl_c_cancels_instead_of_waiting_for_tool(native, tmp_path):
         if process.poll() is None:
             process.kill()
         process.wait()
+
+
+def test_app_protocol_preserves_future_events_and_request_payloads(native, tmp_path):
+    _, env, call = native
+    env["ARIA_ENGINE"] = "python"
+    env["PYTHONPATH"] = fake_package(tmp_path, "app_server", """
+import json, sys
+
+def emit(value):
+    print(json.dumps(value), flush=True)
+
+def main():
+    emit({"protocol": 1, "type": "session.ready", "session_id": "fixture"})
+    emit({"protocol": 1, "type": "extension.future", "opaque": {"signature": "keep", "content": [{"type": "image", "data": "opaque"}]}})
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request["type"] == "shutdown":
+            emit({"protocol": 1, "type": "session.closed"})
+            return
+        emit({"protocol": 1, "type": "extension.echo", "request": request})
+""")
+    request = {"protocol": 1, "type": "extension.request", "future": {"text": "你好\n\0", "calls": [{"args": {"unknown": None}}]}}
+    records = [request, {"protocol": 1, "type": "shutdown"}]
+    result = call("chat", "--jsonl", input="".join(json.dumps(record) + "\n" for record in records), text=True)
+    assert result.returncode == 0, result.stderr
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert next(event for event in events if event["type"] == "extension.echo")["request"] == request
+    future = next(event for event in events if event["type"] == "extension.future")
+    assert future["opaque"]["content"][0]["data"] == "opaque"
+    assert events[-1]["type"] == "session.closed"
+
+
+def test_app_protocol_rejects_unsupported_worker_version(native, tmp_path):
+    _, env, call = native
+    env["ARIA_ENGINE"] = "python"
+    env["PYTHONPATH"] = fake_package(tmp_path, "app_server", """
+def main():
+    print('{"protocol":2,"type":"session.ready"}', flush=True)
+""")
+    result = call("chat", "--jsonl", input='{"protocol":1,"type":"shutdown"}\n', text=True)
+    assert result.returncode != 0
+    assert "Unsupported runtime protocol" in result.stderr
+    assert '"protocol":2' not in result.stdout
+
+
+def test_app_protocol_rejects_invalid_request_before_forwarding(native, tmp_path):
+    _, env, call = native
+    env["ARIA_ENGINE"] = "python"
+    env["PYTHONPATH"] = fake_package(tmp_path, "app_server", """
+from pathlib import Path
+import sys
+
+def main():
+    print('{"protocol":1,"type":"session.ready","session_id":"fixture"}', flush=True)
+    for line in sys.stdin:
+        Path("forwarded-request.txt").write_text(line)
+        print('{"protocol":1,"type":"session.closed"}', flush=True)
+        return
+""")
+    result = call("chat", "--jsonl", input='{"protocol":2,"type":"extension.request"}\n', text=True)
+    assert result.returncode != 0
+    assert "Unsupported runtime protocol" in result.stderr
+    assert not (tmp_path / "forwarded-request.txt").exists()
+
+
+def test_app_protocol_bounds_actual_worker_output(native, tmp_path):
+    _, env, call = native
+    env["ARIA_ENGINE"] = "python"
+    env["PYTHONPATH"] = fake_package(tmp_path, "app_server", """
+import json
+
+def main():
+    print(json.dumps({"protocol":1,"type":"extension.future","payload":"x" * 1048576}), flush=True)
+""")
+    result = call("chat", "--jsonl", input='{"protocol":1,"type":"shutdown"}\n', text=True)
+    assert result.returncode != 0
+    assert "Event exceeds 1 MiB" in result.stderr
+    assert not result.stdout
