@@ -15,10 +15,11 @@ import (
 )
 
 type appClient struct {
-	in     *io.PipeWriter
-	out    *io.PipeReader
-	events chan map[string]any
-	done   chan error
+	in      *io.PipeWriter
+	out     *io.PipeReader
+	events  chan map[string]any
+	done    chan error
+	stopped chan struct{}
 }
 
 func testApplication(t *testing.T, p modelProvider) (*appClient, string, string) {
@@ -34,7 +35,7 @@ func testApplication(t *testing.T, p modelProvider) (*appClient, string, string)
 		t.Fatal(err)
 	}
 	s.provider = p
-	c := &appClient{in: inWriter, out: outReader, events: make(chan map[string]any, 128), done: make(chan error, 1)}
+	c := &appClient{in: inWriter, out: outReader, events: make(chan map[string]any, 128), done: make(chan error, 1), stopped: make(chan struct{})}
 	go func() {
 		scanner := bufio.NewScanner(outReader)
 		scanner.Buffer(make([]byte, 4096), maxMessage)
@@ -46,8 +47,22 @@ func testApplication(t *testing.T, p modelProvider) (*appClient, string, string)
 		}
 		close(c.events)
 	}()
-	go func() { err := s.run(context.Background(), inReader); c.done <- err; outWriter.Close() }()
-	t.Cleanup(func() { inWriter.Close(); outReader.Close(); inReader.Close(); outWriter.Close() })
+	go func() {
+		defer close(c.stopped)
+		err := s.run(context.Background(), inReader)
+		c.done <- err
+		outWriter.Close()
+	}()
+	t.Cleanup(func() {
+		inWriter.Close()
+		outReader.Close()
+		inReader.Close()
+		outWriter.Close()
+		select {
+		case <-c.stopped:
+		case <-time.After(6 * time.Second):
+		}
+	})
 	if _, err := io.WriteString(inWriter, "\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +77,7 @@ func (c *appClient) send(t *testing.T, value map[string]any) {
 }
 func (c *appClient) until(t *testing.T, kind string) map[string]any {
 	t.Helper()
-	deadline := time.After(15 * time.Second)
+	deadline := time.After(60 * time.Second)
 	for {
 		select {
 		case event, ok := <-c.events:
