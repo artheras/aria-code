@@ -12,6 +12,7 @@ mod risk;
 mod runtime;
 mod sessions;
 mod state;
+mod storage;
 mod stream;
 mod updates;
 mod verify;
@@ -2336,7 +2337,7 @@ fn run(options: Options) -> Result<i32, String> {
             argument,
             limit,
         } => {
-            let root = state::root()?.join("sessions");
+            let root = sessions::root()?;
             let data = if action == "show" {
                 sessions::show(&root, argument.as_deref().unwrap(), false)?
             } else {
@@ -2352,7 +2353,7 @@ fn run(options: Options) -> Result<i32, String> {
             } else {
                 env::current_dir().map_err(|e| e.to_string())?.join(root)
             };
-            sessions::show(&root.join("sessions"), &id, true)?;
+            sessions::show(&sessions::root()?, &id, true)?;
             let mut forwarded = vec![OsString::from("--session"), id.into()];
             forwarded.extend(args);
             run_python(options.python, options.workspace, forwarded, Some(root))

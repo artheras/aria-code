@@ -2,7 +2,7 @@
 //!
 //! Drives the browser PKCE OAuth flow using `oauth_callback::LoopbackOAuthListener`,
 //! exchanges the handoff code at `POST {api_url}/api/v2/auth/cli/exchange` via `ureq`,
-//! and persists credentials to `~/.arthera/config.json` with restrictive permissions.
+//! and persists credentials under the shared state root with private atomic writes.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,37 +23,26 @@ pub fn auth_origin() -> String {
         .unwrap_or_else(|| "https://auth.arthera.xyz".to_owned())
 }
 
-pub fn config_path() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("ARIA_HOME") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed).join("config.json"));
-        }
-    }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".arthera").join("config.json"))
+pub fn config_path() -> Result<PathBuf, String> {
+    Ok(crate::state::root()?.join("config.json"))
 }
 
-pub fn read_config_file(path: &Path) -> Value {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| json!({}))
+pub fn read_config_file(path: &Path) -> Result<Value, String> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
+        Err(e) => return Err(format!("Cannot inspect configuration: {e}")),
+        Ok(_) => (),
+    }
+    let value = crate::state::read_json(path, crate::state::MAX_STATE)?;
+    if !value.is_object() {
+        return Err("Configuration must be a JSON object".into());
+    }
+    Ok(value)
 }
 
-pub fn write_secret_config(path: &Path, value: &Value) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("failed to create config dir: {e}"))?;
-    }
-    let text = serde_json::to_string_pretty(value).map_err(|e| format!("serialize error: {e}"))?;
-    fs::write(path, format!("{text}\n")).map_err(|e| format!("failed to write config: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+fn write_secret_config(path: &Path, value: &Value) -> Result<(), String> {
+    let text = serde_json::to_vec_pretty(value).map_err(|e| format!("serialize error: {e}"))?;
+    crate::storage::write_private(path, &text, crate::state::MAX_STATE)
 }
 
 pub fn build_login_url(port: u16, state: &str, challenge: &str) -> String {
@@ -126,7 +115,8 @@ fn exchange_handoff_code(
 }
 
 fn apply_session_to_config(path: &Path, data: &Value) -> Result<String, String> {
-    let mut cfg = read_config_file(path);
+    let _lock = crate::storage::StateLock::acquire(path)?;
+    let mut cfg = read_config_file(path)?;
     let obj = cfg
         .as_object_mut()
         .ok_or_else(|| "config.json is not a JSON object".to_owned())?;
@@ -160,10 +150,8 @@ fn apply_session_to_config(path: &Path, data: &Value) -> Result<String, String> 
 }
 
 pub fn clear_session_from_config(path: &Path) -> Result<bool, String> {
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let mut cfg = read_config_file(path);
+    let _lock = crate::storage::StateLock::acquire(path)?;
+    let mut cfg = read_config_file(path)?;
     let Some(obj) = cfg.as_object_mut() else {
         return Ok(false);
     };
@@ -187,11 +175,9 @@ pub fn clear_session_from_config(path: &Path) -> Result<bool, String> {
 }
 
 pub fn handle_login_command(zh: bool) -> (String, &'static str) {
-    let Some(cfg_path) = config_path() else {
-        return (
-            "Could not resolve ~/.arthera/config.json".to_owned(),
-            "failed",
-        );
+    let cfg_path = match config_path() {
+        Ok(path) => path,
+        Err(err) => return (err, "failed"),
     };
     let listener = match LoopbackOAuthListener::bind() {
         Ok(l) => l,
@@ -230,11 +216,9 @@ pub fn handle_login_command(zh: bool) -> (String, &'static str) {
 }
 
 pub fn handle_logout_command(zh: bool) -> (String, &'static str) {
-    let Some(cfg_path) = config_path() else {
-        return (
-            "Could not resolve ~/.arthera/config.json".to_owned(),
-            "failed",
-        );
+    let cfg_path = match config_path() {
+        Ok(path) => path,
+        Err(err) => return (err, "failed"),
     };
     match clear_session_from_config(&cfg_path) {
         Ok(true) => (
@@ -258,13 +242,14 @@ pub fn handle_logout_command(zh: bool) -> (String, &'static str) {
 }
 
 pub fn handle_whoami_command(zh: bool) -> (String, &'static str) {
-    let Some(cfg_path) = config_path() else {
-        return (
-            "Could not resolve ~/.arthera/config.json".to_owned(),
-            "failed",
-        );
+    let cfg_path = match config_path() {
+        Ok(path) => path,
+        Err(err) => return (err, "failed"),
     };
-    let cfg = read_config_file(&cfg_path);
+    let cfg = match read_config_file(&cfg_path) {
+        Ok(cfg) => cfg,
+        Err(err) => return (err, "failed"),
+    };
     let has_token = cfg
         .get("auth_token")
         .and_then(|v| v.as_str())
@@ -298,6 +283,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn corrupt_configs_fail_without_erasing_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        for raw in ["{partial", "[]", "null"] {
+            fs::write(&path, raw).unwrap();
+            assert!(read_config_file(&path).is_err());
+            assert!(apply_session_to_config(&path, &json!({"auth_token":"new"})).is_err());
+            assert!(clear_session_from_config(&path).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn auth_and_state_share_the_same_config_path() {
+        assert_eq!(
+            config_path().unwrap(),
+            crate::state::root().unwrap().join("config.json")
+        );
+    }
+
+    #[test]
+    fn concurrent_config_updates_preserve_unrelated_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, r#"{"custom":{"future":true}}"#).unwrap();
+        let handles: Vec<_> = [("email", "person@example.test"), ("display_name", "Person")]
+            .into_iter()
+            .map(|(key, value)| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let mut data = json!({});
+                    data[key] = json!(value);
+                    apply_session_to_config(&path, &data).unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let saved = read_config_file(&path).unwrap();
+        assert_eq!(saved["email"], "person@example.test");
+        assert_eq!(saved["display_name"], "Person");
+        assert_eq!(saved["custom"]["future"], true);
+    }
+
+    #[test]
     fn login_url_and_session_config_roundtrip() {
         let url = build_login_url(43210, "st123", "ch456");
         assert!(url.contains(
@@ -320,13 +351,13 @@ mod tests {
         .expect("apply");
         assert_eq!(who, "alice@arthera.xyz");
 
-        let saved = read_config_file(&cfg_path);
+        let saved = read_config_file(&cfg_path).unwrap();
         assert_eq!(saved["auth_token"], "tok_abc");
         assert_eq!(saved["provider"], "firebase");
         assert_eq!(saved["expires_in"], "3600");
 
         assert!(clear_session_from_config(&cfg_path).expect("clear"));
-        let after = read_config_file(&cfg_path);
+        let after = read_config_file(&cfg_path).unwrap();
         assert!(after.get("auth_token").is_none());
         assert_eq!(after["provider"], "firebase");
     }

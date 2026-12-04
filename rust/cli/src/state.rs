@@ -9,7 +9,7 @@ use std::{
 
 pub const MAX_STATE: u64 = 8 * 1024 * 1024;
 
-fn home() -> Result<PathBuf, String> {
+pub(crate) fn home() -> Result<PathBuf, String> {
     #[cfg(windows)]
     let root = env::var_os("USERPROFILE");
     #[cfg(not(windows))]

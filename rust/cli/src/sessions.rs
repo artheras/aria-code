@@ -22,6 +22,34 @@ fn load(path: &Path, id: &str) -> Result<Value, String> {
     Ok(snapshot.into_value())
 }
 
+/// Preserve the former native TUI's single snapshot when using the default home.
+/// ARIA_HOME explicitly isolates state and disables implicit legacy imports.
+pub fn root() -> Result<PathBuf, String> {
+    let root = state::root()?.join("sessions");
+    if std::env::var_os("ARIA_HOME").is_none_or(|value| value.is_empty()) {
+        import_legacy_native(&root, &state::home()?.join(".aria/sessions"))?;
+    }
+    Ok(root)
+}
+
+fn import_legacy_native(root: &Path, legacy: &Path) -> Result<(), String> {
+    let source = legacy.join("native.json");
+    let destination = root.join("native.json");
+    if source == destination
+        || !source.try_exists().map_err(|e| e.to_string())?
+        || destination.try_exists().map_err(|e| e.to_string())?
+    {
+        return Ok(());
+    }
+    let _lock = crate::storage::StateLock::acquire(&destination)?;
+    if destination.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let snapshot = load(&source, "native")?;
+    let bytes = serde_json::to_vec_pretty(&snapshot).map_err(|e| e.to_string())?;
+    crate::storage::write_private(&destination, &bytes, state::MAX_STATE)
+}
+
 pub fn show(root: &Path, id: &str, json_only: bool) -> Result<Value, String> {
     validate_id(id)?;
     let snapshot = root.join(format!("{id}.json"));
@@ -182,7 +210,8 @@ pub fn save_native_turn(
     validate_id(id)?;
     fs::create_dir_all(root).map_err(|e| format!("Failed to create sessions dir: {e}"))?;
     let path = root.join(format!("{id}.json"));
-    let mut snapshot = if path.exists() {
+    let _lock = crate::storage::StateLock::acquire(&path)?;
+    let mut snapshot = if path.try_exists().map_err(|e| e.to_string())? {
         aria_session::SessionSnapshot::from_value(load(&path, id)?, id)?
     } else {
         aria_session::SessionSnapshot::from_value(
@@ -203,11 +232,8 @@ pub fn save_native_turn(
         .map(|d| d.as_secs().to_string())
         .unwrap_or_default();
     snapshot.append_turn(user_msg, assistant_msg, &now);
-    fs::write(
-        &path,
-        serde_json::to_string_pretty(&snapshot.into_value()).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("Failed to write session snapshot: {e}"))
+    let bytes = serde_json::to_vec_pretty(&snapshot.into_value()).map_err(|e| e.to_string())?;
+    crate::storage::write_private(&path, &bytes, state::MAX_STATE)
 }
 
 /// Export conversation transcript to `.md` or `.json` inside the workspace.
@@ -376,6 +402,99 @@ mod tests {
         .unwrap();
         let history = show(dir.path(), "history", false).unwrap();
         assert_eq!(history["messages"][0], message);
+    }
+
+    #[test]
+    fn legacy_native_import_preserves_source_and_never_overwrites_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("legacy");
+        let root = dir.path().join("current");
+        fs::create_dir_all(&legacy).unwrap();
+        let source = legacy.join("native.json");
+        let data = json!({"id":"native","messages":[{"role":"assistant","content":"old","future":42}],"provider":{"cursor":9}});
+        fs::write(&source, data.to_string()).unwrap();
+        import_legacy_native(&root, &legacy).unwrap();
+        assert_eq!(show(&root, "native", true).unwrap(), data);
+        assert_eq!(fs::read_to_string(&source).unwrap(), data.to_string());
+        fs::write(&source, "{partial").unwrap();
+        import_legacy_native(&root, &legacy).unwrap();
+        assert_eq!(show(&root, "native", true).unwrap(), data);
+        fs::remove_file(root.join("native.json")).unwrap();
+        assert!(import_legacy_native(&root, &legacy).is_err());
+        assert!(!root.join("native.json").exists());
+    }
+
+    // Invoked in isolated child processes by the concurrent-writer regression.
+    #[test]
+    fn session_writer_process() {
+        let Some(root) = std::env::var_os("ARIA_TEST_SESSION_WRITER_ROOT") else {
+            return;
+        };
+        let label = std::env::var("ARIA_TEST_SESSION_WRITER_LABEL").unwrap();
+        for turn in 0..8 {
+            save_native_turn(
+                Path::new(&root),
+                "shared",
+                "/ws",
+                "model",
+                &format!("{label}-{turn}"),
+                "answer",
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn concurrent_process_appends_do_not_lose_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut children = Vec::new();
+        for label in 0..4 {
+            children.push(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "sessions::tests::session_writer_process"])
+                    .env("ARIA_TEST_SESSION_WRITER_ROOT", dir.path())
+                    .env("ARIA_TEST_SESSION_WRITER_LABEL", label.to_string())
+                    .stdout(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap(),
+            );
+        }
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let data = show(dir.path(), "shared", true).unwrap();
+        let messages = data["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 64);
+        for label in 0..4 {
+            for turn in 0..8 {
+                let prompt = format!("{label}-{turn}");
+                assert_eq!(
+                    messages
+                        .iter()
+                        .filter(|message| message["role"] == "user" && message["content"] == prompt)
+                        .count(),
+                    1
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_append_keeps_existing_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        save_native_turn(dir.path(), "saved", "/ws", "model", "initial", "reply").unwrap();
+        let path = dir.path().join("saved.json");
+        let before = fs::read(&path).unwrap();
+        assert!(save_native_turn(
+            dir.path(),
+            "saved",
+            "/ws",
+            "model",
+            &"x".repeat(state::MAX_STATE as usize),
+            "reply"
+        )
+        .is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
     }
 
     #[test]
