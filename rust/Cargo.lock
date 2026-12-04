@@ -39,6 +39,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aria-core"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "aria-graph"
 version = "0.1.0"
 dependencies = [
@@ -53,6 +60,7 @@ dependencies = [
 name = "aria-native"
 version = "0.5.0"
 dependencies = [
+ "aria-core",
  "aria-graph",
  "aria-physical",
  "aria-session",

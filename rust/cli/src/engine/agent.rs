@@ -1,82 +1,24 @@
-//! Native Rust multi-round tool-calling agent loop over Ollama `/api/chat`.
+//! Native agent host adapters; response decoding and loop state live in aria-core.
 
 use super::{cloud::CloudProvider, compact, hooks, mcp, permissions, policy, proof, skills, tools};
+#[cfg(test)]
+use aria_core::response::parse_ollama_turn;
+pub use aria_core::response::{
+    parse_gemini_turn, parse_messages_turn, parse_ollama_stream_line, parse_openai_turn,
+};
+pub use aria_core::tool_loop::is_read_only_tool;
+pub use aria_core::ToolCall;
+use aria_core::{
+    conversation::{build_agent_messages, clip_tool_output},
+    response::{gemini_tool_schemas, messages_tool_schemas},
+    tool_loop::{can_parallelize, ToolLoopState},
+};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader},
     path::Path,
     time::Duration,
 };
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ToolCall {
-    pub name: String,
-    pub arguments: Value,
-}
-
-/// Extract assistant text and native tool calls from an Ollama `/api/chat` response.
-#[allow(dead_code)]
-pub fn parse_ollama_turn(body: &str) -> Result<(String, Vec<ToolCall>), String> {
-    let val: Value = serde_json::from_str(body).map_err(|e| format!("Invalid Ollama JSON: {e}"))?;
-    let msg = val.get("message").ok_or("Missing message in response")?;
-    let content = msg
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let calls = extract_ollama_tool_calls(msg);
-    Ok((content, calls))
-}
-
-fn extract_ollama_tool_calls(msg: &Value) -> Vec<ToolCall> {
-    msg.get("tool_calls")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    let func = item.get("function")?;
-                    let name = func.get("name")?.as_str()?.to_owned();
-                    let arguments = func.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    Some(ToolCall { name, arguments })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// Parse one NDJSON line from a streaming Ollama `/api/chat` response into `(delta, tool_calls, done)`.
-pub fn parse_ollama_stream_line(line: &str) -> Option<(String, Vec<ToolCall>, bool)> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let val: Value = serde_json::from_str(trimmed).ok()?;
-    let done = val.get("done").and_then(Value::as_bool).unwrap_or(false);
-    let msg = val.get("message");
-    let content = msg
-        .and_then(|m| m.get("content"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let calls = msg.map(extract_ollama_tool_calls).unwrap_or_default();
-    Some((content, calls, done))
-}
-
-/// Build the initial OpenAI/Ollama message list with optional prior `(role, content)` turns.
-fn build_agent_messages(
-    system_prompt: String,
-    history: &[(String, String)],
-    prompt: &str,
-) -> Vec<Value> {
-    let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
-    for (role, content) in history {
-        if (role == "user" || role == "assistant") && !content.trim().is_empty() {
-            messages.push(json!({ "role": role, "content": content }));
-        }
-    }
-    messages.push(json!({ "role": "user", "content": prompt }));
-    messages
-}
 
 fn is_home_workspace(workspace: &Path) -> bool {
     let home_dir = std::env::var_os("HOME")
@@ -178,94 +120,29 @@ fn build_coding_system_prompt(workspace: &Path) -> String {
     prompt
 }
 
-fn clip_tool_output(output: &Value, max_chars: usize) -> String {
-    let raw = output.to_string();
-    let count = raw.chars().count();
-    if count <= max_chars {
-        return raw;
-    }
-    let head_len = max_chars * 2 / 3;
-    let tail_len = max_chars / 4;
-    let head: String = raw.chars().take(head_len).collect();
-    let tail: String = raw.chars().skip(count.saturating_sub(tail_len)).collect();
-    format!(
-        "{head}\n...[truncated {} chars]...\n{tail}",
-        count - head_len - tail_len
-    )
-}
-
 struct ToolLoopGuard {
-    last_sig: Option<String>,
-    repeat_count: usize,
+    state: ToolLoopState,
     mcp: mcp::McpRegistry,
     hooks: hooks::HookRegistry,
     permissions: permissions::PermissionPolicy,
-    mutated: bool,
-    verified: bool,
-    nudge_sent: bool,
     proof: proof::ProofCollector,
-}
-
-fn tool_mutates(name: &str, args: &Value) -> bool {
-    matches!(
-        name,
-        "write_file" | "edit_file" | "multi_edit" | "restore_checkpoint"
-    ) || (name == "git_worktree"
-        && args.get("action").and_then(Value::as_str).unwrap_or("list") != "list")
-}
-
-/// Return true when a built-in native tool call is strictly read-only (no filesystem or process mutation).
-#[allow(dead_code)]
-pub fn is_read_only_tool(name: &str, args: &Value) -> bool {
-    matches!(
-        name,
-        "list_files"
-            | "read_file"
-            | "search_code"
-            | "find_symbol"
-            | "repo_map"
-            | "git_status"
-            | "git_diff"
-            | "git_log"
-            | "glob"
-            | "project_scan"
-            | "lsp_hover"
-            | "lsp_definition"
-            | "lsp_references"
-            | "web_search"
-            | "web_fetch"
-            | "read_skill"
-    ) || (name == "git_worktree"
-        && args.get("action").and_then(Value::as_str).unwrap_or("list") == "list")
-        || (name == "process"
-            && matches!(
-                args.get("action").and_then(Value::as_str).unwrap_or("list"),
-                "list" | "read" | "status"
-            ))
 }
 
 impl ToolLoopGuard {
     fn new(workspace: &Path) -> Self {
         Self {
-            last_sig: None,
-            repeat_count: 0,
+            state: ToolLoopState::default(),
             mcp: mcp::McpRegistry::load_from_workspace(workspace),
             hooks: hooks::HookRegistry::load(workspace),
             permissions: permissions::PermissionPolicy::load(workspace),
-            mutated: false,
-            verified: false,
-            nudge_sent: false,
             proof: proof::ProofCollector::default(),
         }
     }
 
     /// Ask once for verification after a mutating tool, when this workspace has a runner.
     fn verify_nudge(&mut self, workspace: &Path) -> Option<&'static str> {
-        if self.nudge_sent || !self.mutated || self.verified || !tools::has_verifier(workspace) {
-            return None;
-        }
-        self.nudge_sent = true;
-        Some("You changed workspace files without running verify_workspace. Call verify_workspace, repair any failure, then answer.")
+        self.state
+            .verification_nudge(tools::has_verifier(workspace))
     }
 
     /// Execute `Stop` hooks at turn completion, persist ExecutionProof, and append any failure notes.
@@ -353,15 +230,7 @@ impl ToolLoopGuard {
         self.execute_with_start(workspace, call, allow_write, &mut |_, _| {}, on_tool)
     }
 
-    fn execute_with_start(
-        &mut self,
-        workspace: &Path,
-        call: &ToolCall,
-        allow_write: bool,
-        on_tool_start: &mut impl FnMut(&str, &Value),
-        on_tool: &mut impl FnMut(&str, &Value, &Value),
-    ) -> String {
-        on_tool_start(&call.name, &call.arguments);
+    fn preflight(&self, workspace: &Path, call: &ToolCall) -> Option<Value> {
         let read_only = is_read_only_tool(&call.name, &call.arguments)
             || self.mcp.is_tool_read_only(&call.name);
         if let permissions::PermissionDecision::Deny(reason) =
@@ -373,8 +242,7 @@ impl ToolLoopGuard {
                 "ok": false,
                 "error": reason,
             });
-            on_tool(&call.name, &call.arguments, &blocked);
-            return clip_tool_output(&blocked, 16_000);
+            return Some(blocked);
         }
         let pre = self
             .hooks
@@ -385,16 +253,48 @@ impl ToolLoopGuard {
                 "ok": false,
                 "error": pre.reason.unwrap_or_else(|| "blocked by PreToolUse hook".into()),
             });
+            return Some(blocked);
+        }
+        None
+    }
+
+    fn execute_with_start(
+        &mut self,
+        workspace: &Path,
+        call: &ToolCall,
+        allow_write: bool,
+        on_tool_start: &mut impl FnMut(&str, &Value),
+        on_tool: &mut impl FnMut(&str, &Value, &Value),
+    ) -> String {
+        on_tool_start(&call.name, &call.arguments);
+        if let Some(blocked) = self.preflight(workspace, call) {
             on_tool(&call.name, &call.arguments, &blocked);
             return clip_tool_output(&blocked, 16_000);
         }
         let tool_started = std::time::Instant::now();
-        let mut output = self
+        let output = self
             .mcp
             .call_tool(&call.name, call.arguments.clone())
             .unwrap_or_else(|| {
                 tools::execute_tool(workspace, &call.name, &call.arguments, allow_write)
             });
+        self.finish_output(
+            workspace,
+            call,
+            output,
+            tool_started.elapsed().as_millis() as u64,
+            on_tool,
+        )
+    }
+
+    fn finish_output(
+        &mut self,
+        workspace: &Path,
+        call: &ToolCall,
+        mut output: Value,
+        elapsed_ms: u64,
+        on_tool: &mut impl FnMut(&str, &Value, &Value),
+    ) -> String {
         if matches!(
             call.name.as_str(),
             "write_file" | "edit_file" | "multi_edit"
@@ -418,10 +318,7 @@ impl ToolLoopGuard {
                 }
             }
         }
-        crate::engine::roi::record_tool_execution(
-            &call.name,
-            tool_started.elapsed().as_millis() as u64,
-        );
+        crate::engine::roi::record_tool_execution(&call.name, elapsed_ms);
         let post_notes = self
             .hooks
             .run_post_tool(workspace, &call.name, &call.arguments, &output);
@@ -433,29 +330,9 @@ impl ToolLoopGuard {
         on_tool(&call.name, &call.arguments, &output);
         self.proof
             .record_tool_event(workspace, &call.name, &call.arguments, &output);
-        if tool_mutates(&call.name, &call.arguments) {
-            if self.verified {
-                self.nudge_sent = false;
-            }
-            self.mutated = true;
-            self.verified = false;
-        }
-        if call.name == "verify_workspace" {
-            self.verified = true;
-        }
-        let sig = format!("{}:{}", call.name, call.arguments);
-        if self.last_sig.as_deref() == Some(sig.as_str()) {
-            self.repeat_count += 1;
-        } else {
-            self.last_sig = Some(sig);
-            self.repeat_count = 1;
-        }
-        if self.repeat_count >= 2 {
-            if let Some(obj) = output.as_object_mut() {
-                obj.insert(
-                    "hint".into(),
-                    json!("Duplicate tool call detected; use the previous output or try a different tool/path."),
-                );
+        if self.state.record_result(call, &output) {
+            if let Some(object) = output.as_object_mut() {
+                object.insert("hint".into(), json!(aria_core::tool_loop::DUPLICATE_HINT));
             }
         }
         clip_tool_output(&output, 16_000)
@@ -474,10 +351,7 @@ impl ToolLoopGuard {
         FStart: FnMut(&str, &Value),
         FDone: FnMut(&str, &Value, &Value),
     {
-        let can_parallel = calls.len() > 1
-            && calls
-                .iter()
-                .all(|c| is_read_only_tool(&c.name, &c.arguments) && !c.name.starts_with("mcp__"));
+        let can_parallel = can_parallelize(calls);
         if !can_parallel {
             return calls
                 .iter()
@@ -496,42 +370,47 @@ impl ToolLoopGuard {
         for call in calls {
             on_tool_start(&call.name, &call.arguments);
         }
-        let pre_checks: Vec<_> = calls
+        let blocked: Vec<_> = calls
             .iter()
-            .map(|c| self.hooks.run_pre_tool(workspace, &c.name, &c.arguments))
+            .map(|call| self.preflight(workspace, call))
             .collect();
-        let outputs: Vec<Value> = std::thread::scope(|s| {
+        let outputs: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = calls
                 .iter()
-                .zip(pre_checks.iter())
-                .map(|(call, pre)| {
-                    s.spawn(move || {
-                        if !pre.allowed {
-                            return json!({
-                                "ok": false,
-                                "error": pre.reason.clone().unwrap_or_else(|| "blocked by PreToolUse hook".into()),
-                            });
+                .zip(&blocked)
+                .map(|(call, blocked)| {
+                    scope.spawn(move || {
+                        if let Some(output) = blocked {
+                            return (output.clone(), 0, false);
                         }
-                        tools::execute_tool(workspace, &call.name, &call.arguments, false)
+                        let started = std::time::Instant::now();
+                        (
+                            tools::execute_tool(workspace, &call.name, &call.arguments, false),
+                            started.elapsed().as_millis() as u64,
+                            true,
+                        )
                     })
                 })
                 .collect();
             handles
                 .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| json!({"ok": false, "error": "worker panicked"}))
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        (json!({"ok":false,"error":"worker panicked"}), 0, true)
+                    })
                 })
                 .collect()
         });
         calls
             .iter()
             .zip(outputs)
-            .map(|(call, output)| {
-                on_tool(&call.name, &call.arguments, &output);
-                self.proof
-                    .record_tool_event(workspace, &call.name, &call.arguments, &output);
-                clip_tool_output(&output, 16_000)
+            .map(|(call, (output, elapsed, executed))| {
+                if executed {
+                    self.finish_output(workspace, call, output, elapsed, &mut on_tool)
+                } else {
+                    on_tool(&call.name, &call.arguments, &output);
+                    clip_tool_output(&output, 16_000)
+                }
             })
             .collect()
     }
@@ -821,98 +700,6 @@ pub fn run_native_agent_with_history_streaming_steerable(
     Err("Native agent exceeded max_rounds without final answer".into())
 }
 
-/// Extract assistant text and `(id, ToolCall)` pairs from an OpenAI `/v1/chat/completions` payload.
-pub fn parse_openai_turn(body: &str) -> Result<(String, Vec<(String, ToolCall)>), String> {
-    let val: Value = serde_json::from_str(body).map_err(|e| format!("Invalid cloud JSON: {e}"))?;
-    let msg = val
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|c| c.first())
-        .and_then(|c| c.get("message"))
-        .ok_or("Missing choices[0].message in response")?;
-    let content = msg
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let calls = msg
-        .get("tool_calls")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .enumerate()
-                .filter_map(|(idx, item)| {
-                    let id = item
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("call_{idx}"));
-                    let func = item.get("function")?;
-                    let name = func.get("name")?.as_str()?.to_owned();
-                    let arguments = match func.get("arguments") {
-                        Some(Value::String(raw)) => {
-                            serde_json::from_str(raw).unwrap_or_else(|_| json!({}))
-                        }
-                        Some(other) => other.clone(),
-                        None => json!({}),
-                    };
-                    Some((id, ToolCall { name, arguments }))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    Ok((content, calls))
-}
-
-fn messages_tool_schemas(all_schemas: &Value) -> Vec<Value> {
-    all_schemas
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let func = item.get("function")?;
-            Some(json!({
-                "name": func.get("name")?.as_str()?,
-                "description": func.get("description").and_then(Value::as_str).unwrap_or(""),
-                "input_schema": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
-            }))
-        })
-        .collect()
-}
-
-pub(crate) fn parse_messages_turn(raw: &str) -> Result<(String, Vec<(String, ToolCall)>), String> {
-    let val: Value = serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
-    let mut text_parts = Vec::new();
-    let mut calls = Vec::new();
-    for block in val["content"].as_array().into_iter().flatten() {
-        match block.get("type").and_then(Value::as_str) {
-            Some("text") => {
-                if let Some(t) = block.get("text").and_then(Value::as_str) {
-                    if !t.is_empty() {
-                        text_parts.push(t.to_owned());
-                    }
-                }
-            }
-            Some("tool_use") => {
-                if let (Some(id), Some(name)) = (
-                    block.get("id").and_then(Value::as_str),
-                    block.get("name").and_then(Value::as_str),
-                ) {
-                    calls.push((
-                        id.to_owned(),
-                        ToolCall {
-                            name: name.to_owned(),
-                            arguments: block.get("input").cloned().unwrap_or_else(|| json!({})),
-                        },
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok((text_parts.join("\n"), calls))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_messages_agent_with_history(
     endpoint_url: &str,
@@ -999,49 +786,6 @@ fn run_messages_agent_with_history(
         messages.push(json!({ "role": "user", "content": tool_results }));
     }
     Err("Native cloud agent exceeded max_rounds without final answer".into())
-}
-
-fn gemini_tool_schemas(all_schemas: &Value) -> Vec<Value> {
-    let decls: Vec<Value> = all_schemas
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| {
-            let func = item.get("function")?;
-            Some(json!({
-                "name": func.get("name")?.as_str()?,
-                "description": func.get("description").and_then(Value::as_str).unwrap_or(""),
-                "parameters": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object", "properties": {}})),
-            }))
-        })
-        .collect();
-    vec![json!({ "functionDeclarations": decls })]
-}
-
-pub(crate) fn parse_gemini_turn(raw: &str) -> Result<(String, Vec<ToolCall>), String> {
-    let val: Value = serde_json::from_str(raw).map_err(|e| format!("Invalid JSON: {e}"))?;
-    let parts = val["candidates"]
-        .get(0)
-        .and_then(|c| c["content"]["parts"].as_array())
-        .ok_or("Missing candidates[0].content.parts in response")?;
-    let mut text_parts = Vec::new();
-    let mut calls = Vec::new();
-    for part in parts {
-        if let Some(t) = part.get("text").and_then(Value::as_str) {
-            if !t.is_empty() {
-                text_parts.push(t.to_owned());
-            }
-        }
-        if let Some(fc) = part.get("functionCall") {
-            if let Some(name) = fc.get("name").and_then(Value::as_str) {
-                calls.push(ToolCall {
-                    name: name.to_owned(),
-                    arguments: fc.get("args").cloned().unwrap_or_else(|| json!({})),
-                });
-            }
-        }
-    }
-    Ok((text_parts.join("\n"), calls))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1663,5 +1407,207 @@ for line in sys.stdin:
             *events.borrow(),
             vec!["start:list_files".to_owned(), "done:list_files".to_owned()]
         );
+    }
+
+    #[test]
+    fn parallel_reads_obey_the_same_deny_rules_as_serial_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".aria")).unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "PRIVATE_MARKER_DO_NOT_READ").unwrap();
+        std::fs::write(dir.path().join("public.txt"), "PUBLIC_MARKER").unwrap();
+        std::fs::write(
+            dir.path().join(".aria/settings.json"),
+            r#"{"permissions":{"deny":["Read(secret.txt)"]}}"#,
+        )
+        .unwrap();
+        let calls = vec![
+            ToolCall {
+                name: "read_file".into(),
+                arguments: json!({"path":"secret.txt"}),
+            },
+            ToolCall {
+                name: "read_file".into(),
+                arguments: json!({"path":"public.txt"}),
+            },
+        ];
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let serial = guard.execute(dir.path(), &calls[0], false, &mut |_, _, _| {});
+        let completed = std::cell::RefCell::new(Vec::new());
+        let results = guard.execute_batch(
+            dir.path(),
+            &calls,
+            false,
+            |_, _| {},
+            |_, _, out| completed.borrow_mut().push(out.clone()),
+        );
+        assert_eq!(serial, results[0]);
+        assert!(results[0].contains("Denied by permission rule"));
+        assert!(results[1].contains("PUBLIC_MARKER"));
+        assert!(!format!("{results:?}").contains("PRIVATE_MARKER_DO_NOT_READ"));
+        assert_eq!(completed.borrow()[0]["ok"], false);
+        assert_eq!(completed.borrow()[1]["ok"], true);
+    }
+
+    #[test]
+    fn parallel_completions_apply_post_hooks_and_duplicate_tracking() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".aria")).unwrap();
+        std::fs::write(dir.path().join("public.txt"), "PUBLIC_MARKER").unwrap();
+        std::fs::write(
+            dir.path().join(".aria/hooks.json"),
+            r#"{"PostToolUse":[{"matcher":"read_file","command":"exit 7"}]}"#,
+        )
+        .unwrap();
+        let call = ToolCall {
+            name: "read_file".into(),
+            arguments: json!({"path":"public.txt"}),
+        };
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let result = guard.execute_batch(
+            dir.path(),
+            &[call.clone(), call],
+            false,
+            |_, _| {},
+            |_, _, _| {},
+        );
+        assert!(result[0].contains("hook_notes"));
+        assert!(result[1].contains("hook_notes"));
+        assert!(!result[0].contains("Duplicate tool call"));
+        assert!(result[1].contains("Duplicate tool call"));
+    }
+
+    #[test]
+    fn failed_check_never_verifies_turn_or_proof() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let write = ToolCall {
+            name: "write_file".into(),
+            arguments: json!({"path":"example.rs"}),
+        };
+        let check = ToolCall {
+            name: "verify_workspace".into(),
+            arguments: json!({}),
+        };
+        guard.finish_output(dir.path(), &write, json!({"ok":true}), 0, &mut |_, _, _| {});
+        guard.finish_output(
+            dir.path(),
+            &check,
+            json!({"ok":true,"data":{"passed":true,"exit_code":0}}),
+            0,
+            &mut |_, _, _| {},
+        );
+        assert!(guard.state.verified());
+        guard.finish_output(
+            dir.path(),
+            &check,
+            json!({"ok":true,"data":{"passed":false,"exit_code":3}}),
+            0,
+            &mut |_, _, _| {},
+        );
+        assert!(!guard.state.verified());
+        let (_, _, proof) = guard
+            .proof
+            .finalize_and_save(dir.path(), "fixture", "fixture")
+            .unwrap();
+        assert!(!proof.verified);
+        assert_eq!(proof.commands_run.last().unwrap().exit_code, 3);
+        assert!(!proof.commands_run.last().unwrap().ok);
+    }
+    #[test]
+    fn real_agent_batch_does_not_send_denied_file_contents_to_model() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let replies = vec![
+                json!({"done":true,"message":{"content":"Inspecting.","tool_calls":[
+                {"function":{"name":"read_file","arguments":{"path":"secret.txt"}}},
+                {"function":{"name":"read_file","arguments":{"path":"public.txt"}}}]}}),
+                json!({"done":true,"message":{"content":"Only public evidence is available."}}),
+            ];
+            let mut requests = Vec::new();
+            for reply in replies {
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "model fixture timed out"
+                            );
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("{error}"),
+                    }
+                };
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 4096];
+                let header_end = loop {
+                    let size = stream.read(&mut buffer).unwrap();
+                    assert!(size > 0);
+                    request.extend_from_slice(&buffer[..size]);
+                    if let Some(index) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break index + 4;
+                    }
+                };
+                let length = String::from_utf8_lossy(&request[..header_end])
+                    .lines()
+                    .find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap();
+                while request.len() < header_end + length {
+                    let size = stream.read(&mut buffer).unwrap();
+                    assert!(size > 0);
+                    request.extend_from_slice(&buffer[..size]);
+                }
+                requests.push(
+                    serde_json::from_slice::<Value>(&request[header_end..header_end + length])
+                        .unwrap(),
+                );
+                let body = format!("{reply}\n");
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+                stream.flush().unwrap();
+            }
+            requests
+        });
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".aria")).unwrap();
+        std::fs::write(
+            dir.path().join(".aria/settings.json"),
+            r#"{"permissions":{"deny":["Read(secret.txt)"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "PRIVATE_MODEL_MARKER").unwrap();
+        std::fs::write(dir.path().join("public.txt"), "PUBLIC_MODEL_MARKER").unwrap();
+        let mut completed = Vec::new();
+        let result = run_native_agent(
+            &format!("http://{address}"),
+            "fixture",
+            dir.path(),
+            "Inspect both files",
+            false,
+            3,
+            Duration::from_secs(5),
+            |_, _, output| completed.push(output.clone()),
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(result.unwrap(), "Only public evidence is available.");
+        assert_eq!(completed.len(), 2);
+        assert_eq!(completed[0]["ok"], false);
+        assert_eq!(completed[1]["ok"], true);
+        let followup = requests[1].to_string();
+        assert!(followup.contains("PUBLIC_MODEL_MARKER"));
+        assert!(followup.contains("Denied by permission rule"));
+        assert!(!followup.contains("PRIVATE_MODEL_MARKER"));
     }
 }
