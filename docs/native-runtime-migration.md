@@ -1,5 +1,9 @@
 # Rust/Go runtime and business migration
 
+Current direction: [Go-to-Rust client migration](go-to-rust-migration.md).
+The historical inventory below remains useful, but new client-runtime work
+now targets shared Rust libraries; the retained Go adapters are transitional.
+
 The requirement is to retain every existing business capability, including
 finance, backtesting and model training, and remove old Python implementations
 only after functional replacement is proven. The entire product migration is
@@ -39,16 +43,15 @@ available and must not be removed to make a language count appear complete.
 
 ## Language boundary
 
-Migration is capability-based, not a blanket rewrite. Go is the default target
-for long-running services, HTTP/MCP protocols, persistence, scheduling and
-cross-platform operational tooling. Rust is the default for the native CLI,
-desktop-facing state machines, parsers/indexers and components where tight
-resource or platform control matters. Keep Python when the capability depends
-on its scientific/data ecosystem, vendor SDKs, model training/evaluation, or a
-Python-only upstream integration and a native port would add cost without
-removing that dependency. In particular, finance data adapters and numerical
-analysis stay in the separate Python financial-service while Go/Rust own the
-product runtime and deterministic cores.
+Migration is capability-based. Rust is the target for the local client, shared
+agent runtime, protocol/state models, tools and platform control. Go remains for
+existing compatibility adapters and independently deployed services until their
+callers and storage contracts are replaced. Follow the
+[current sequence](go-to-rust-migration.md) for new client work.
+Keep Python where scientific/data libraries, vendor SDKs or training integrations
+still provide the capability. Those services can remain explicit MCP/HTTP
+boundaries; changing the client language does not require reimplementing pandas
+or removing a working financial-service adapter.
 
 Every migration slice must name its active callers, data and error contracts,
 and the package/service entrypoints that will switch. Retain Python compatibility

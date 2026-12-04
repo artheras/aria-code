@@ -3,52 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
-
-// JSON exports retain the complete legacy message array, including attachment
-// blocks and unknown fields. Human-readable exports never print base64 images.
-func exportText(content any) (string, bool) {
-	if text, ok := content.(string); ok {
-		return text, false
-	}
-	if content == nil {
-		return "", false
-	}
-	if blocks, ok := content.([]any); ok {
-		var lines []string
-		attachments := false
-		for _, value := range blocks {
-			block, ok := value.(map[string]any)
-			if !ok {
-				lines = append(lines, "[Unsupported content block; preserved in JSON export]")
-				attachments = true
-				continue
-			}
-			kind, _ := block["type"].(string)
-			if kind == "text" || kind == "input_text" || kind == "output_text" {
-				if text, ok := block["text"].(string); ok {
-					lines = append(lines, text)
-					continue
-				}
-			}
-			attachments = true
-			lines = append(lines, "["+kind+" attachment; preserved in JSON export]")
-		}
-		return strings.Join(lines, "\n"), attachments
-	}
-	body, err := json.Marshal(content)
-	if err != nil {
-		return "[Unsupported content; use JSON export]", true
-	}
-	return string(body), true
-}
 
 func exportJSON(value any) (string, error) {
 	var body bytes.Buffer
@@ -59,92 +22,6 @@ func exportJSON(value any) (string, error) {
 		return "", err
 	}
 	return strings.TrimSuffix(body.String(), "\n"), nil
-}
-
-func sessionExport(format string, messages []message, now time.Time) (body, extension, prefix string, err error) {
-	format = strings.ToLower(strings.TrimSpace(format))
-	if format == "" {
-		format = "json"
-	}
-	extension, prefix = format, "aria_code_chat"
-	switch format {
-	case "json":
-		if messages == nil {
-			messages = []message{}
-		}
-		body, err = exportJSON(messages)
-	case "csv":
-		var buffer bytes.Buffer
-		writer := csv.NewWriter(&buffer)
-		err = writer.Write([]string{"role", "content"})
-		for _, m := range messages {
-			text, _ := exportText(m["content"])
-			role, _ := m["role"].(string)
-			if role == "" {
-				role = "user"
-			}
-			if err == nil {
-				err = writer.Write([]string{role, strings.ReplaceAll(text, "\n", " ")})
-			}
-		}
-		writer.Flush()
-		if err == nil {
-			err = writer.Error()
-		}
-		body = strings.TrimSuffix(buffer.String(), "\n")
-	case "md":
-		lines := []string{"# Aria Code Chat Export — " + now.Format("2006-01-02 15:04") + "\n"}
-		for _, m := range messages {
-			label := "**Aria:**"
-			if m["role"] == "user" {
-				label = "**You:**"
-			}
-			text, _ := exportText(m["content"])
-			lines = append(lines, label+"\n"+text+"\n")
-		}
-		body = strings.Join(lines, "\n")
-	case "sft":
-		extension, prefix = "json", "aria_sft"
-		pairs := []map[string]string{}
-		for i := 0; i+1 < len(messages); i++ {
-			if messages[i]["role"] != "user" || messages[i+1]["role"] != "assistant" {
-				continue
-			}
-			user, userMedia := exportText(messages[i]["content"])
-			answer, answerMedia := exportText(messages[i+1]["content"])
-			user, answer = strings.TrimSpace(user), strings.TrimSpace(answer)
-			// Text-only SFT cannot represent attachment-dependent examples.
-			if !userMedia && !answerMedia && !messageHasAttachments(messages[i]) && !messageHasAttachments(messages[i+1]) && utf8.RuneCountInString(user) > 10 && utf8.RuneCountInString(answer) > 20 && !strings.HasPrefix(user, "Tool results:") {
-				pairs = append(pairs, map[string]string{"instruction": user, "input": "", "output": answer, "source": "aria_cli_export", "timestamp": now.Format("2006-01-02")})
-			}
-			i++
-		}
-		if len(pairs) == 0 {
-			err = errors.New("No user→assistant pairs to export")
-			return
-		}
-		body, err = exportJSON(pairs)
-	case "ipynb":
-		cells := []map[string]any{{"cell_type": "markdown", "metadata": map[string]any{}, "source": []string{"# Aria Code Chat Export — " + now.Format("2006-01-02 15:04") + "\n\n", "*(This notebook contains the conversation history. Math formulas and LaTeX will render natively here.)*"}}}
-		for _, m := range messages {
-			if m["role"] != "user" && m["role"] != "assistant" {
-				continue
-			}
-			label := "**Aria:**\n\n"
-			if m["role"] == "user" {
-				label = "**You:**\n\n"
-			}
-			text, _ := exportText(m["content"])
-			cells = append(cells, map[string]any{"cell_type": "markdown", "metadata": map[string]any{}, "source": []string{label + text}})
-		}
-		body, err = exportJSON(map[string]any{"cells": cells, "metadata": map[string]any{"kernelspec": map[string]string{"display_name": "Python 3", "language": "python", "name": "python3"}, "language_info": map[string]string{"name": "python"}}, "nbformat": 4, "nbformat_minor": 4})
-	default:
-		err = errors.New("native export formats: json, csv, md, sft, ipynb; diagnostic bundle remains available in the Python interface")
-	}
-	if err == nil && len(body) > 4<<20 {
-		err = errors.New("export exceeds the native file tool's 4 MiB limit")
-	}
-	return
 }
 
 func messageHasAttachments(m message) bool {
@@ -158,6 +35,96 @@ func messageHasAttachments(m message) bool {
 	return true
 }
 
+// A misconfigured helper cannot force unbounded stdout/stderr allocation.
+type exportBuffer struct {
+	buffer   bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (b *exportBuffer) Write(p []byte) (int, error) {
+	size := len(p)
+	remaining := b.limit - b.buffer.Len()
+	if size > remaining {
+		b.exceeded = true
+		p = p[:remaining]
+	}
+	_, _ = b.buffer.Write(p)
+	return size, nil
+}
+
+func sessionExportBinary() string {
+	if configured := strings.TrimSpace(os.Getenv("ARIA_NATIVE_BINARY")); configured != "" {
+		if info, err := os.Stat(configured); err == nil && info.Mode().IsRegular() {
+			return configured
+		}
+		return ""
+	}
+	// Frozen applications keep the helper in _internal; platform wheels keep
+	// it beside aria-runtime. Source/CI builds use the graph helper discovery.
+	if exe, err := os.Executable(); err == nil {
+		for _, dir := range []string{filepath.Dir(exe), filepath.Join(filepath.Dir(exe), "_internal")} {
+			if candidate := findNativeBinaryInDir(dir); candidate != "" {
+				return candidate
+			}
+		}
+	}
+	return findGraphNativeBinary()
+}
+
+// Session export formats are owned by the aria-session Rust library. Go keeps
+// session state, approval, cancellation and durable file-write orchestration.
+func sessionExport(format string, messages []message, now time.Time) (body, extension, prefix string, err error) {
+	return sessionExportContext(context.Background(), format, messages, now)
+}
+
+func sessionExportContext(ctx context.Context, format string, messages []message, now time.Time) (body, extension, prefix string, err error) {
+	bin := sessionExportBinary()
+	if bin == "" {
+		return "", "", "", errors.New("aria-native session exporter is unavailable")
+	}
+	request, err := json.Marshal(map[string]any{"format": format, "messages": messages, "timestamp": now.Format(time.RFC3339Nano)})
+	if err != nil {
+		return "", "", "", err
+	}
+	if len(request) > 10<<20 {
+		return "", "", "", errors.New("Session export request exceeds 10 MiB")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "session-export")
+	cmd.Stdin = bytes.NewReader(request)
+	stdout, stderr := exportBuffer{limit: 26 << 20}, exportBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	output := stdout.buffer.Bytes()
+	if stdout.exceeded || stderr.exceeded {
+		return "", "", "", errors.New("aria-native session export response exceeds limit")
+	}
+	if ctx.Err() != nil {
+		return "", "", "", ctx.Err()
+	}
+	if err != nil {
+		detail := strings.TrimSpace(stderr.buffer.String())
+		if strings.HasPrefix(detail, "aria-native: ") && len(detail) < 512 {
+			return "", "", "", errors.New(strings.TrimPrefix(detail, "aria-native: "))
+		}
+		return "", "", "", errors.New("aria-native session export failed")
+	}
+	var result struct {
+		Body      *string `json:"body"`
+		Extension string  `json:"extension"`
+		Prefix    string  `json:"prefix"`
+	}
+	if len(output) > 26<<20 || json.Unmarshal(output, &result) != nil || result.Body == nil || result.Extension == "" || result.Prefix == "" {
+		return "", "", "", errors.New("Invalid aria-native session export response")
+	}
+	if len(*result.Body) > 4<<20 {
+		return "", "", "", errors.New("export exceeds the native file tool's 4 MiB limit")
+	}
+	return *result.Body, result.Extension, result.Prefix, nil
+}
+
 func (s *server) exportCommand(ctx context.Context, turn string, args []string) (string, error) {
 	format := "json"
 	if len(args) > 0 {
@@ -166,8 +133,15 @@ func (s *server) exportCommand(ctx context.Context, turn string, args []string) 
 	if len(s.snap.Messages) == 0 && format != "bundle" {
 		return "Nothing to export", nil
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	now := time.Now()
-	body, ext, prefix, err := sessionExport(format, s.snap.Messages, now)
+	var body, ext, prefix string
+	var err error
+	if format != "bundle" && format != "session" {
+		body, ext, prefix, err = sessionExportContext(ctx, format, s.snap.Messages, now)
+	}
 	if format == "bundle" {
 		body, err = s.diagnosticBundle(now)
 		ext, prefix = "json", "aria_native_diagnostics"

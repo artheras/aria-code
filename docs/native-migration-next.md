@@ -1,5 +1,9 @@
 # Python to native: next migration boundaries
 
+For the current Go-to-Rust client direction, see
+[Go-to-Rust migration](go-to-rust-migration.md). The source counts and Go-target
+priorities below describe the earlier Python migration and are historical.
+
 Source audit: 2026-10-29, based on the v0.164.0-derived working tree. This is a
 caller/contract audit, not a CPU profile or evidence that Python itself is slow.
 Historical measurements remain in [the earlier audit](python-migration-audit.md).
@@ -46,8 +50,8 @@ The old Python terminal rendering should eventually be retired, not translated
 line for line, after the Rust frontend and native command inventory replace all
 required behavior. The installed worker still needs Python today.
 
-**Decision:** the end state is the same as Codex. The core (Rust TUI and Go runtime)
-runs without Python. Finance, markets and data stay in Python as the separate
+**Current decision:** the local client targets a Rust TUI and shared Rust core,
+with Go retained while compatibility callers migrate. The core should run without Python. Finance, markets and data stay in Python as the separate
 `financial-service`, reached over MCP/HTTP. There will be no pure-Python install
 to maintain alongside the native one. [The command migration matrix](command-migration-matrix.md)
 tracks where each of the 182 Python commands goes and which batches are done.
