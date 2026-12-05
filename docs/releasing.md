@@ -31,7 +31,7 @@ platform, npm, PyPI, GitHub packages, and finally the draft GitHub Release is ma
 ## Version numbers
 
 Unchanged: major is `0`, minor counts releases, patch is for a fix on top of a shipped
-release (`python scripts/bump_version.py --next-hotfix`, run by hand on purpose).
+release (`python scripts/release/bump_version.py --next-hotfix`, run by hand on purpose).
 
 ## What this does not give you yet
 

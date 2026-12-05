@@ -17,7 +17,7 @@ targets or a current inventory of unreachable code.
 | `pip install aria-code` elsewhere (pure wheel) | Python (`aria = aria_code.apps.cli.main`); the Rust TUI only if a native binary is on the machine | **Python** worker (`app_server`) |
 | Native release | Rust `aria-native` | **Go** `aria-runtime`; frozen Python worker for compatibility CLI paths and `ARIA_ENGINE=python` |
 | Hosted project-review service | Python FastAPI container from `go/projectreview/Dockerfile`; Go candidate in `go/projectreview` and `go/projectreview/Dockerfile` | Go candidate image is built in CI; keep the live image unchanged until route-level parity and consumer cutover are confirmed |
-| `scripts/run_native_dev.sh` | Rust from this checkout | Go from this checkout (`ARIA_RUNTIME` is set by the script) |
+| `scripts/dev/run_native.sh` | Rust from this checkout | Go from this checkout (`ARIA_RUNTIME` is set by the script) |
 
 `rust/cli/src/runtime.rs` selects the Go runtime beside the frontend or frozen
 worker for application, stream and tool-bridge modes. Explicit `ARIA_RUNTIME`
@@ -94,7 +94,7 @@ the backend consumer has exercised the workspace lifecycle.
      - `ARIA_ENGINE=python` brings the Python engine back.
      - The release smoke test fails if a session does not come from the Go engine.
    - npm needs nothing more: its platform packages are built from the same native archives, so they ship `aria-runtime` too.
-   - pip: done. `scripts/platform_wheels.py` turns the pure wheel and the five native archives into platform wheels carrying `aria-native` and `aria-runtime` in `aria_code/_bin/`; the Rust frontend runs the Go engine beside it. Each tag is read from the binaries (Linux: the newest glibc symbol; macOS: the declared minimum). The Linux frontend is built against glibc 2.17 with cargo-zigbuild (`ARIA_RUST_TARGET`) and the Go engine is static, so the Linux wheels are manylinux_2_17 and cover practically every distribution in use. Other platforms get the pure wheel and the Python engine.
+   - pip: done. `scripts/release/platform_wheels.py` turns the pure wheel and the five native archives into platform wheels carrying `aria-native` and `aria-runtime` in `aria_code/_bin/`; the Rust frontend runs the Go engine beside it. Each tag is read from the binaries (Linux: the newest glibc symbol; macOS: the declared minimum). The Linux frontend is built against glibc 2.17 with cargo-zigbuild (`ARIA_RUST_TARGET`) and the Go engine is static, so the Linux wheels are manylinux_2_17 and cover practically every distribution in use. Other platforms get the pure wheel and the Python engine.
 3. **Move aria-code's unique finance code into financial-service**, and delete the copies already duplicated there. Trading needs its own decision: it either becomes a service capability with the same preview and confirmation gates, or it stays out.
    - In progress. Moved so far (financial-service #5 to #12): multi-source quotes and fundamentals, macro series and snapshots, central bank rates, technical factors, portfolio weights, Piotroski and Altman scores, options chains, funding rates, Fear & Greed, sector and index overviews, northbound flow, limit-up pool, A-share screener, A-share and crypto history, news.
    - Since then (#13 to #15): futures and treasury yields, Ichimoku and walk-forward backtests, peer comparison, and `arthera-trading` (paper). The equity report moved to Go (`aria.report.generate`).

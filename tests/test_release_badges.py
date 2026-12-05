@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture
 def release_tree(tmp_path):
     for relative in (
-        "scripts/bump_version.py", "pyproject.toml", "npm/package.json",
+        "scripts/release/bump_version.py", "pyproject.toml", "npm/package.json",
         "src/aria_code/_version.py", "README.md", "README_CN.md",
         ".github/workflows/release-on-merge.yml",
     ):
@@ -32,7 +32,7 @@ def release_tree(tmp_path):
 
 def run_bump(tree, *args):
     return subprocess.run(
-        [sys.executable, str(tree / "scripts/bump_version.py"), *args],
+        [sys.executable, str(tree / "scripts/release/bump_version.py"), *args],
         cwd=tree, capture_output=True, text=True, check=False,
     )
 

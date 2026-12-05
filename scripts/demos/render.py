@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render a recorded Aria Code session (scripts/record_demo.py) as a GIF.
+"""Render a recorded Aria Code session (scripts/demos/record.py) as a GIF.
 
 Nothing on screen is drawn by hand. The .cast is replayed through a terminal
 emulator (pyte), and every cell is painted with the character and colours the
@@ -7,8 +7,8 @@ CLI itself sent. Waiting is shortened — a spinner turning for forty seconds
 while the model thinks becomes about a second — and approval menus and
 results are held long enough to read; nothing else is changed.
 
-    python scripts/record_demo.py coding --cast /tmp/coding.cast
-    python scripts/render_demo.py --cast /tmp/coding.cast --gif docs/assets/demo-coding.gif
+    python scripts/demos/record.py coding --cast /tmp/coding.cast
+    python scripts/demos/render.py --cast /tmp/coding.cast --gif docs/assets/demo-coding.gif
 
 Needs: python -m pip install pyte Pillow
 """
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,15 +26,19 @@ import pyte
 from PIL import Image, ImageDraw, ImageFont
 from wcwidth import wcwidth
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
+WINDOWS_FONTS = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
 MONO = (Path("/System/Library/Fonts/Menlo.ttc"),
-        Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"))
-MONO_BOLD = (Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"),)
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
+        WINDOWS_FONTS / "consola.ttf")
+MONO_BOLD = (Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"),
+             WINDOWS_FONTS / "consolab.ttf")
 # For the few glyphs a monospace font may lack (√, σ, CJK).
 FALLBACK = (Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf"),
             Path("/System/Library/Fonts/Hiragino Sans GB.ttc"),
-            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"))
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            WINDOWS_FONTS / "msyh.ttc", WINDOWS_FONTS / "arial.ttf")
 
 # The recorder pins the CLI's light palette; these are the terminal's own
 # colours for anything the CLI leaves at "default" or names by ANSI number.
@@ -160,7 +165,7 @@ class Painter:
         self.background, self.foreground = background, foreground
         mono = _first(MONO)
         if mono is None:
-            raise FileNotFoundError("Install Menlo or DejaVu Sans Mono to render this capture")
+            raise FileNotFoundError("Install Menlo, DejaVu Sans Mono or Consolas to render this capture")
         self.regular = ImageFont.truetype(str(mono), font_size)
         bold = _first(MONO_BOLD)
         self.bold = (ImageFont.truetype(str(mono), font_size, index=1) if mono.suffix == ".ttc"
@@ -417,7 +422,7 @@ def write_gif(timeline: list[tuple[Frame, float]], painter: Painter, gif: Path, 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--cast", type=Path, required=True, help="written by scripts/record_demo.py")
+    parser.add_argument("--cast", type=Path, required=True, help="written by scripts/demos/record.py")
     parser.add_argument("--gif", type=Path, required=True)
     parser.add_argument("--png", type=Path, help="the last frame as a still (default: next to the GIF)")
     parser.add_argument("--fit", type=float, help="scale the unheld time so the GIF lasts this many seconds")

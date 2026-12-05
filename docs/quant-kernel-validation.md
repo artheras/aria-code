@@ -19,7 +19,7 @@ paths are unchanged; callers can adopt batching where they actually have a batch
 ```sh
 cargo test --manifest-path rust/Cargo.toml -p aria-quant
 cargo build --manifest-path rust/Cargo.toml -p aria-quant --release
-python scripts/benchmark_quant_kernels.py \
+python scripts/benchmarks/quant_kernels.py \
   --binary rust/target/release/aria-quant \
   --count 10000 --samples 20 --output /tmp/quant-benchmark.json
 ```

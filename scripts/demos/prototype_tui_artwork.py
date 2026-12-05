@@ -1,17 +1,16 @@
 #!/usr/bin/env python3
-"""Generate Aria Code v0.170.0 TUI demo GIF and PNG matching the real terminal UI."""
+"""Render illustrative TUI artwork, not a recording or execution evidence.
+
+Use record.py and render.py for demos captured from real terminal output.
+This prototype uses a fixed transcript and writes only to an explicit output directory.
+"""
+
 from __future__ import annotations
 
-import subprocess
+import argparse
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
-
-ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ROOT / "docs" / "assets"
-USER_SCREENSHOT = Path(
-    "/Users/mac/.gemini/antigravity/brain/44421a38-62ae-45bd-b318-9f1634dd8218/.user_uploaded/media_1795846532435_2234c331.jpg"
-)
 
 BG = "#FFFFFF"
 CHROME_BG = "#F5F5F5"
@@ -68,7 +67,9 @@ def _draw_mascot(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
     draw.rectangle([x + 56, y + 36, x + 70, y + 44], fill=TEAL_DARK)
 
 
-def _new_tui_frame(prompt_text: str, status_right: str = "Native ready  ·  F1 help  ·  Ctrl+O details") -> tuple[Image.Image, ImageDraw.ImageDraw]:
+def _new_tui_frame(
+    prompt_text: str, status_right: str = "Native ready  ·  F1 help  ·  Ctrl+O details"
+) -> tuple[Image.Image, ImageDraw.ImageDraw]:
     img = Image.new("RGB", (WIDTH, HEIGHT), BG)
     draw = ImageDraw.Draw(img)
 
@@ -79,13 +80,13 @@ def _new_tui_frame(prompt_text: str, status_right: str = "Native ready  ·  F1 h
         cx = 18 + idx * 20
         cy = TITLE_H // 2
         draw.ellipse([cx - 6, cy - 6, cx + 6, cy + 6], fill=col)
-    title = "Aria Code — aria-code — 90x28"
+    title = "Aria Code — illustrative prototype — 90x28"
     draw.text((WIDTH // 2 - len(title) * 4, 9), title, fill=MUTED, font=FONT_SM)
 
-    # Header block: mascot + Aria Code v0.170.0
+    # Keep the artwork visibly distinct from a runtime screenshot.
     _draw_mascot(draw, PAD_X, 50)
     draw.text((130, 48), "Aria Code", fill=FG, font=FONT_BOLD)
-    draw.text((224, 48), "v0.170.0", fill=MUTED, font=FONT)
+    draw.text((224, 48), "PROTOTYPE", fill=AMBER, font=FONT)
     draw.text((130, 70), "qwen2.5:7b · Ollama", fill=MUTED, font=FONT_SM)
     draw.text((130, 88), "~/Desktop/aria-code", fill=MUTED, font=FONT_SM)
 
@@ -104,15 +105,21 @@ def _new_tui_frame(prompt_text: str, status_right: str = "Native ready  ·  F1 h
     return img, draw
 
 
-def main() -> None:
-    ASSETS.mkdir(parents=True, exist_ok=True)
-    if USER_SCREENSHOT.is_file():
-        with Image.open(USER_SCREENSHOT) as src:
-            src.convert("RGB").save(ASSETS / "aria-tui-home.png")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument("--screenshot", type=Path, help="optional screenshot to copy alongside the prototype")
+    args = parser.parse_args(argv)
+    if args.screenshot is not None and not args.screenshot.is_file():
+        parser.error("--screenshot must name an existing image")
+    output = args.output_dir
+    output.mkdir(parents=True, exist_ok=True)
+    if args.screenshot is not None:
+        with Image.open(args.screenshot) as src:
+            src.convert("RGB").save(output / "prototype-home.png")
 
-    # Capture real aria-native render output for the transcript area
-    bin_path = ROOT / "rust" / "target" / "debug" / "aria-native"
-    transcript_lines: list[tuple[str, str]] = [
+    transcript_lines: list[tuple[str, str, bool]] = [
+        ("Illustrative transcript — not execution evidence.", AMBER, True),
         ("Ready — ask anything, or type /help for commands.", FG, True),
         ("Switch with /model · sessions /resume · files @file", MUTED, False),
         ("Press Ctrl+O for details · F1 for shortcuts", MUTED, False),
@@ -124,10 +131,6 @@ def main() -> None:
         ("[summary] tools: 2 ok, 0 failed  |  files: rust/physical/src/safety.rs", TEAL_DARK, False),
         ("All 24 aria-physical tests pass with continuous Pose2D/Twist2D safety checks.", FG, False),
     ]
-
-    # Verify aria-native binary runs cleanly if present
-    if bin_path.is_file():
-        subprocess.run([str(bin_path), "--version"], check=False, capture_output=True)
 
     frames: list[tuple[Image.Image, int]] = []
     # Frame 1: Home welcome screen
@@ -151,16 +154,17 @@ def main() -> None:
     imgs = [f[0] for f in frames]
     durations = [f[1] for f in frames]
     imgs[0].save(
-        ASSETS / "demo-coding.gif",
+        output / "prototype-tui.gif",
         save_all=True,
         append_images=imgs[1:],
         duration=durations,
         loop=0,
         optimize=True,
     )
-    imgs[-1].save(ASSETS / "demo-coding.png")
-    print("Saved aria-tui-home.png and updated demo-coding.gif/png")
+    imgs[-1].save(output / "prototype-tui.png")
+    print("Saved illustrative prototype-tui.gif/png")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

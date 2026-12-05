@@ -34,8 +34,8 @@ on:
       - 'tests/test_exec_events.py'
       - 'tests/test_native_index.py'
       - 'go/buildtools/**'
-      - 'scripts/benchmark_rust_cli.py'
-      - 'scripts/benchmark_quant_kernels.py'
+      - 'scripts/benchmarks/entrypoints.py'
+      - 'scripts/benchmarks/quant_kernels.py'
       - '.github/workflows/rust-cli.yml'
   push:
     branches: [main]
@@ -71,8 +71,8 @@ on:
       - 'tests/test_exec_events.py'
       - 'tests/test_native_index.py'
       - 'go/buildtools/**'
-      - 'scripts/benchmark_rust_cli.py'
-      - 'scripts/benchmark_quant_kernels.py'
+      - 'scripts/benchmarks/entrypoints.py'
+      - 'scripts/benchmarks/quant_kernels.py'
       - '.github/workflows/rust-cli.yml'
   workflow_dispatch:
 
@@ -140,9 +140,9 @@ jobs:
       - name: Exercise real executable and existing Python tools
         run: python -m pytest tests/test_rust_cli.py tests/test_mcp_entry_handover.py tests/test_native_mcp_contract.py tests/test_wheel_is_installable.py -q --timeout=120
       - name: Measure entry points (no cloud calls)
-        run: python scripts/benchmark_rust_cli.py --binary "$ARIA_NATIVE_BINARY" --output rust/target/benchmark.json
+        run: python scripts/benchmarks/entrypoints.py --binary "$ARIA_NATIVE_BINARY" --output rust/target/benchmark.json
       - name: Check batch pricing parity and record call latency
-        run: python scripts/benchmark_quant_kernels.py --binary "$ARIA_QUANT_BINARY" --count 1000 --samples 3 --output rust/target/quant-kernel-benchmark.json
+        run: python scripts/benchmarks/quant_kernels.py --binary "$ARIA_QUANT_BINARY" --count 1000 --samples 3 --output rust/target/quant-kernel-benchmark.json
       - name: Upload opt-in prototype and measurements
         uses: actions/upload-artifact@v4
         with:

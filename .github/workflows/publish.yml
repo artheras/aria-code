@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: pyproject / package.json / _version.py must agree with the tag
-        run: python scripts/bump_version.py --check "${{ inputs.tag || github.ref_name }}"
+        run: python scripts/release/bump_version.py --check "${{ inputs.tag || github.ref_name }}"
 
   create-release:
     # 2026-08-20：这个 job 以前不存在，后果是 Releases 页停在 v4.2.0。
@@ -223,7 +223,7 @@ jobs:
 
   # The pure wheel runs the Python engine. Platform wheels carry the Rust
   # frontend and the Go engine from this version's native archives
-  # (scripts/platform_wheels.py), so a pip install on those five platforms
+  # (scripts/release/platform_wheels.py), so a pip install on those five platforms
   # runs what the native release runs. The archives sit on the draft release,
   # which only a token with write access can read; that is all this job
   # writes with, and it publishes nothing.
@@ -280,7 +280,7 @@ jobs:
       - name: Build platform wheels
         run: |
           set -euo pipefail
-          python3 scripts/platform_wheels.py --wheel dist/*-py3-none-any.whl --archives native --out dist
+          python3 scripts/release/platform_wheels.py --wheel dist/*-py3-none-any.whl --archives native --out dist
           ls -l dist
 
       - name: The Linux x86_64 wheel runs the Go engine

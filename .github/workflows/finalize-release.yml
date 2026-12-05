@@ -27,4 +27,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag }}
-        run: bash scripts/finalize_release.sh "$RELEASE_TAG"
+        run: bash scripts/release/finalize_release.sh "$RELEASE_TAG"

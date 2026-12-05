@@ -130,7 +130,7 @@ safe lifecycle logs, not the full legacy bundle. See native-document-validation.
 | Area | Remaining Python callers / contract | Required replacement before deletion |
 | --- | --- | --- |
 | Release archives and npm platform assembly | Completed in `go/buildtools/archive.go` and `packages.go`; old scripts removed. | Cross-platform release CI must still exercise real frozen artifacts. Local tests cover TAR/ZIP, links/modes, malicious archives, platform metadata and the actual assembly shell step. |
-| Frozen Python module discovery | `scripts/pyinstaller_collect_args.py`, native build scripts and CLI/MCP PyInstaller entrypoints. | Keep until both the CLI worker and MCP server have complete native release replacements. Removing this first produces incomplete frozen applications. |
+| Frozen Python module discovery | `scripts/release/pyinstaller_collect_args.py`, native build scripts and CLI/MCP PyInstaller entrypoints. | Keep until both the CLI worker and MCP server have complete native release replacements. Removing this first produces incomplete frozen applications. |
 | Application and CLI routing | `apps/cli/app_server.py`, `main.py`, `native_entry.py`, `aria_cli.py`, command adapters. Rust release packages still launch the Python application worker. | Complete native command inventory, persistence and attachment handling, then validate the installer and worker selection across all supported platforms. Preserve a deliberate compatibility route. |
 | Files and task restoration | Python file tools, `runtime/transactions.py`, workspace/task state and native parity tests. Go covers individual checkpoints and staged changes. | Whole-turn restoration, semantic patches, diagnostics and task-worktree semantics must be ported. The old SQLite/state readers must stay compatible. |
 | Session attachments | Go supports text/Office/PDF references, multilingual PDF OCR, macOS sandboxed conversion, opt-in visual references, exports/import and safe lifecycle diagnostics. Python callers remain active in the installed worker. | Linux/Windows restricted adapters, embedded Office charts, other formats and legacy diagnostic health/raw-trace parity. Preserve replay and fail-before-save contracts. |
@@ -172,7 +172,7 @@ and vet, 70 Rust workspace tests and clippy, and 12 Python-driven actual-binary
 tests covering model menus, Ollama-compatible requests, reference content,
 exports, provider configuration and Rust-to-Go execution. Model endpoints are
 local fixtures: no paid cloud generation, model download or production cutover
-is included in this evidence. `scripts/run_native_dev.sh` builds and starts the
+is included in this evidence. `scripts/dev/run_native.sh` builds and starts the
 new implementation without replacing installed `aria`/`aria-code` commands.
 
 The import/Office-text increment passes the full Go race suite and vet. Nine

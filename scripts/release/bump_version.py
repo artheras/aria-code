@@ -16,11 +16,11 @@ is what CI runs to refuse a release
 whose files disagree with the tag.
 
 Usage:
-  python scripts/bump_version.py 4.1.5     # set all three to 4.1.5
-  python scripts/bump_version.py --check            # assert all three already agree
-  python scripts/bump_version.py --check 4.1.5      # assert all three == 4.1.5 (CI: pass the tag)
-  python scripts/bump_version.py --next-release     # print the next release version
-  python scripts/bump_version.py --next-hotfix      # print the next hotfix version
+  python scripts/release/bump_version.py 4.1.5     # set all three to 4.1.5
+  python scripts/release/bump_version.py --check            # assert all three already agree
+  python scripts/release/bump_version.py --check 4.1.5      # assert all three == 4.1.5 (CI: pass the tag)
+  python scripts/release/bump_version.py --next-release     # print the next release version
+  python scripts/release/bump_version.py --next-hotfix      # print the next hotfix version
 
 Codex's scheme, measured from its 196 published stable versions rather than
 assumed: major is always 0, minor carries the release count, and patch is only
@@ -42,7 +42,7 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 PYPROJECT = ROOT / "pyproject.toml"
 PACKAGE_JSON = ROOT / "npm" / "package.json"
 # The single hand-written copy of the version. This path has been wrong twice.
@@ -132,7 +132,7 @@ def cmd_check(expected: str | None) -> int:
     if ok:
         print("✓ versions aligned")
         return 0
-    print("✗ version mismatch — run: python scripts/bump_version.py <version>", file=sys.stderr)
+    print("✗ version mismatch — run: python scripts/release/bump_version.py <version>", file=sys.stderr)
     return 1
 
 

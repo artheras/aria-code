@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run this checkout's Rust/Go implementation without replacing installed commands.
 set -euo pipefail
-native_dev_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+native_dev_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 native_dev_output="$native_dev_root/build/native-dev"
 mkdir -p "$native_dev_output"
 (

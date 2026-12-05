@@ -36,7 +36,7 @@ def main() -> None:
     if args.samples < 2:
         parser.error("samples must be at least 2")
     binary = args.binary.resolve(strict=True)
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="aria-native-benchmark-") as temporary:
         env = {**os.environ, "PYTHONPATH": str(root / "src"), "ARIA_HOME": temporary,
                "ARIA_USER_OUTPUT_ROOT": str(Path(temporary) / "outputs")}

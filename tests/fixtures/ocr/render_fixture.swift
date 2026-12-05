@@ -1,6 +1,6 @@
 // Generate a deterministic multilingual OCR integration fixture on macOS.
 import AppKit
-guard CommandLine.arguments.count == 2 else { fatalError("usage: swift ocr_test_fixture.swift output.png") }
+guard CommandLine.arguments.count == 2 else { fatalError("usage: swift render_fixture.swift output.png") }
 let image = NSImage(size: NSSize(width: 1500, height: 500))
 image.lockFocus()
 NSColor.white.setFill()

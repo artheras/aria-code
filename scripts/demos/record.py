@@ -7,10 +7,10 @@ into an asciinema v2 .cast file with real timestamps. Approval menus are
 answered the way a person would — after a pause long enough to read them —
 by accepting the default ("Yes").
 
-    python scripts/record_demo.py coding    --cast /tmp/coding.cast
-    python scripts/record_demo.py finance   --cast /tmp/finance.cast
-    python scripts/record_demo.py logistics --cast /tmp/logistics.cast
-    python scripts/render_demo.py --cast /tmp/coding.cast --gif docs/assets/demo-coding.gif
+    python scripts/demos/record.py coding    --cast /tmp/coding.cast
+    python scripts/demos/record.py finance   --cast /tmp/finance.cast
+    python scripts/demos/record.py logistics --cast /tmp/logistics.cast
+    python scripts/demos/render.py --cast /tmp/coding.cast --gif docs/assets/demo-coding.gif
 
 Scenarios:
 - coding: a natural-language task — write fx.py and its tests, run them —
@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "evals" / "fixtures"
 COLS, ROWS = 104, 40
 IDLE_PROMPT = "Ask Aria"            # the empty input box: the CLI is waiting for input

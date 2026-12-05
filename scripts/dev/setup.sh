@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 echo "==> Checking required toolchains"
@@ -32,7 +32,7 @@ fi
 echo "==> Installing git pre-commit hook"
 if [ -d "$ROOT/.git/hooks" ]; then
   ln -sf ../../scripts/pre-commit "$ROOT/.git/hooks/pre-commit"
-  chmod +x "$ROOT/scripts/pre-commit" "$ROOT/scripts/dev_check.sh"
+  chmod +x "$ROOT/scripts/pre-commit" "$ROOT/scripts/dev/check.sh"
 fi
 
-echo "Setup complete. Run ./scripts/dev_check.sh to verify all gates."
+echo "Setup complete. Run ./scripts/dev/check.sh to verify all gates."

@@ -1,7 +1,7 @@
 name: Build Native Binaries
 
 # Builds a standalone PyInstaller binary per OS — the same architecture
-# scripts/build_native_binary.sh uses locally on macOS (which also signs +
+# scripts/release/build_native_binary.sh uses locally on macOS (which also signs +
 # notarizes when the real Developer ID cert is available; CI has no cert
 # imported, so the macOS leg here produces an unsigned build and says so
 # explicitly rather than claiming Gatekeeper-readiness it hasn't earned).
@@ -20,8 +20,8 @@ on:
       - 'src/aria_code/apps/cli/native_entry.py'
       - 'src/aria_code/apps/cli/native_branding.py'
       - 'src/aria_code/apps/cli/app_server.py'
-      - 'scripts/build_native_binary.sh'
-      - 'scripts/pyinstaller_collect_args.py'
+      - 'scripts/release/build_native_binary.sh'
+      - 'scripts/release/pyinstaller_collect_args.py'
       - 'src/aria_code/agents/warehouse/navigation.schema.json'
       - 'tests/test_native_mcp_contract.py'
       - 'go/buildtools/**'
@@ -145,7 +145,7 @@ jobs:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
         run: echo -n "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/AuthKey.p8"
 
-      - name: Build (+ notarize if API-key secrets are set) via scripts/build_native_binary.sh
+      - name: Build (+ notarize if API-key secrets are set) via scripts/release/build_native_binary.sh
         env:
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           APPLE_API_KEY: ${{ runner.temp }}/AuthKey.p8
@@ -153,9 +153,9 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           if [[ "$HAS_MACOS_CERT" == "true" && "$HAS_APPLE_NOTARY" == "true" ]]; then
-            bash scripts/build_native_binary.sh --notarize
+            bash scripts/release/build_native_binary.sh --notarize
           else
-            bash scripts/build_native_binary.sh
+            bash scripts/release/build_native_binary.sh
           fi
 
       - uses: actions/upload-artifact@v4
@@ -191,7 +191,7 @@ jobs:
           pyinstaller --onedir --name ${{ env.BIN_NAME }}
           --distpath dist-native/dist --workpath dist-native/build --specpath dist-native
           --paths src/aria_code --paths src
-          $(python scripts/pyinstaller_collect_args.py)
+          $(python scripts/release/pyinstaller_collect_args.py)
           --collect-all rich --collect-all prompt_toolkit
           src/aria_code/apps/cli/main.py
       - name: Bundle the native indexer (aria-native)
@@ -217,7 +217,7 @@ jobs:
           pyinstaller --onedir --name ${{ env.MCP_BIN_NAME }}
           --distpath dist-native/dist --workpath dist-native/build --specpath dist-native
           --paths src/aria_code --paths src
-          $(python scripts/pyinstaller_collect_args.py)
+          $(python scripts/release/pyinstaller_collect_args.py)
           --copy-metadata aria-code
           src/aria_code/aria_mcp_server.py
       - name: Bundle the Go engine for the MCP server
@@ -252,7 +252,7 @@ jobs:
         include:
           # The Rust frontend is built against glibc 2.17 (cargo-zigbuild),
           # whatever the runner's own glibc, so the pip platform wheels that
-          # carry it install as manylinux_2_17 (scripts/platform_wheels.py
+          # carry it install as manylinux_2_17 (scripts/release/platform_wheels.py
           # reads the tag from the binary). The Go engine is static.
           - arch: x64
             runner: ubuntu-latest
@@ -281,7 +281,7 @@ jobs:
           pyinstaller --onedir --name ${{ env.BIN_NAME }}
           --distpath dist-native/dist --workpath dist-native/build --specpath dist-native
           --paths src/aria_code --paths src
-          $(python scripts/pyinstaller_collect_args.py)
+          $(python scripts/release/pyinstaller_collect_args.py)
           --collect-all rich --collect-all prompt_toolkit
           src/aria_code/apps/cli/main.py
       - name: Bundle the native indexer (aria-native)
@@ -297,7 +297,7 @@ jobs:
         run: |
           python - "dist-native/dist/${{ env.BIN_NAME }}/_internal/aria-native" <<'CHECK'
           import importlib.util, sys
-          spec = importlib.util.spec_from_file_location("platform_wheels", "scripts/platform_wheels.py")
+          spec = importlib.util.spec_from_file_location("platform_wheels", "scripts/release/platform_wheels.py")
           wheels = importlib.util.module_from_spec(spec); spec.loader.exec_module(wheels)
           minor = wheels.glibc_minor(open(sys.argv[1], "rb").read())
           print(f"aria-native needs glibc 2.{minor}")
@@ -317,7 +317,7 @@ jobs:
           pyinstaller --onedir --name ${{ env.MCP_BIN_NAME }}
           --distpath dist-native/dist --workpath dist-native/build --specpath dist-native
           --paths src/aria_code --paths src
-          $(python scripts/pyinstaller_collect_args.py)
+          $(python scripts/release/pyinstaller_collect_args.py)
           --copy-metadata aria-code
           src/aria_code/aria_mcp_server.py
       - name: Bundle the Go engine for the MCP server

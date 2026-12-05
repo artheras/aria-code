@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fast pre-commit checks aligned with Route A (Rust + Go + Python).
-# Install: ln -sf ../../scripts/pre-commit .git/hooks/pre-commit (or run ./scripts/dev_setup.sh)
+# Install: ln -sf ../../scripts/pre-commit .git/hooks/pre-commit (or run ./scripts/dev/setup.sh)
 
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel)" || exit 0

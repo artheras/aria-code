@@ -31,7 +31,7 @@ scanned page with existing text needs vision or manual preprocessing.
 On macOS generate a synthetic Chinese/English test image:
 
 ```
-swift scripts/ocr_test_fixture.swift build/native-dev/ocr-fixture.png
+swift tests/fixtures/ocr/render_fixture.swift build/native-dev/ocr-fixture.png
 cd go/runtime
 ARIA_OCR_DATA="$PWD/../../build/native-dev/tessdata" \
 ARIA_OCR_TEST_IMAGE="$PWD/../../build/native-dev/ocr-fixture.png" \
