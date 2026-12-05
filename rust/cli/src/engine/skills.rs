@@ -149,22 +149,30 @@ pub fn discover_skills(workspace: &Path) -> Vec<SkillInfo> {
     map.into_values().collect()
 }
 
-/// Read `allowed_tools` from `skill-policy.json` beside `SKILL.md`, if present.
-pub fn read_skill_policy_tools(skill_md_path: &Path) -> Vec<String> {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillPolicy {
+    pub allowed_tools: Vec<String>,
+    pub read_only: bool,
+}
+
+/// Read `allowed_tools` and `permissions` (`read-only` without `workspace-write`)
+/// from `skill-policy.json` beside `SKILL.md`, if present.
+pub fn read_skill_policy(skill_md_path: &Path) -> SkillPolicy {
     let Some(dir) = skill_md_path.parent() else {
-        return Vec::new();
+        return SkillPolicy::default();
     };
     let policy_path = dir.join("skill-policy.json");
     let Ok(bytes) = fs::read(policy_path) else {
-        return Vec::new();
+        return SkillPolicy::default();
     };
     if bytes.len() > 64 * 1024 {
-        return Vec::new();
+        return SkillPolicy::default();
     }
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
+        return SkillPolicy::default();
     };
-    val.get("allowed_tools")
+    let allowed_tools = val
+        .get("allowed_tools")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
@@ -174,7 +182,27 @@ pub fn read_skill_policy_tools(skill_md_path: &Path) -> Vec<String> {
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let mut has_read_only = false;
+    let mut has_workspace_write = false;
+    if let Some(perms) = val.get("permissions").and_then(|v| v.as_array()) {
+        for p in perms.iter().filter_map(|v| v.as_str()) {
+            match p.trim().to_ascii_lowercase().as_str() {
+                "read-only" => has_read_only = true,
+                "workspace-write" => has_workspace_write = true,
+                _ => {}
+            }
+        }
+    }
+    SkillPolicy {
+        allowed_tools,
+        read_only: has_read_only && !has_workspace_write,
+    }
+}
+
+/// Read `allowed_tools` from `skill-policy.json` beside `SKILL.md`, if present.
+pub fn read_skill_policy_tools(skill_md_path: &Path) -> Vec<String> {
+    read_skill_policy(skill_md_path).allowed_tools
 }
 
 /// Built-in ecosystem MCP orchestration skills (`financial-orchestration`, `erp-orchestration`,
@@ -548,5 +576,20 @@ mod tests {
             read_skill_policy_tools(&skill_md),
             vec!["read_file", "search_code"]
         );
+        assert!(!read_skill_policy(&skill_md).read_only);
+
+        fs::write(
+            skill_dir.join("skill-policy.json"),
+            r#"{"allowed_tools": ["read_file"], "permissions": ["read-only"]}"#,
+        )
+        .unwrap();
+        assert!(read_skill_policy(&skill_md).read_only);
+
+        fs::write(
+            skill_dir.join("skill-policy.json"),
+            r#"{"allowed_tools": ["read_file"], "permissions": ["read-only", "workspace-write"]}"#,
+        )
+        .unwrap();
+        assert!(!read_skill_policy(&skill_md).read_only);
     }
 }

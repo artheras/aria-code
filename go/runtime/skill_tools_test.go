@@ -76,6 +76,18 @@ func TestSkillPoliciesMapToGoTools(t *testing.T) {
 	if len(skillTools(nil)) != 0 {
 		t.Fatal("no skill, no extra tools")
 	}
+
+	writePolicySkill(t, skills, "ro-audit", `{"allowed_tools": ["read_file"], "permissions": ["read-only"]}`)
+	writePolicySkill(t, skills, "rw-audit", `{"allowed_tools": ["read_file", "write_file"], "permissions": ["read-only", "workspace-write"]}`)
+	if !skillsReadOnly(activeSkills(root, workspace, "run $ro-audit")) {
+		t.Fatal("read-only skill-policy must enforce readOnly")
+	}
+	if skillsReadOnly(activeSkills(root, workspace, "run $rw-audit")) {
+		t.Fatal("workspace-write permission must not be treated as read-only")
+	}
+	if skillsReadOnly(activeSkills(root, workspace, "run $plain")) {
+		t.Fatal("skill without policy must not force read-only")
+	}
 }
 
 func TestAriaToolsAreOfferedOnlyToSkillsThatAskForThem(t *testing.T) {

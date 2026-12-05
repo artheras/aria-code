@@ -2145,6 +2145,8 @@ fn try_dispatch_native_turn(
                         }));
                     }
                     Ok((info, body)) => {
+                        let policy = crate::engine::skills::read_skill_policy(&info.path);
+                        let effective_allow_write = allow_write && !policy.read_only;
                         let user_goal = if args.is_empty() {
                             format!("Apply the `{}` skill workflow.", info.name)
                         } else {
@@ -2169,7 +2171,7 @@ fn try_dispatch_native_turn(
                                     &ws_path,
                                     &history,
                                     &combined_prompt,
-                                    allow_write,
+                                    effective_allow_write,
                                     6,
                                     timeout,
                                     || cancel.is_cancelled(),

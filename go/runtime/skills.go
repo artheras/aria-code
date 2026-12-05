@@ -26,6 +26,8 @@ type skill struct {
 	name, description, instructions, path string
 	// allowedTools is skill-policy.json's allowed_tools, beside SKILL.md.
 	allowedTools []string
+	// readOnly is true when skill-policy.json declares "read-only" without "workspace-write".
+	readOnly bool
 }
 
 func skillRoots(root, workspace string) []string {
@@ -96,18 +98,19 @@ func parseSkill(path string) (skill, bool) {
 	if !skillName.MatchString(s.name) || s.description == "" || s.instructions == "" {
 		return skill{}, false
 	}
-	s.allowedTools = skillPolicyTools(filepath.Join(filepath.Dir(path), "skill-policy.json"))
+	s.allowedTools, s.readOnly = skillPolicy(filepath.Join(filepath.Dir(path), "skill-policy.json"))
 	return s, true
 }
 
-// skillPolicyTools reads allowed_tools from a skill's policy file, if any.
-func skillPolicyTools(path string) []string {
+// skillPolicy reads allowed_tools and read-only permission from a skill's policy file, if any.
+func skillPolicy(path string) ([]string, bool) {
 	var policy struct {
 		AllowedTools []string `json:"allowed_tools"`
+		Permissions  []string `json:"permissions"`
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &policy) != nil {
-		return nil
+		return nil, false
 	}
 	var out []string
 	for _, t := range policy.AllowedTools {
@@ -115,7 +118,25 @@ func skillPolicyTools(path string) []string {
 			out = append(out, t)
 		}
 	}
-	return out
+	hasReadOnly, hasWorkspaceWrite := false, false
+	for _, p := range policy.Permissions {
+		switch strings.ToLower(strings.TrimSpace(p)) {
+		case "read-only":
+			hasReadOnly = true
+		case "workspace-write":
+			hasWorkspaceWrite = true
+		}
+	}
+	return out, hasReadOnly && !hasWorkspaceWrite
+}
+
+func skillsReadOnly(skills []skill) bool {
+	for _, s := range skills {
+		if s.readOnly {
+			return true
+		}
+	}
+	return false
 }
 
 // skillToolAliases are the Python engine's tool names that skills still use,

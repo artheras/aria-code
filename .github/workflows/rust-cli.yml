@@ -90,7 +90,7 @@ jobs:
         include:
           - os: ubuntu-latest
             exe: ''
-          - os: macos-latest
+          - os: macos-15
             exe: ''
           - os: windows-latest
             exe: '.exe'

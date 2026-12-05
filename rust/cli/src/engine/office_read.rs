@@ -24,7 +24,18 @@ pub fn extract_office_text(bytes: &[u8], ext: &str) -> Result<String, String> {
             let xml = entries
                 .get("word/document.xml")
                 .ok_or_else(|| "Missing word/document.xml in DOCX archive".to_string())?;
-            Ok(extract_word_or_slide_text(xml, "w:p", "w:t"))
+            let mut out = extract_word_or_slide_text(xml, "w:p", "w:t");
+            if let Some(comments_xml) = entries.get("word/comments.xml") {
+                let comments = extract_word_or_slide_text(comments_xml, "w:p", "w:t");
+                if !comments.trim().is_empty() {
+                    if !out.is_empty() {
+                        out.push_str("\n\n");
+                    }
+                    out.push_str("[Comments]\n");
+                    out.push_str(&comments);
+                }
+            }
+            Ok(out)
         }
         "pptx" => {
             let mut slide_nums: Vec<(usize, &str)> = entries
@@ -49,6 +60,14 @@ pub fn extract_office_text(bytes: &[u8], ext: &str) -> Result<String, String> {
                     }
                     out.push_str(&format!("[Slide {n}]\n"));
                     out.push_str(&extract_word_or_slide_text(xml, "a:p", "a:t"));
+                    let notes_key = format!("ppt/notesSlides/notesSlide{n}.xml");
+                    if let Some(notes_xml) = entries.get(&notes_key) {
+                        let notes = extract_word_or_slide_text(notes_xml, "a:p", "a:t");
+                        if !notes.trim().is_empty() {
+                            out.push_str("\n[Notes]\n");
+                            out.push_str(&notes);
+                        }
+                    }
                 }
             }
             Ok(out)
