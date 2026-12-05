@@ -219,7 +219,7 @@ ARIA_VERIFY_GOOGLE_LOGIN=1 go test -run '^TestGoogleLoginRefreshIntegration$' -c
 This test prints no credentials and checks that the credential database is
 unchanged. Ordinary CI does not run it or call paid models.
 
-See [the product migration inventory](../../docs/native-runtime-migration.md).
+See [the product migration inventory](../../docs/migrations/native-runtime-migration.md).
 No Python source is removed solely because a corresponding Go file exists.
 Its callers, public command routes, output contracts and deployment entrypoints
 must first use and validate the replacement.

@@ -138,7 +138,7 @@ verification is opt-in and is not part of normal CI.
 ## Required before deleting a module
 
 The current caller audit and next migration slices are recorded in
-[Remaining Python migration work](python-migration-audit.md). Release frontend
+[Remaining Python migration work](../archive/migrations/python-migration-audit.md). Release frontend
 verification now runs in Go (`go/buildtools verify`); its Python script has been
 removed and all three platform build entrypoints use the replacement. The
 Python application worker remains required. Archive and npm platform assembly

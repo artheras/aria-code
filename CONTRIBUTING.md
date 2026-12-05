@@ -2,6 +2,11 @@
 
 We welcome contributions of all kinds — bug fixes, new features, documentation improvements, and new financial tools.
 
+Start with the [repository layout](docs/development/repository-layout.md) for file
+ownership and placement, and the [documentation index](docs/README.md) for current
+runtime contracts and migration plans. Container commands live in
+[deployment configuration](deploy/README.md).
+
 ---
 
 ## Quick Start

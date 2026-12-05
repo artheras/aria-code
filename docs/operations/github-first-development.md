@@ -48,7 +48,7 @@ require review and passing checks for merges.
 | Core CLI, Rust UI and Go runtime | `artheras/aria-code` | Versioned core releases |
 | Shared finance calculations and read-only market tools | `artheras/financial-service` | MCP via `/finance setup`; managed compatibility copies below |
 | Feishu/Telegram integration and logistics adapters | `services/aria-bots` in aria-code | Separate package/image using the runtime protocol |
-| Hosted project-review HTTP API | `project_review_api.py` / `Dockerfile.review` in aria-code | Active Python deployment; Go replacement candidate is `go/projectreview` / `Dockerfile.review-go` |
+| Hosted project-review HTTP API | `go/projectreview` / `go/projectreview/Dockerfile` | Canonical repository image builds Go; confirm external deployment revisions separately. Python compatibility code remains until its callers migrate. |
 | Private application/backend services | Their organization repositories | Published API/package contracts; explicit legacy source opt-in only |
 
 No default core import should discover a private backend in `~/Desktop` or by
@@ -114,8 +114,8 @@ the market/fundamental fields already fetched for the requested symbol, and
 state when data or a real stress/factor report is missing. A future factor or
 portfolio-risk service must accept real, timestamped input and return provenance.
 
-Use [the detailed audit](../python-removal-audit.md) and the
-[command migration matrix](../command-migration-matrix.md) for the remaining
+Use [the detailed audit](../archive/migrations/python-removal-audit.md) and the
+[command migration matrix](../migrations/command-migration-matrix.md) for the remaining
 service work. A clean GitHub clone must pass the relevant tests without any old
 developer checkout present. Deployment and removal are separate changes when
 there are live consumers.

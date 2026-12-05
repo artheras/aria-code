@@ -1,5 +1,9 @@
 # Remaining Python migration work
 
+> Historical record. Paths, implementation status and deployment claims below
+> describe an earlier snapshot. For the current migration direction, see
+> [Go-to-Rust migration](../../migrations/go-to-rust-migration.md).
+
 Latest caller-based priorities and the native navigation increment: [2026-10-29 audit](native-migration-next.md). Historical measurements below retain their original dates.
 
 ## Audit of 2026-10-19 (main `dd4af04`+)

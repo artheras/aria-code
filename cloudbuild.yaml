@@ -8,7 +8,7 @@ steps:
     name: gcr.io/cloud-builders/docker
     args:
       - build
-      - --file=Dockerfile.relay
+      - --file=deploy/Dockerfile.relay
       - --tag=$_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
       - .
 

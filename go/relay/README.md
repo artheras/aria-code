@@ -2,9 +2,9 @@
 
 Aria's Feishu relay. It replaced the Python relay (`aria_relay_server.py`,
 removed in November 2026) and is the first Go service in the migration
-(`docs/rust-cli-migration.md`: Rust for the CLI and local work, Go for network
-services). `Dockerfile.relay` builds it for production (Cloud Run via
-`cloudbuild.yaml`, or `docker-compose.prod.yml`), and the root `Dockerfile`
+(`docs/migrations/rust-cli-migration.md`: Rust for the CLI and local work, Go for network
+services). `deploy/Dockerfile.relay` builds it for production (Cloud Run via
+`cloudbuild.yaml`, or `deploy/compose.prod.yaml`), and the root `Dockerfile`
 runs it when Cloud Run sets `PORT`.
 
 ## Same contract
@@ -66,13 +66,13 @@ keeps every binding and machine credential, and Cloud Run can still roll back
 to the last Python revision (same data) if needed:
 `gcloud run services update-traffic <service> --to-revisions=<python-revision>=100`.
 
-`cloudbuild.go.yaml` deploys a build as a tagged revision with no traffic
+`deploy/cloudbuild.go.yaml` deploys a build as a tagged revision with no traffic
 (`go-candidate`), for checking `/status` and a test Feishu app before moving
 traffic.
 
 The static executable supports `--healthcheck` (three-second `/status` deadline,
 JSON/storage validation and a nonzero exit on failure); the image and compose use
 it, so distroless needs no curl or shell. The relay runs as UID 65532: a new
-SQLite volume is created owned by it, and `docker-compose.prod.yml` hands an
+SQLite volume is created owned by it, and `deploy/compose.prod.yaml` hands an
 existing volume (written by the Python relay as root) over once before start.
 Neither implementation changes the database schema.

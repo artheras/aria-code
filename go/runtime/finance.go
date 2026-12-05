@@ -27,7 +27,7 @@ import (
 const financeServer = "arthera-finance"
 
 // financeCommands are the Python worker's finance commands
-// (docs/command-migration-matrix.md, "Finance service").
+// (docs/migrations/command-migration-matrix.md, "Finance service").
 var financeCommands = graphSetOf(strings.Fields(`/accuracy /alert /analyze /ashare /asset-diag /auto-strategy /backtest
 /broker /carriers /chart /commodity /compare /compliance /contract-draft /corr /crypto /dashboard /data /datasource
 /earnings /edgar /execution /exit-calc /factor-lab /factors /feargreed /football /forex /funding /hot /ichimoku

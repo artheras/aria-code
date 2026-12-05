@@ -45,5 +45,5 @@ What remains under packages/quant_engine is stochastic/, sports/, backtest/ and
 portfolio/. Six further subpackages -- services/, agent_runtime/, risk/,
 analysis/, strategies/ and mcp_server.py -- are not in this repository and are
 not covered by this license; the code here imports them optionally and degrades
-when they are absent. See CLOSING_SOURCE.md and
+when they are absent. See docs/archive/open-core-plan.md and
 tests/test_engine_boundary.py, which pins that split.

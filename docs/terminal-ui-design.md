@@ -4,7 +4,7 @@ Aria uses a Rust terminal frontend and a persistent Python model/tool service.
 The frontend owns display and editing; the service owns approvals, workspace
 permissions, model routing, tool execution and session persistence. The installed
 path retains that worker. The opt-in Go replacement and revised native cream
-robot are described in [the migration inventory](native-runtime-migration.md).
+robot are described in [the migration inventory](migrations/native-runtime-migration.md).
 
 ## Public references reviewed on 2026-10-11
 

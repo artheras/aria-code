@@ -1,7 +1,11 @@
 # Python to native: next migration boundaries
 
+> Historical record. Paths, implementation status and deployment claims below
+> describe an earlier snapshot. For the current migration direction, see
+> [Go-to-Rust migration](../../migrations/go-to-rust-migration.md).
+
 For the current Go-to-Rust client direction, see
-[Go-to-Rust migration](go-to-rust-migration.md). The source counts and Go-target
+[Go-to-Rust migration](../../migrations/go-to-rust-migration.md). The source counts and Go-target
 priorities below describe the earlier Python migration and are historical.
 
 Source audit: 2026-10-29, based on the v0.164.0-derived working tree. This is a
@@ -30,7 +34,7 @@ The installed application's Python worker and its compatibility routes remain.
 
 | Priority / slice | Target | Evidence and replacement gate |
 | --- | --- | --- |
-| P0: relay and background lifecycle | Go | Relay done (2026-11-01): `Dockerfile.relay`, the root image's Cloud Run entrypoint and CI run `go/relay`; `aria_relay_server.py` and `relay_store.py` are removed after the shared contract pinned their behaviour (Python and Go both passed it, including a database carried over in both directions). `aria_daemon.py` (1,436), `aria_feishu_bot.py` and the relay client stay Python: the bot calls the Python market, finance and sports code directly. |
+| P0: relay and background lifecycle | Go | Relay done (2026-11-01): `deploy/Dockerfile.relay`, the root image's Cloud Run entrypoint and CI run `go/relay`; `aria_relay_server.py` and `relay_store.py` are removed after the shared contract pinned their behaviour (Python and Go both passed it, including a database carried over in both directions). `aria_daemon.py` (1,436), `aria_feishu_bot.py` and the relay client stay Python: the bot calls the Python market, finance and sports code directly. |
 | P0: MCP protocol server | Go | `packages/aria_mcp/server.py` is 1,687 lines; the package is 2,311. `pyproject.toml` still exposes the Python `aria-code-mcp` entrypoint. Preserve tool names, schemas, approval/auth, cancellation and external Python consumers through a compatibility shim, then switch packaging and test actual clients. |
 | P1: semantic diff / change impact | Rust / Go | `semantic_diff.reverse_apply` and `symbol_changes` ask `aria-native index changes` first. The delivery report's impact line now reads the same on-disk graph cache in Go and does not scan the tree. Python remains the fallback and the graph builder. Do not delete it. |
 | P1: update installation | Rust | `apps/cli/updater.py` is 316 lines. `app_server.py` still supplies `updater.install_native` to auto-update; Rust update support alone does not replace installation. Preserve version/channel checks, verification, atomic replacement, rollback, platform permissions and frozen-layout behavior before switching. |
@@ -53,7 +57,7 @@ required behavior. The installed worker still needs Python today.
 **Current decision:** the local client targets a Rust TUI and shared Rust core,
 with Go retained while compatibility callers migrate. The core should run without Python. Finance, markets and data stay in Python as the separate
 `financial-service`, reached over MCP/HTTP. There will be no pure-Python install
-to maintain alongside the native one. [The command migration matrix](command-migration-matrix.md)
+to maintain alongside the native one. [The command migration matrix](../../migrations/command-migration-matrix.md)
 tracks where each of the 182 Python commands goes and which batches are done.
 
 ## Physical service architecture
@@ -66,7 +70,7 @@ controller and independent hardware stop remain outside cloud model inference.
 
 The Rust localhost HTTP adapter is a single-user development endpoint, not that
 production gateway. The logical grid is not physics validation or sim-to-real proof.
-See [native navigation](physical-navigation.md) for boundaries and runnable checks.
+See [native navigation](../../physical-navigation.md) for boundaries and runnable checks.
 
 ## Exit criteria for each migration
 
