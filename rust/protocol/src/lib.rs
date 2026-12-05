@@ -12,6 +12,36 @@ pub enum Scope {
     Turn,
 }
 
+/// Immutable origin captured before a producer starts. Never infer a delayed
+/// event's owner from whichever turn happens to be active when it is received.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnOwner(String);
+
+impl TurnOwner {
+    pub fn new(id: &str) -> Result<Self, String> {
+        if id.trim().is_empty() {
+            return Err("Native event producer requires a turn ID".into());
+        }
+        Ok(Self(id.to_owned()))
+    }
+
+    pub fn matches(&self, current: Option<&str>) -> bool {
+        current == Some(self.0.as_str())
+    }
+
+    /// Preserve session events and unknown fields. A turn-scoped payload may
+    /// omit its ID, but may never claim an origin different from its producer.
+    pub fn stamp(&self, mut value: Value) -> Result<Value, String> {
+        if EnvelopeRef::parse(&value)?.scope() == Scope::Turn {
+            if !value["turn_id"].is_null() && value["turn_id"].as_str() != Some(&self.0) {
+                return Err("Native event conflicts with its producer turn".into());
+            }
+            value["turn_id"] = json!(self.0);
+        }
+        Ok(value)
+    }
+}
+
 /// Validated borrowed header; payload values are never projected or sanitized.
 #[derive(Debug, Clone, Copy)]
 pub struct EnvelopeRef<'a> {

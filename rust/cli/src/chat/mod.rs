@@ -37,6 +37,71 @@ use std::{
 };
 use transport::Session;
 
+struct NativeEvent {
+    owner: Option<aria_protocol::TurnOwner>,
+    value: Value,
+}
+
+#[derive(Clone)]
+struct NativeEvents {
+    sender: mpsc::Sender<NativeEvent>,
+    owner: Option<aria_protocol::TurnOwner>,
+}
+
+impl NativeEvents {
+    fn channel() -> (Self, mpsc::Receiver<NativeEvent>) {
+        let (sender, receiver) = mpsc::channel();
+        (
+            Self {
+                sender,
+                owner: None,
+            },
+            receiver,
+        )
+    }
+
+    fn for_turn(&self, id: Option<&str>) -> Result<Self, String> {
+        Ok(Self {
+            sender: self.sender.clone(),
+            owner: id.map(aria_protocol::TurnOwner::new).transpose()?,
+        })
+    }
+
+    fn send(&self, value: Value) -> Result<(), String> {
+        let value = if let Some(owner) = &self.owner {
+            owner.stamp(value)?
+        } else {
+            if aria_protocol::EnvelopeRef::parse(&value)?.scope() == aria_protocol::Scope::Turn {
+                return Err("Native turn event has no producer owner".into());
+            }
+            value
+        };
+        self.sender
+            .send(NativeEvent {
+                owner: self.owner.clone(),
+                value,
+            })
+            .map_err(|_| "Native event receiver disconnected".into())
+    }
+}
+
+/// Retired workers cannot mutate a newer turn, even through session-scoped
+/// notices. Global discovery events remain independent of turn ownership.
+fn apply_native_event(app: &mut App, event: NativeEvent) -> Result<Option<String>, String> {
+    if event
+        .owner
+        .as_ref()
+        .is_some_and(|owner| !owner.matches(app.turn.as_deref()))
+    {
+        return Ok(None);
+    }
+    let kind = aria_protocol::EnvelopeRef::parse(&event.value)?
+        .kind()
+        .to_owned();
+    app.event(event.value)?;
+    Ok(Some(kind))
+}
+
 struct Screen;
 impl Drop for Screen {
     fn drop(&mut self) {
@@ -151,7 +216,7 @@ pub fn run(
     let mut external_signal = false;
     let mut dirty = true;
     let mut tick = Instant::now();
-    let (native_tx, native_rx) = mpsc::channel::<Value>();
+    let (native_tx, native_rx) = NativeEvents::channel();
     if native_only {
         spawn_mcp_skill_discovery(workspace.to_path_buf(), native_tx.clone());
     }
@@ -197,15 +262,11 @@ pub fn run(
         }
         for _ in 0..128 {
             match native_rx.try_recv() {
-                Ok(mut value) => {
+                Ok(event) => {
+                    let Some(kind) = apply_native_event(&mut app, event)? else {
+                        continue;
+                    };
                     dirty = true;
-                    let kind = value["type"].as_str().unwrap_or("").to_owned();
-                    if value["turn_id"].is_null() {
-                        if let Some(turn_id) = app.turn.as_deref() {
-                            value["turn_id"] = Value::String(turn_id.to_owned());
-                        }
-                    }
-                    app.event(value)?;
                     if kind == "turn.completed" {
                         native_active = false;
                         if !shutting_down {
@@ -237,6 +298,7 @@ pub fn run(
                 } else if let Some(ref mut sess) = session {
                     sess.send(request)?;
                 } else {
+                    let native_tx = native_tx.for_turn(request["turn_id"].as_str())?;
                     let text = request["text"].as_str().unwrap_or("").trim();
                     let msg = if text.starts_with('/') {
                         let cmd = text.split_whitespace().next().unwrap_or(text);
@@ -354,6 +416,7 @@ pub fn run(
                 _ => None,
             };
             if let Some(request) = request {
+                let native_tx = native_tx.for_turn(request["turn_id"].as_str())?;
                 let kind = request["type"].as_str().unwrap_or("");
                 if kind == "shutdown" {
                     shutting_down = true;
@@ -430,6 +493,8 @@ pub fn run(
                             },
                     );
                     if kind == "session.new" && session.is_none() {
+                        native_cancel.cancel();
+                        native_active = false;
                         app.entries.clear();
                         app.scroll = 0;
                         app.turn = None;
@@ -535,7 +600,7 @@ fn native_commands_json() -> Value {
     ])
 }
 
-fn spawn_mcp_skill_discovery(workspace: std::path::PathBuf, tx: mpsc::Sender<Value>) {
+fn spawn_mcp_skill_discovery(workspace: std::path::PathBuf, tx: NativeEvents) {
     if crate::engine::mcp::load_mcp_server_configs(&workspace).is_empty() {
         return;
     }
@@ -1189,7 +1254,7 @@ fn native_file_completions(workspace: &str, draft: &str) -> Vec<String> {
 }
 
 fn persist_native_turn(
-    tx: &mpsc::Sender<Value>,
+    tx: &NativeEvents,
     session_id: &str,
     workspace: &str,
     model: &str,
@@ -1205,7 +1270,7 @@ fn persist_native_turn(
     report_session_save(tx, result);
 }
 
-fn report_session_save(tx: &mpsc::Sender<Value>, result: Result<(), String>) {
+fn report_session_save(tx: &NativeEvents, result: Result<(), String>) {
     if result.is_err() {
         let _ = tx.send(json!({"protocol":1,"type":"state.warning",
             "text":"Session save could not be confirmed. Your response is still visible; keep a copy before closing and check local storage."}));
@@ -1234,7 +1299,7 @@ fn collect_agent_history(app: &App, current_prompt: &str) -> Vec<(String, String
 fn try_dispatch_native_turn(
     app: &mut App,
     request: &Value,
-    tx: &mpsc::Sender<Value>,
+    tx: &NativeEvents,
     cancel: &mut aria_core::execution::CancellationToken,
     steer: &Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
     picker_models: &mut Vec<(String, String)>,
@@ -1242,6 +1307,15 @@ fn try_dispatch_native_turn(
     timeout: Duration,
 ) -> bool {
     let Some(route) = classify_native_route(app, request) else {
+        return false;
+    };
+    let Some(id) = request["turn_id"].as_str() else {
+        return false;
+    };
+    if app.turn.as_deref() != Some(id) {
+        return false;
+    }
+    let Ok(tx) = tx.for_turn(Some(id)) else {
         return false;
     };
     cancel.cancel();
@@ -3157,6 +3231,97 @@ fn machine(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delayed_native_producer_cannot_mutate_the_next_turn() {
+        let mut app = App {
+            ready: true,
+            ..App::default()
+        };
+        let (tx, rx) = NativeEvents::channel();
+        app.editor.insert("first");
+        let first = app.submit().unwrap();
+        let old = tx.for_turn(first["turn_id"].as_str()).unwrap();
+        old.send(json!({"protocol":1,"type":"turn.completed","status":"cancelled"}))
+            .unwrap();
+        assert_eq!(
+            apply_native_event(&mut app, rx.recv().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("turn.completed")
+        );
+        app.editor.insert("second");
+        let second = app.submit().unwrap();
+        let current = tx.for_turn(second["turn_id"].as_str()).unwrap();
+        current
+            .send(json!({"protocol":1,"type":"answer.delta","text":"CURRENT"}))
+            .unwrap();
+        apply_native_event(&mut app, rx.recv().unwrap()).unwrap();
+        let before_status = app.status.clone();
+        let before_session = app.session.clone();
+        let (release, wait) = mpsc::channel();
+        let producer = thread::spawn(move || {
+            wait.recv().unwrap();
+            for value in [
+                json!({"protocol":1,"type":"answer.replace","text":"OLD"}),
+                json!({"protocol":1,"type":"tool.completed","tool":"write_file","success":true}),
+                json!({"protocol":1,"type":"input.requested","request_id":"old","prompt":"OLD"}),
+                json!({"protocol":1,"type":"session.ready","session_id":"old-session","model":"old-model"}),
+                json!({"protocol":1,"type":"state.warning","text":"OLD"}),
+                json!({"protocol":1,"type":"turn.completed","status":"ok"}),
+            ] {
+                old.send(value).unwrap();
+            }
+        });
+        release.send(()).unwrap();
+        producer.join().unwrap();
+        for _ in 0..6 {
+            assert!(apply_native_event(&mut app, rx.recv().unwrap())
+                .unwrap()
+                .is_none());
+        }
+        assert_eq!(app.turn.as_deref(), second["turn_id"].as_str());
+        assert_eq!(app.status, before_status);
+        assert_eq!(app.session, before_session);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.entries.back().unwrap().text, "CURRENT");
+        current
+            .send(json!({"protocol":1,"type":"turn.completed","status":"ok"}))
+            .unwrap();
+        apply_native_event(&mut app, rx.recv().unwrap()).unwrap();
+        assert!(app.turn.is_none());
+        // A duplicate completion from the same source is now retired as well.
+        current
+            .send(json!({"protocol":1,"type":"turn.completed","status":"ok"}))
+            .unwrap();
+        assert!(apply_native_event(&mut app, rx.recv().unwrap())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn native_sources_reject_unowned_and_conflicting_turn_events() {
+        let (tx, rx) = NativeEvents::channel();
+        assert!(tx
+            .send(json!({"protocol":1,"type":"answer.delta","text":"unowned"}))
+            .is_err());
+        let owned = tx.for_turn(Some("turn-1")).unwrap();
+        assert!(owned
+            .send(json!({"protocol":1,"type":"turn.completed","turn_id":"turn-2"}))
+            .is_err());
+        assert!(rx.try_recv().is_err());
+        // Background discovery remains usable while idle and across turns.
+        tx.send(json!({"protocol":1,"type":"commands.updated","commands":[]}))
+            .unwrap();
+        let mut app = App::default();
+        assert_eq!(
+            apply_native_event(&mut app, rx.recv().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("commands.updated")
+        );
+    }
+
     #[test]
     fn approval_shortcuts_are_explicit_and_scoped() {
         let mut app = App {
@@ -3588,8 +3753,11 @@ mod tests {
 
     #[test]
     fn dispatch_retires_the_previous_token_without_resetting_worker_clones() {
-        let mut app = App::default();
-        let (tx, _rx) = mpsc::channel();
+        let mut app = App {
+            turn: Some("turn-1".into()),
+            ..App::default()
+        };
+        let (tx, rx) = NativeEvents::channel();
         let mut token = aria_core::execution::CancellationToken::default();
         let previous_worker = token.clone();
         let steer = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
@@ -3597,7 +3765,7 @@ mod tests {
         let mut allow_write = false;
         assert!(try_dispatch_native_turn(
             &mut app,
-            &json!({"type":"turn.submit","text":"/write-mode on"}),
+            &json!({"type":"turn.submit","turn_id":"turn-1","text":"/write-mode on"}),
             &tx,
             &mut token,
             &steer,
@@ -3606,6 +3774,24 @@ mod tests {
             Duration::from_secs(1)
         ));
         assert!(previous_worker.is_cancelled());
+        let emitted: Vec<_> = rx.try_iter().collect();
+        assert_eq!(emitted.len(), 2);
+        for event in emitted {
+            assert_eq!(event.value["turn_id"], "turn-1");
+            assert!(event.owner.unwrap().matches(Some("turn-1")));
+        }
+        let mut other = false;
+        assert!(!try_dispatch_native_turn(
+            &mut app,
+            &json!({"type":"turn.submit","turn_id":"retired","text":"/write-mode on"}),
+            &tx,
+            &mut token,
+            &steer,
+            &mut picker,
+            &mut other,
+            Duration::from_secs(1)
+        ));
+        assert!(!other);
         assert!(!token.is_cancelled());
         assert!(allow_write);
         token.cancel();
@@ -3913,9 +4099,9 @@ mod tests {
 
     #[test]
     fn save_warning_is_visible_without_entering_model_history() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = NativeEvents::channel();
         report_session_save(&tx, Err("private filesystem error".into()));
-        let event = rx.try_recv().unwrap();
+        let event = rx.try_recv().unwrap().value;
         assert_eq!(event["type"], "state.warning");
         assert!(!event.to_string().contains("private filesystem error"));
         let mut app = App::default();

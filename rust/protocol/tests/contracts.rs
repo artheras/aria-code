@@ -6,6 +6,43 @@ use serde_json::{json, Value};
 use std::io::{self, Cursor};
 
 #[test]
+fn producer_turn_identity_is_immutable_and_preserves_payloads() {
+    use aria_protocol::TurnOwner;
+    assert!(TurnOwner::new("").is_err());
+    assert!(TurnOwner::new(" \n").is_err());
+    let owner = TurnOwner::new("轮次-1").unwrap();
+    assert!(owner.matches(Some("轮次-1")));
+    assert!(!owner.matches(Some("轮次-2")));
+    assert!(!owner.matches(None));
+    for kind in [
+        "answer.delta",
+        "tool.future",
+        "turn.completed",
+        "approval.requested",
+        "input.requested",
+        "dialog.closed",
+    ] {
+        let value = owner
+            .stamp(json!({"protocol":1,"type":kind,"future":{"opaque":[1,"你好"]}}))
+            .unwrap();
+        assert_eq!(value["turn_id"], "轮次-1");
+        assert_eq!(value["future"], json!({"opaque":[1,"你好"]}));
+        assert_eq!(owner.stamp(value.clone()).unwrap(), value);
+        assert!(owner
+            .stamp(json!({"protocol":1,"type":kind,"turn_id":"other"}))
+            .is_err());
+        assert!(owner
+            .stamp(json!({"protocol":1,"type":kind,"turn_id":5}))
+            .is_err());
+    }
+    let future = json!({"protocol":1,"type":"future.notice","turn_id":"opaque","extra":true});
+    assert_eq!(owner.stamp(future.clone()).unwrap(), future);
+    assert!(owner
+        .stamp(json!({"protocol":2,"type":"turn.started"}))
+        .is_err());
+}
+
+#[test]
 fn requests_match_legacy_wire_contracts() {
     let cases = [
         (Request::Shutdown, json!({"type":"shutdown","protocol":1})),
