@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DESKTOP_DIR="${ARTHERA_DESKTOP_DIR:-$(cd "$ROOT/.." && pwd)/Arthera/apps/desktop}"
 
 if [ ! -d "$DESKTOP_DIR" ]; then

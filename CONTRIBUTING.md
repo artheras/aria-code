@@ -20,14 +20,14 @@ git switch -c feature/your-change origin/main
 For the full multi-language development environment (Rust, Go, Python `.venv`, Node.js, and git pre-commit hook), run:
 
 ```bash
-./scripts/dev_setup.sh
-./scripts/dev_check.sh
+./scripts/dev/setup.sh
+./scripts/dev/check.sh
 ```
 
 To build and run the native Rust CLI (`aria-native`) directly:
 
 ```bash
-bash scripts/run_native_dev.sh --help
+bash scripts/dev/run_native.sh --help
 ```
 
 For Python tests, evals, or Python services (`services/aria-bots`), use Python 3.10–3.13 inside `.venv`:
@@ -40,7 +40,7 @@ source .venv/bin/activate
 pip install -e ".[dev]"
 
 # Run the unified multi-language verification gate.
-./scripts/dev_check.sh
+./scripts/dev/check.sh
 ```
 
 Do not reuse another checkout's virtual environment or copy its ignored local
@@ -103,7 +103,7 @@ mypy src/aria_code --ignore-missing-imports
 ## Running Tests
 
 ```bash
-./scripts/dev_check.sh                   # Full Rust + Go + Python + TS verification gate
+./scripts/dev/check.sh                   # Full Rust + Go + Python + TS verification gate
 pytest tests/ -q                         # Python test suite
 pytest tests/ -k "not slow_packaging"    # Skip wheel build packaging tests
 ```

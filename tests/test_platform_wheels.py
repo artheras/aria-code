@@ -1,4 +1,4 @@
-"""scripts/platform_wheels.py: platform wheels carrying the frontend and the Go engine."""
+"""scripts/release/platform_wheels.py: platform wheels carrying the frontend and the Go engine."""
 from __future__ import annotations
 
 import base64
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-_spec = importlib.util.spec_from_file_location("platform_wheels", ROOT / "scripts" / "platform_wheels.py")
+_spec = importlib.util.spec_from_file_location("platform_wheels", ROOT / "scripts" / "release" / "platform_wheels.py")
 platform_wheels = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(platform_wheels)
 

@@ -11,7 +11,7 @@
 # (0.157.0 → 0.158.0 → 0.159.0), and patch is reserved for a fix on top of a
 # release that already shipped (0.159.1, 0.159.2).
 #
-# Hotfixes are not automated: scripts/bump_version.py --next-hotfix exists for
+# Hotfixes are not automated: scripts/release/bump_version.py --next-hotfix exists for
 # when a shipped release needs a fix, and it is run by hand on purpose so this
 # workflow cannot produce one by accident.
 #
@@ -157,7 +157,7 @@ jobs:
       - name: Work out the next version
         id: next
         run: |
-          VERSION="$(python scripts/bump_version.py --next-release)"
+          VERSION="$(python scripts/release/bump_version.py --next-release)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
           echo "Next release: v$VERSION"
@@ -170,10 +170,10 @@ jobs:
           fi
 
       - name: Set release versions and PyPI badges
-        run: python scripts/bump_version.py "${{ steps.next.outputs.version }}"
+        run: python scripts/release/bump_version.py "${{ steps.next.outputs.version }}"
 
       - name: Confirm release versions agree
-        run: python scripts/bump_version.py --check "v${{ steps.next.outputs.version }}"
+        run: python scripts/release/bump_version.py --check "v${{ steps.next.outputs.version }}"
 
       # tests/test_version_consistency.py requires an entry for the current
       # version, and it was right to: 4.3.0 shipped with no description of what
@@ -344,4 +344,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.tag-next-patch.outputs.tag }}
-        run: bash scripts/finalize_release.sh "$RELEASE_TAG"
+        run: bash scripts/release/finalize_release.sh "$RELEASE_TAG"

@@ -18,7 +18,11 @@ aria-code/
 ├── npm/                      # npm launcher and platform package support
 ├── Casks/                    # Homebrew cask convention
 ├── deploy/                   # Compose, relay Dockerfile, Caddy and candidate CI
-├── scripts/                  # Development, release, demo and benchmark tools
+├── scripts/
+│   ├── dev/                  # Setup, verification and local application launch
+│   ├── release/              # Versioning, native builds and wheel packaging
+│   ├── benchmarks/           # Offline measurements and numerical parity
+│   └── demos/                # Real terminal capture and explicit prototypes
 ├── tests/                    # Python contracts and executable regressions
 ├── evals/                    # Shared evaluation suites and fixtures
 ├── examples/                 # Runnable example projects and their inputs
@@ -50,6 +54,8 @@ Published HTML pages, CNAME, sitemap and assets retain their existing locations.
 
 ## Placement rules
 
+- Use the [script index](../../scripts/README.md) for maintainer commands. Keep
+  test-input generators with their fixtures and preserve published installer URLs.
 - Add Rust execution contracts to the appropriate existing crate; CLI-specific
   IO stays in the host. Do not rename the language roots just for appearance.
 - Put a separately runnable service beside its own package/module manifest.

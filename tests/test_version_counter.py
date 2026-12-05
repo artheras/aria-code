@@ -26,7 +26,7 @@ import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "bump_version.py"
+SCRIPT = ROOT / "scripts" / "release" / "bump_version.py"
 
 
 def _load():
@@ -101,7 +101,7 @@ class CounterStart(unittest.TestCase):
         base is irrelevant to that; what matters is that it is higher than
         anything already out.
         """
-        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "bump_version.py"),
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "release" / "bump_version.py"),
                                "--next-release"],
                               capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0, proc.stderr[-500:])

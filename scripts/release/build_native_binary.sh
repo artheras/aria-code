@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/build_native_binary.sh — build, sign, and (optionally) notarize the
+# scripts/release/build_native_binary.sh — build, sign, and (optionally) notarize the
 # standalone aria-code CLI and MCP server via PyInstaller --onedir, then archive
 # each as dist-native/release/<name>.tar.gz for the release.
 #
@@ -15,8 +15,8 @@
 # that entire failure class, the same way Claude Code's install.sh does.
 #
 # Usage:
-#   bash scripts/build_native_binary.sh              # build + sign only
-#   bash scripts/build_native_binary.sh --notarize    # + submit for notarization
+#   bash scripts/release/build_native_binary.sh              # build + sign only
+#   bash scripts/release/build_native_binary.sh --notarize    # + submit for notarization
 #
 # Notarization credentials (only needed with --notarize) — set ONE of:
 #   App Store Connect API key (recommended, no password ever typed):
@@ -36,7 +36,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   exit 1
 fi
 
-PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PROJECT_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$PROJECT_ROOT"
 
 SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: Xindi Wang (2HJXDCWWKX)}"
@@ -83,7 +83,7 @@ echo "── Running PyInstaller (--onedir) ──"
   --specpath "$BUILD_DIR" \
   --paths "$PROJECT_ROOT/src/aria_code" \
   --paths "$PROJECT_ROOT/src" \
-  $("$VENV_DIR/bin/python" "$PROJECT_ROOT/scripts/pyinstaller_collect_args.py") \
+  $("$VENV_DIR/bin/python" "$PROJECT_ROOT/scripts/release/pyinstaller_collect_args.py") \
   --collect-all rich \
   --collect-all prompt_toolkit \
   "$PROJECT_ROOT/src/aria_code/apps/cli/main.py"
@@ -116,7 +116,7 @@ echo "── Running PyInstaller for the MCP server binary (--onedir) ──"
   --specpath "$BUILD_DIR" \
   --paths "$PROJECT_ROOT/src/aria_code" \
   --paths "$PROJECT_ROOT/src" \
-  $("$VENV_DIR/bin/python" "$PROJECT_ROOT/scripts/pyinstaller_collect_args.py") \
+  $("$VENV_DIR/bin/python" "$PROJECT_ROOT/scripts/release/pyinstaller_collect_args.py") \
   --copy-metadata aria-code \
   "$PROJECT_ROOT/src/aria_code/aria_mcp_server.py"
 

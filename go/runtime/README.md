@@ -10,7 +10,7 @@ passed validation and the packaging switch is complete.
 To build and run this checkout without changing installed command symlinks:
 
 ```sh
-bash scripts/run_native_dev.sh -C /path/to/project chat
+bash scripts/dev/run_native.sh -C /path/to/project chat
 ```
 
 Run that command from the repository root. It uses the usual user state;

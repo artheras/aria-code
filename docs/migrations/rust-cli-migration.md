@@ -153,7 +153,7 @@ and process cleanup. The benchmark records binary size and first/warm entry-poin
 times against direct and delegated Python entry points under the same environment:
 
 ```sh
-python scripts/benchmark_rust_cli.py --binary rust/target/release/aria-native \
+python scripts/benchmarks/entrypoints.py --binary rust/target/release/aria-native \
   --output rust/target/benchmark.json
 ```
 

@@ -13,7 +13,7 @@ Each wheel's tag is read from its binaries, not assumed: the newest glibc
 symbol version on Linux, the minimum macOS version a Mach-O file declares.
 The pure wheel stays as the fallback for every other platform.
 
-    python scripts/platform_wheels.py --wheel dist/aria_code-X-py3-none-any.whl \\
+    python scripts/release/platform_wheels.py --wheel dist/aria_code-X-py3-none-any.whl \\
         --archives native/ --out dist/
 """
 from __future__ import annotations

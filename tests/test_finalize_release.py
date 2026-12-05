@@ -68,7 +68,7 @@ class FinalizeReleaseTest(unittest.TestCase):
 
     def run_finalizer(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", "scripts/finalize_release.sh", "v0.67.0"], cwd=ROOT,
+            ["bash", "scripts/release/finalize_release.sh", "v0.67.0"], cwd=ROOT,
             env=self.env, capture_output=True, text=True,
         )
 
