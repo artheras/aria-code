@@ -131,6 +131,26 @@ impl CloudProvider {
         }
     }
 
+    /// Tool-calling loops consume one JSON response, including Gemini's
+    /// non-streaming endpoint. Honor the same configured base as text streaming.
+    pub fn agent_endpoint_with_base(self, base: &str, model: &str, api_key: &str) -> String {
+        if self != Self::Gemini {
+            return self.endpoint_with_base(base, model, api_key);
+        }
+        let model_id = model.split('/').next_back().unwrap_or(model);
+        let root = base.trim().trim_end_matches('/');
+        let root = if root.ends_with("/v1beta") {
+            root.to_owned()
+        } else {
+            format!("{root}/v1beta")
+        };
+        format!("{root}/models/{model_id}:generateContent?key={api_key}")
+    }
+
+    pub fn agent_endpoint(self, model: &str, api_key: &str) -> String {
+        self.agent_endpoint_with_base(&self.resolve_base_url(), model, api_key)
+    }
+
     pub fn endpoint(self, model: &str, api_key: &str) -> String {
         self.endpoint_with_base(&self.resolve_base_url(), model, api_key)
     }
@@ -279,6 +299,28 @@ pub fn stream_cloud_chat_cancelable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_endpoints_keep_non_streaming_gemini_and_configured_roots() {
+        for base in ["http://localhost:1234", "http://localhost:1234/v1beta/"] {
+            assert_eq!(
+                CloudProvider::Gemini.agent_endpoint_with_base(base, "google/fixture", "key"),
+                "http://localhost:1234/v1beta/models/fixture:generateContent?key=key"
+            );
+        }
+        assert_eq!(CloudProvider::Gemini.agent_endpoint_with_base(CloudProvider::Gemini.default_base_url(), "fixture", "key"),
+            "https://generativelanguage.googleapis.com/v1beta/models/fixture:generateContent?key=key");
+        for provider in [
+            CloudProvider::OpenAI,
+            CloudProvider::Anthropic,
+            CloudProvider::DeepSeek,
+        ] {
+            assert_eq!(
+                provider.agent_endpoint_with_base("http://localhost:1234/v1", "fixture", "key"),
+                provider.endpoint_with_base("http://localhost:1234/v1", "fixture", "key")
+            );
+        }
+    }
 
     #[test]
     fn parses_openai_anthropic_and_gemini_sse_chunks() {
