@@ -12,6 +12,7 @@ const SUBCOMMANDS: &[&str] = &[
     "doctor",
     "proof",
     "sessions",
+    "executions",
     "resume",
     "update",
     "physical",
@@ -35,6 +36,7 @@ fn nested(command: &str) -> &'static [&'static str] {
     match command {
         "config" => &["paths", "show"],
         "sessions" => &["list", "search", "show"],
+        "executions" => &["list", "show"],
         "update" => &["check"],
         "index" => &["imports", "symbols", "changes"],
         "physical" => &["jsonl", "agent-jsonl", "mcp", "serve"],
@@ -63,6 +65,7 @@ const NESTED: &[&str] = &[
     "doctor",
     "proof",
     "sessions",
+    "executions",
     "update",
     "index",
     "physical",

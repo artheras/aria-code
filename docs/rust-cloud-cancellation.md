@@ -24,8 +24,9 @@ once cancellation is observed.
 
 This is cooperative cancellation, not an interruptible HTTP transport. Existing
 network timeouts still bound blocking IO. It does not force-kill shell/MCP calls,
-roll back completed work, implement approval dialogs, or persist/replay interrupted
-turn journals. Older `run_cloud_agent` / `run_cloud_agent_with_history` callers
+roll back completed work, implement approval dialogs, or replay interrupted turns. Write-enabled batches now also persist
+[tool-batch journals](rust-execution-journal.md), with conservative inspection
+rather than automatic resume. Older `run_cloud_agent` / `run_cloud_agent_with_history` callers
 retain their signatures and delegate with a non-cancelling predicate; hosts that
 need cancellation must use the explicit cancelable API.
 
