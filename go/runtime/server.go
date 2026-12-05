@@ -372,7 +372,7 @@ func (s *server) runTurn(ctx context.Context, turn, text string) {
 	// /regen drops the last exchange and sends its prompt again as a turn.
 	var regenErr error
 	if strings.TrimSpace(text) == "/regen" {
-		if prompt, e := s.prepareRegen(); e != nil {
+		if prompt, e := s.prepareRegen(ctx); e != nil {
 			regenErr = e
 		} else {
 			text = prompt
@@ -527,6 +527,13 @@ func (s *server) turnHooks(turn string, sc *scope, cancel func()) agentHooks {
 		}}
 }
 func (s *server) switchSession(id string) error {
+	return s.switchSessionContext(context.Background(), id)
+}
+
+func (s *server) switchSessionContext(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var next snapshot
 	var err error
 	if id != "" {
@@ -539,8 +546,11 @@ func (s *server) switchSession(id string) error {
 	if err != nil {
 		return err
 	}
-	contents, err := sessionContents(next)
+	contents, err := sessionContentsContext(ctx, next)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := s.persist(); err != nil {
@@ -673,7 +683,7 @@ func (s *server) run(ctx context.Context, in io.Reader) error {
 			go func() { defer cancel(); s.runTurn(turnCtx, r.TurnID, r.Text) }()
 		case "session.new", "session.resume":
 			s.mu.Unlock()
-			if err := s.switchSession(r.SessionID); err != nil {
+			if err := s.switchSessionContext(ctx, r.SessionID); err != nil {
 				s.emit("protocol.error", "", map[string]any{"error": err.Error()})
 			}
 		default:

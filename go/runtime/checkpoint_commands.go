@@ -100,6 +100,13 @@ func checkpointSummaryRecords(ctx context.Context, store *checkpointStore, where
 }
 
 func (s *server) undoConversation() (string, error) {
+	return s.undoConversationContext(context.Background())
+}
+
+func (s *server) undoConversationContext(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	start := -1
 	for i := len(s.snap.Messages) - 1; i >= 0; i-- {
 		if s.snap.Messages[i]["role"] == "user" {
@@ -126,10 +133,13 @@ func (s *server) undoConversation() (string, error) {
 		contents = settlePending(s.contents[:boundary])
 	} else {
 		var err error
-		contents, err = legacyContents(s.snap.Messages[:start])
+		contents, err = legacyContentsContext(ctx, s.snap.Messages[:start])
 		if err != nil {
 			return "", err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 	removed := len(s.snap.Messages) - start
 	s.snap.Messages = s.snap.Messages[:start]
@@ -170,7 +180,7 @@ func (s *server) rewindCommand(ctx context.Context, turn string, args []string) 
 		if ref != "" {
 			return "", errors.New("conversation undo does not accept a checkpoint ID")
 		}
-		return s.undoConversation()
+		return s.undoConversationContext(ctx)
 	}
 	if mode == "list" {
 		if ref != "" {
@@ -232,7 +242,7 @@ func (s *server) rewindCommand(ctx context.Context, turn string, args []string) 
 	}
 	message := fmt.Sprintf("Rewound %d file(s).\n%s", len(paths), strings.Join(paths, "\n"))
 	if mode == "both" {
-		undo, err := s.undoConversation()
+		undo, err := s.undoConversationContext(ctx)
 		if err != nil {
 			return message, err
 		}

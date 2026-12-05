@@ -244,7 +244,14 @@ func discoverExternalSessions(homeDir string, limit int) []externalSessionInfo {
 // Imported IDs are never trusted as destinations. Validate the entire history
 // before saving a new independent session; never overwrite the active session.
 func decodeSessionImport(body []byte) (snapshot, error) {
+	return decodeSessionImportContext(context.Background(), body)
+}
+
+func decodeSessionImportContext(ctx context.Context, body []byte) (snapshot, error) {
 	var imported snapshot
+	if err := ctx.Err(); err != nil {
+		return imported, err
+	}
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 || len(body) > maxState {
 		return imported, errors.New("session import must contain 1 byte to 16 MiB of JSON")
@@ -275,15 +282,18 @@ func decodeSessionImport(body []byte) (snapshot, error) {
 	}
 	// Validate both visible history and native history, not just the preferred
 	// one. Unknown fields remain in messages for forward compatibility.
-	if _, err := legacyContents(imported.Messages); err != nil {
+	contents, err := legacyContentsContext(ctx, imported.Messages)
+	if err != nil {
 		return imported, err
 	}
 	if bytes.Equal(bytes.TrimSpace(imported.ProviderContents), []byte("null")) {
 		imported.ProviderContents = nil
 	}
-	contents, err := sessionContents(imported)
-	if err != nil {
-		return imported, err
+	if len(imported.ProviderContents) > 0 {
+		contents, err = sessionContentsContext(ctx, imported)
+		if err != nil {
+			return imported, err
+		}
 	}
 	imported.ProviderContents, err = json.Marshal(contents)
 	if err != nil {
@@ -353,7 +363,7 @@ func (s *server) importCommand(ctx context.Context, turn, path string) (string, 
 	if err != nil {
 		return "", err
 	}
-	imported, err := decodeSessionImport(body)
+	imported, err := decodeSessionImportContext(ctx, body)
 	if err != nil {
 		return "", fmt.Errorf("session import rejected: %w", err)
 	}

@@ -91,6 +91,12 @@ saved status or authorizing replay.
 
 ## Shared session contracts
 
+Legacy saved-history conversion now also runs in `aria-session`: the Go runtime's
+real restore/import/undo paths call its bounded native bridge, including signed
+tool calls, attachments and interrupted-result settlement. The former Go
+algorithm is test-only. SDK adaptation, live execution and persistent state stay
+in the host; see [conversion scope and compatibility](../runtime/rust-session-history.md).
+
 Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
 unknown message/provider fields and JSONL recovery. Invalid saved snapshots fail
 append without being cleared. See [contracts and compatibility](../runtime/rust-session-contracts.md).

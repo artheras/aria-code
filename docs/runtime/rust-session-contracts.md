@@ -23,5 +23,8 @@ This slice does not change either transcript export envelope, add an application
 server, or replace the remaining Go persistence implementation. Shared streaming
 and application protocol types remain the next separate migration slice.
 
+Legacy saved-message conversion for the Go runtime now also uses the shared
+library; see [history normalization and its retained host boundaries](rust-session-history.md).
+
 Native host writes now use locked private atomic replacement; see
 [local state reliability and compatibility](local-state-reliability.md).
