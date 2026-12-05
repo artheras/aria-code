@@ -85,6 +85,9 @@ cloud tool loops now use the same cancellation gates across OpenAI-compatible,
 Messages and Gemini protocols; see [cloud adapters](rust-cloud-cancellation.md). Write-enabled tool batches also
 checkpoint a [durable execution journal](rust-execution-journal.md); inspection
 keeps uncertain effects explicit and never automatically replays them.
+Read-only inspection also probes existing OS locks to distinguish a running batch
+with no cooperating owner from one that may still be active, without changing
+saved status or authorizing replay.
 
 ## Shared session contracts
 
