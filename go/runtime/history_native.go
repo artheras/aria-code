@@ -1,0 +1,104 @@
+package main
+
+// One conversion per saved-history restore/import boundary, never per token or
+// tool call. The Go host retains randomness, SDK adaptation and session writes.
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"strings"
+	"time"
+
+	"google.golang.org/genai"
+)
+
+func legacyContents(messages []message) ([]*genai.Content, error) {
+	return legacyContentsContext(context.Background(), messages)
+}
+
+func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Content, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(messages) == 0 {
+		return []*genai.Content{}, nil
+	}
+	bin := sessionExportBinary()
+	if bin == "" {
+		return nil, errors.New("aria-native session history converter is unavailable")
+	}
+	// A fresh host-generated prefix supplies IDs only to saved calls that lack
+	// one. Supplied IDs and the original message objects are never changed.
+	prefix := ""
+	for _, m := range messages {
+		calls, _ := m["tool_calls"].([]any)
+		for _, raw := range calls {
+			call, ok := raw.(map[string]any)
+			if !ok {
+				continue
+			}
+			id, _ := call["id"].(string)
+			if id == "" && prefix == "" {
+				seed, err := newID()
+				if err != nil {
+					return nil, err
+				}
+				prefix = "native_" + seed
+			}
+		}
+	}
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(map[string]any{"schema_version": 1, "messages": messages, "id_prefix": prefix}); err != nil {
+		return nil, err
+	}
+	request := encoded.Bytes()
+	if len(request) > 32<<20 {
+		return nil, errors.New("Session history request exceeds 32 MiB")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "session-history")
+	cmd.WaitDelay = time.Second
+	cmd.Stdin = bytes.NewReader(request)
+	stdout, stderr := exportBuffer{limit: 64<<20 + 1}, exportBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if stdout.exceeded || stderr.exceeded {
+		return nil, errors.New("aria-native session history response exceeds limit")
+	}
+	if err != nil {
+		detail := strings.TrimSpace(stderr.buffer.String())
+		if strings.HasPrefix(detail, "aria-native: ") && len(detail) < 512 {
+			return nil, errors.New(strings.TrimPrefix(detail, "aria-native: "))
+		}
+		return nil, errors.New("aria-native session history conversion failed")
+	}
+	var result struct {
+		SchemaVersion int              `json:"schema_version"`
+		Contents      []*genai.Content `json:"contents"`
+	}
+	if json.Unmarshal(stdout.buffer.Bytes(), &result) != nil || result.SchemaVersion != 1 || result.Contents == nil {
+		return nil, errors.New("Invalid aria-native session history response")
+	}
+	for _, content := range result.Contents {
+		if content == nil || (content.Role != "user" && content.Role != "model") {
+			return nil, errors.New("Invalid aria-native session history response")
+		}
+		for _, part := range content.Parts {
+			if part == nil {
+				return nil, errors.New("Invalid aria-native session history response")
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result.Contents, nil
+}

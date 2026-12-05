@@ -12,6 +12,9 @@ import (
 
 // TestMain lets this test binary stand in for whisper-cli (ARIA_FAKE_WHISPER=1).
 func TestMain(m *testing.M) {
+	if os.Getenv("ARIA_HISTORY_FIXTURE") != "" {
+		os.Exit(fakeHistoryConverter())
+	}
 	if os.Getenv("ARIA_FAKE_WHISPER") == "1" {
 		os.Exit(fakeWhisper(os.Args[1:]))
 	}

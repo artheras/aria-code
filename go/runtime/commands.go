@@ -140,7 +140,7 @@ func (s *server) command(ctx context.Context, turn, text string) (string, error)
 		if len(fields) != 1 {
 			return "", errors.New("usage: /undo")
 		}
-		return s.undoConversation()
+		return s.undoConversationContext(ctx)
 	case "/rewind":
 		return s.rewindCommand(ctx, turn, fields[1:])
 	case "/clear":

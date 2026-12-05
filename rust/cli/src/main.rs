@@ -65,6 +65,7 @@ Usage:
   aria-native [-C DIR] executions list
   aria-native [-C DIR] executions show ID
   aria-native session-export < REQUEST.json
+  aria-native session-history < REQUEST.json
   aria-native index imports|symbols < REQUEST.json
   aria-native completions bash|zsh|fish
   aria-native --version
@@ -185,6 +186,7 @@ enum Mode {
     ContractCheck,
     ModelSelect,
     SessionExport,
+    SessionHistory,
     ReviewGate,
     ReviewParse,
     Run(Vec<OsString>),
@@ -394,6 +396,12 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("session-export reads its request from stdin".into());
                 }
                 break Mode::SessionExport;
+            }
+            Some("session-history") => {
+                if args.next().is_some() {
+                    return Err("session-history reads its request from stdin".into());
+                }
+                break Mode::SessionHistory;
             }
             Some("model-select") => {
                 if args.next().is_some() {
@@ -1596,6 +1604,15 @@ fn run(options: Options) -> Result<i32, String> {
                 .map_err(|e| format!("Session export request: {e}"))?;
             let result = aria_session::handle_request(&raw)?;
             println!("{result}");
+            Ok(0)
+        }
+        Mode::SessionHistory => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(aria_session::history::MAX_REQUEST_BYTES as u64 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("Session history request: {e}"))?;
+            println!("{}", aria_session::history::handle_request(&raw)?);
             Ok(0)
         }
         Mode::ModelSelect => {

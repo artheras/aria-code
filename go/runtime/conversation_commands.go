@@ -178,7 +178,7 @@ func (s *server) forkCommand(title string) (string, error) {
 
 // prepareRegen removes the last exchange and returns its prompt, which the
 // turn then sends again.
-func (s *server) prepareRegen() (string, error) {
+func (s *server) prepareRegen(ctx context.Context) (string, error) {
 	prompt := ""
 	for i := len(s.snap.Messages) - 1; i >= 0; i-- {
 		if s.snap.Messages[i]["role"] == "user" {
@@ -189,7 +189,7 @@ func (s *server) prepareRegen() (string, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return "", errors.New("nothing to regenerate")
 	}
-	if _, err := s.undoConversation(); err != nil {
+	if _, err := s.undoConversationContext(ctx); err != nil {
 		return "", err
 	}
 	return prompt, nil

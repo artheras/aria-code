@@ -109,6 +109,62 @@ def binary():
     return value
 
 
+def test_saved_history_is_converted_by_rust_without_replaying_tools(tmp_path):
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    if not native:
+        pytest.skip("Build the Rust session history converter first")
+    state, project = tmp_path / "state", tmp_path / "project"
+    (state / "sessions").mkdir(parents=True)
+    project.mkdir()
+    (state / "config.json").write_text(json.dumps(dict(local_provider="google", model="fixture", api_key="fixture-only", use_vertexai=False)), encoding="utf-8")
+    def call(identity):
+        return dict(id=identity, function=dict(name="write_file", arguments='{"path":"never.txt","content":"not replayed"}'),
+                    extra_content=dict(google=dict(thought_signature="c2lnbmVk")))
+    messages = [
+        dict(role="user", content=[dict(type="image_url", image_url="data:image/png;base64,aW1hZ2U=")], future=dict(opaque=True)),
+        dict(role="assistant", content=None, tool_calls=[call("done"), call("unknown")]),
+        dict(role="tool", tool_call_id="done", content='{"success":true}'),
+        dict(role="user", content="continue later"),
+    ]
+    path = state / "sessions/saved.json"
+    path.write_text(json.dumps(dict(id="saved", messages=messages, metadata=dict(future="preserve"))), encoding="utf-8")
+    result = subprocess.run([binary(), "app", "--resume=saved"], cwd=project,
+                            input='\n' + json.dumps(dict(protocol=1, type="shutdown")) + '\n',
+                            env=dict(os.environ, ARIA_HOME=str(state), ARIA_NATIVE_BINARY=native),
+                            capture_output=True, text=True, encoding="utf-8", timeout=20)
+    assert result.returncode == 0, result.stderr
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert events[0]["type"] == "session.ready"
+    assert events[-1]["type"] == "session.closed"
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["messages"] == messages
+    assert saved["metadata"]["future"] == "preserve"
+    contents = saved["provider_contents"]
+    assert contents[0]["parts"][0]["inlineData"]["data"] == "aW1hZ2U="
+    assert contents[1]["parts"][0]["thoughtSignature"] == "c2lnbmVk"
+    responses = [part["functionResponse"] for content in contents for part in content["parts"] if "functionResponse" in part]
+    assert [(response["id"], response["response"]["success"]) for response in responses] == [("done", True), ("unknown", False)]
+    assert not (project / "never.txt").exists()
+
+
+def test_failed_history_converter_preserves_saved_session_and_config(tmp_path):
+    state, project = tmp_path / "state", tmp_path / "project"
+    (state / "sessions").mkdir(parents=True)
+    project.mkdir()
+    config = state / "config.json"
+    config.write_text(json.dumps(dict(local_provider="google", model="fixture", api_key="fixture-only", use_vertexai=False, last_session_id="previous")), encoding="utf-8")
+    path = state / "sessions/saved.json"
+    path.write_text(json.dumps(dict(id="saved", messages=[dict(role="user", content="keep original")], metadata=dict(future=True))), encoding="utf-8")
+    before = path.read_bytes(), config.read_bytes()
+    result = subprocess.run([binary(), "app", "--resume=saved"], cwd=project, input='\n',
+                            env=dict(os.environ, ARIA_HOME=str(state), ARIA_NATIVE_BINARY=str(tmp_path / "missing-converter")),
+                            capture_output=True, text=True, encoding="utf-8", timeout=20)
+    assert result.returncode != 0
+    assert "session history converter is unavailable" in result.stdout + result.stderr
+    assert (path.read_bytes(), config.read_bytes()) == before
+    assert not list(project.iterdir())
+
+
 def test_native_app_does_not_touch_state_before_the_host_barrier(tmp_path):
     program = binary()
     state = tmp_path / "state"
