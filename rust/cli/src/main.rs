@@ -62,6 +62,8 @@ Usage:
   aria-native [-C DIR] handoff save --goal TEXT [--platform NAME] [--id ID] [--decision TEXT]... [--next TEXT]... [--json]
   aria-native [-C DIR] handoff load [--id ID] [--json]
   aria-native [-C DIR] proof verify [<PATH>|--latest] [--json]
+  aria-native [-C DIR] executions list
+  aria-native [-C DIR] executions show ID
   aria-native session-export < REQUEST.json
   aria-native index imports|symbols < REQUEST.json
   aria-native completions bash|zsh|fish
@@ -222,6 +224,9 @@ enum Mode {
     HandoffLoad {
         handoff_id: Option<String>,
         json: bool,
+    },
+    Executions {
+        id: Option<String>,
     },
     ProofVerify {
         path: Option<PathBuf>,
@@ -611,6 +616,23 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                             .into(),
                     ),
                 }
+            }
+            Some("executions") => {
+                let usage = "Usage: executions list | executions show ID";
+                let action = utf8(args.next(), usage)?;
+                let id = match action.as_str() {
+                    "list" => None,
+                    "show" => {
+                        let id = utf8(args.next(), usage)?;
+                        sessions::validate_id(&id)?;
+                        Some(id)
+                    }
+                    _ => return Err(usage.into()),
+                };
+                if args.next().is_some() {
+                    return Err(usage.into());
+                }
+                break Mode::Executions { id };
             }
             Some("proof") => {
                 let sub = args.next();
@@ -1744,6 +1766,14 @@ fn run(options: Options) -> Result<i32, String> {
             } else {
                 println!("{}", loaded["handoff_prompt"].as_str().unwrap_or_default());
             }
+            Ok(0)
+        }
+        Mode::Executions { id } => {
+            let value = match id {
+                Some(id) => engine::journal::show(&options.workspace, &id)?,
+                None => engine::journal::list(&options.workspace)?,
+            };
+            println!("{value}");
             Ok(0)
         }
         Mode::ProofVerify { path, json } => {

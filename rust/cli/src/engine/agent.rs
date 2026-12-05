@@ -1,6 +1,8 @@
 //! Native agent host adapters; response decoding and loop state live in aria-core.
 
+use super::journal::Journal;
 use super::{cloud::CloudProvider, compact, hooks, mcp, permissions, policy, proof, skills, tools};
+use aria_core::journal::{BatchStatus, CallState};
 #[cfg(test)]
 use aria_core::response::parse_ollama_turn;
 pub use aria_core::response::{
@@ -268,17 +270,19 @@ impl ToolLoopGuard {
         on_tool_start: &mut impl FnMut(&str, &Value),
         on_tool: &mut impl FnMut(&str, &Value, &Value),
     ) -> String {
-        self.execute_with_start_cancelable(
+        self.execute_serial_batch_cancelable(
             workspace,
-            call,
+            std::slice::from_ref(call),
             allow_write,
             &|| false,
             on_tool_start,
             on_tool,
         )
         .expect("non-cancelable tool execution")
+        .remove(0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn execute_with_start_cancelable(
         &mut self,
         workspace: &Path,
@@ -287,13 +291,25 @@ impl ToolLoopGuard {
         should_cancel: &impl Fn() -> bool,
         on_tool_start: &mut impl FnMut(&str, &Value),
         on_tool: &mut impl FnMut(&str, &Value, &Value),
+        journal: &mut Option<Journal>,
+        index: usize,
     ) -> Result<String, String> {
         aria_core::execution::ensure_running(should_cancel())?;
         on_tool_start(&call.name, &call.arguments);
         aria_core::execution::ensure_running(should_cancel())?;
+        if let Some(journal) = journal {
+            journal.transition(index, CallState::Preflight, None)?;
+        }
         if let Some(blocked) = self.preflight(workspace, call) {
             on_tool(&call.name, &call.arguments, &blocked);
+            if let Some(journal) = journal {
+                journal.transition(index, CallState::Blocked, Some(&blocked))?;
+            }
             return Ok(clip_tool_output(&blocked, 16_000));
+        }
+        aria_core::execution::ensure_running(should_cancel())?;
+        if let Some(journal) = journal {
+            journal.transition(index, CallState::Started, None)?;
         }
         aria_core::execution::ensure_running(should_cancel())?;
         let tool_started = std::time::Instant::now();
@@ -303,13 +319,18 @@ impl ToolLoopGuard {
             .unwrap_or_else(|| {
                 tools::execute_tool(workspace, &call.name, &call.arguments, allow_write)
             });
-        Ok(self.finish_output(
+        let recorded_output = journal.as_ref().map(|_| output.clone());
+        let rendered = self.finish_output(
             workspace,
             call,
             output,
             tool_started.elapsed().as_millis() as u64,
             on_tool,
-        ))
+        );
+        if let Some(journal) = journal {
+            journal.transition(index, CallState::Completed, recorded_output.as_ref())?;
+        }
+        Ok(rendered)
     }
 
     fn finish_output(
@@ -394,18 +415,119 @@ impl ToolLoopGuard {
         calls: &[ToolCall],
         allow_write: bool,
         should_cancel: &impl Fn() -> bool,
-        mut on_tool_start: FStart,
-        mut on_tool: FDone,
+        on_tool_start: FStart,
+        on_tool: FDone,
+    ) -> Result<Vec<String>, String>
+    where
+        FStart: FnMut(&str, &Value),
+        FDone: FnMut(&str, &Value, &Value),
+    {
+        self.execute_controlled_batch(
+            workspace,
+            calls,
+            allow_write,
+            true,
+            should_cancel,
+            on_tool_start,
+            on_tool,
+        )
+    }
+
+    fn execute_serial_batch_cancelable<FStart, FDone>(
+        &mut self,
+        workspace: &Path,
+        calls: &[ToolCall],
+        allow_write: bool,
+        should_cancel: &impl Fn() -> bool,
+        on_tool_start: FStart,
+        on_tool: FDone,
+    ) -> Result<Vec<String>, String>
+    where
+        FStart: FnMut(&str, &Value),
+        FDone: FnMut(&str, &Value, &Value),
+    {
+        self.execute_controlled_batch(
+            workspace,
+            calls,
+            allow_write,
+            false,
+            should_cancel,
+            on_tool_start,
+            on_tool,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_controlled_batch<FStart, FDone>(
+        &mut self,
+        workspace: &Path,
+        calls: &[ToolCall],
+        allow_write: bool,
+        allow_parallel: bool,
+        should_cancel: &impl Fn() -> bool,
+        on_tool_start: FStart,
+        on_tool: FDone,
     ) -> Result<Vec<String>, String>
     where
         FStart: FnMut(&str, &Value),
         FDone: FnMut(&str, &Value, &Value),
     {
         aria_core::execution::ensure_running(should_cancel())?;
-        let can_parallel = can_parallelize(calls);
+        // Pure read batches and write-disabled callers retain their read-only behavior.
+        let mut journal = if allow_write
+            && calls
+                .iter()
+                .any(|call| !is_read_only_tool(&call.name, &call.arguments))
+        {
+            Some(Journal::begin(workspace, calls)?)
+        } else {
+            None
+        };
+        let result = self.execute_batch_inner(
+            workspace,
+            calls,
+            allow_write,
+            allow_parallel,
+            should_cancel,
+            on_tool_start,
+            on_tool,
+            &mut journal,
+        );
+        if let Some(journal) = &mut journal {
+            let status = match &result {
+                Ok(_) => BatchStatus::Completed,
+                Err(error) if error == "cancelled" => BatchStatus::Cancelled,
+                Err(_) => BatchStatus::Failed,
+            };
+            journal.finish(status)?;
+        }
+        if result.is_ok() {
+            aria_core::execution::ensure_running(should_cancel())?;
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_batch_inner<FStart, FDone>(
+        &mut self,
+        workspace: &Path,
+        calls: &[ToolCall],
+        allow_write: bool,
+        allow_parallel: bool,
+        should_cancel: &impl Fn() -> bool,
+        mut on_tool_start: FStart,
+        mut on_tool: FDone,
+        journal: &mut Option<Journal>,
+    ) -> Result<Vec<String>, String>
+    where
+        FStart: FnMut(&str, &Value),
+        FDone: FnMut(&str, &Value, &Value),
+    {
+        aria_core::execution::ensure_running(should_cancel())?;
+        let can_parallel = allow_parallel && can_parallelize(calls);
         if !can_parallel {
             let mut results = Vec::with_capacity(calls.len());
-            for call in calls {
+            for (index, call) in calls.iter().enumerate() {
                 results.push(self.execute_with_start_cancelable(
                     workspace,
                     call,
@@ -413,6 +535,8 @@ impl ToolLoopGuard {
                     should_cancel,
                     &mut on_tool_start,
                     &mut on_tool,
+                    journal,
+                    index,
                 )?);
             }
             aria_core::execution::ensure_running(should_cancel())?;
@@ -846,22 +970,24 @@ fn run_messages_agent_with_history(
         }
         messages.push(json!({ "role": "assistant", "content": assistant_blocks }));
 
-        let mut tool_results = Vec::new();
-        for (id, call) in calls {
-            let content_str = guard.execute_with_start_cancelable(
-                workspace,
-                &call,
-                allow_write,
-                should_cancel,
-                on_tool_start,
-                on_tool,
-            )?;
-            tool_results.push(json!({
-                "type": "tool_result",
-                "tool_use_id": id,
-                "content": content_str,
-            }));
-        }
+        let planned: Vec<_> = calls.iter().map(|(_, call)| call.clone()).collect();
+        let results = guard.execute_serial_batch_cancelable(
+            workspace,
+            &planned,
+            allow_write,
+            should_cancel,
+            &mut *on_tool_start,
+            &mut *on_tool,
+        )?;
+        let tool_results: Vec<_> = calls
+            .into_iter()
+            .zip(results)
+            .map(|((id, _), content)| {
+                json!({
+                    "type":"tool_result","tool_use_id":id,"content":content
+                })
+            })
+            .collect();
         aria_core::execution::ensure_running(should_cancel())?;
         messages.push(json!({ "role": "user", "content": tool_results }));
     }
@@ -1161,20 +1287,17 @@ fn run_cloud_agent_at_endpoint(
                 "function": { "name": c.name, "arguments": c.arguments.to_string() }
             })).collect::<Vec<_>>()
         }));
-        for (id, call) in calls {
-            let content_str = guard.execute_with_start_cancelable(
-                workspace,
-                &call,
-                allow_write,
-                should_cancel,
-                on_tool_start,
-                on_tool,
-            )?;
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": id,
-                "content": content_str,
-            }));
+        let planned: Vec<_> = calls.iter().map(|(_, call)| call.clone()).collect();
+        let results = guard.execute_serial_batch_cancelable(
+            workspace,
+            &planned,
+            allow_write,
+            should_cancel,
+            &mut *on_tool_start,
+            &mut *on_tool,
+        )?;
+        for ((id, _), content) in calls.into_iter().zip(results) {
+            messages.push(json!({"role":"tool","tool_call_id":id,"content":content}));
         }
     }
     aria_core::execution::ensure_running(should_cancel())?;
@@ -1698,6 +1821,144 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn pure_read_and_write_disabled_batches_do_not_create_execution_journals() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("read.txt"), "read marker").unwrap();
+        let mut guard = ToolLoopGuard::new(dir.path());
+        guard
+            .execute_batch_cancelable(
+                dir.path(),
+                &[ToolCall {
+                    name: "read_file".into(),
+                    arguments: json!({"path":"read.txt"}),
+                }],
+                true,
+                &|| false,
+                |_, _| {},
+                |_, _, _| {},
+            )
+            .unwrap();
+        guard
+            .execute_batch_cancelable(
+                dir.path(),
+                &[cancellation_write("never.txt")],
+                false,
+                &|| false,
+                |_, _| {},
+                |_, _, _| {},
+            )
+            .unwrap();
+        assert!(!dir.path().join("never.txt").exists());
+        assert!(!dir.path().join(".aria/executions").exists());
+    }
+
+    #[test]
+    fn journal_crash_child() {
+        let Some(workspace) = std::env::var_os("ARIA_TEST_CRASH_WORKSPACE") else {
+            return;
+        };
+        let workspace = Path::new(&workspace);
+        let mut guard = ToolLoopGuard::new(workspace);
+        let _ = guard.execute_batch_cancelable(
+            workspace,
+            &[
+                cancellation_write("first.txt"),
+                cancellation_write("never.txt"),
+            ],
+            true,
+            &|| false,
+            |_, _| {},
+            |_, _, output| {
+                assert_eq!(output["ok"], true);
+                // Exit between an actual side effect and its durable result acknowledgement.
+                std::process::exit(91);
+            },
+        );
+        panic!("fixture did not execute a tool");
+    }
+
+    #[test]
+    fn hard_exit_preserves_unknown_first_result_and_undispatched_second_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "engine::agent::tests::journal_crash_child"])
+            .env("ARIA_TEST_CRASH_WORKSPACE", dir.path())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(91));
+        assert!(dir.path().join("first.txt").exists());
+        assert!(!dir.path().join("never.txt").exists());
+        let rows = super::super::journal::list(dir.path()).unwrap();
+        let id = rows["executions"][0]["id"].as_str().unwrap();
+        let value = super::super::journal::show(dir.path(), id).unwrap();
+        assert_eq!(value["status"], "running");
+        assert_eq!(value["tools"][0]["outcome"], "unknown");
+        assert_eq!(value["tools"][1]["outcome"], "not_dispatched");
+        assert_eq!(value["inspection"]["replay_policy"], "manual_review");
+    }
+
+    #[test]
+    fn result_checkpoint_failure_preserves_unknown_outcome_and_stops_later_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let mut parked = None;
+        let result = guard.execute_batch_cancelable(
+            dir.path(),
+            &[
+                cancellation_write("first.txt"),
+                cancellation_write("never.txt"),
+            ],
+            true,
+            &|| false,
+            |_, _| {},
+            |_, _, _| {
+                assert!(parked.is_none());
+                let rows = super::super::journal::list(dir.path()).unwrap();
+                let id = rows["executions"][0]["id"].as_str().unwrap().to_owned();
+                let path = dir
+                    .path()
+                    .join(".aria/executions")
+                    .join(format!("{id}.json"));
+                let backup = path.with_extension("saved");
+                std::fs::rename(&path, &backup).unwrap();
+                std::fs::create_dir(&path).unwrap();
+                parked = Some((path, backup, id));
+            },
+        );
+        assert!(result.unwrap_err().contains("journal checkpoint failed"));
+        assert!(dir.path().join("first.txt").exists());
+        assert!(!dir.path().join("never.txt").exists());
+        let (path, backup, id) = parked.unwrap();
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(backup, path).unwrap();
+        let record = super::super::journal::show(dir.path(), &id).unwrap();
+        assert_eq!(record["tools"][0]["outcome"], "unknown");
+        assert_eq!(record["tools"][1]["outcome"], "not_dispatched");
+    }
+
+    #[test]
+    fn failed_journal_preparation_blocks_the_tool_before_its_start_callback() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".aria"), "keep existing file").unwrap();
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let result = guard.execute_batch_cancelable(
+            dir.path(),
+            &[cancellation_write("never.txt")],
+            true,
+            &|| false,
+            |_, _| panic!("tool started before journal preparation"),
+            |_, _, _| panic!("tool executed"),
+        );
+        assert!(result.is_err());
+        assert!(!dir.path().join("never.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".aria")).unwrap(),
+            "keep existing file"
+        );
+    }
+
+    #[test]
     fn cancelled_batch_does_not_start_tools_or_write_files() {
         let dir = tempfile::tempdir().unwrap();
         let token = aria_core::execution::CancellationToken::default();
@@ -1749,6 +2010,12 @@ for line in sys.stdin:
         );
         assert!(!dir.path().join("never.txt").exists());
         assert!(guard.proof.has_evidence());
+        let rows = super::super::journal::list(dir.path()).unwrap();
+        let id = rows["executions"][0]["id"].as_str().unwrap();
+        let record = super::super::journal::show(dir.path(), id).unwrap();
+        assert_eq!(record["status"], "cancelled");
+        assert_eq!(record["tools"][0]["state"], "completed");
+        assert_eq!(record["tools"][1]["state"], "pending");
     }
 
     #[test]

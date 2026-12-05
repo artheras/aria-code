@@ -25,8 +25,9 @@ This is cooperative cancellation at dispatch boundaries, not forced interruption
 of an in-progress filesystem operation, shell command, HTTP read or MCP request.
 An operation admitted just before cancellation may finish, and completed writes
 are not automatically rolled back. Completed tool callbacks and in-memory proof
-state are retained; durable interrupted-turn journals/proof recovery are separate
-work. This slice does not change approval-mode semantics or implement a new
+state are retained. Write-enabled batches now also checkpoint a
+[durable tool-batch journal](rust-execution-journal.md); full interrupted-turn
+conversation/proof recovery remains separate work. This slice does not change approval-mode semantics or implement a new
 approval dialog engine. Interactive OpenAI-compatible, Anthropic and Gemini tool loops now share these
 checks; see [cloud cancellation and transport limits](rust-cloud-cancellation.md).
 Legacy non-cancelable entrypoints retain compatibility wrappers.

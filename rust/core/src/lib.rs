@@ -2,6 +2,7 @@
 //! Hosts execute tools and provide their outcomes; this crate does not grant permissions.
 pub mod conversation;
 pub mod execution;
+pub mod journal;
 pub mod response;
 pub mod tool_loop;
 

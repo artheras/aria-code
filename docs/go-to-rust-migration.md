@@ -82,7 +82,9 @@ Shared monotonic cancellation tokens now protect native turn ownership of the
 cancellation signal and the Ollama loop's actual tool-dispatch boundaries; see
 [execution cancellation and limits](rust-execution-cancellation.md). Interactive
 cloud tool loops now use the same cancellation gates across OpenAI-compatible,
-Messages and Gemini protocols; see [cloud adapters](rust-cloud-cancellation.md).
+Messages and Gemini protocols; see [cloud adapters](rust-cloud-cancellation.md). Write-enabled tool batches also
+checkpoint a [durable execution journal](rust-execution-journal.md); inspection
+keeps uncertain effects explicit and never automatically replays them.
 
 ## Shared session contracts
 

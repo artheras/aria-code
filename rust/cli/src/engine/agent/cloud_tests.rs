@@ -197,6 +197,12 @@ fn cancellation_after_first_write_stops_all_cloud_protocols() {
             "first.txt"
         );
         assert!(!dir.path().join("never.txt").exists());
+        let rows = super::super::journal::list(dir.path()).unwrap();
+        let id = rows["executions"][0]["id"].as_str().unwrap();
+        let record = super::super::journal::show(dir.path(), id).unwrap();
+        assert_eq!(record["status"], "cancelled");
+        assert_eq!(record["tools"][0]["outcome"], "result_recorded");
+        assert_eq!(record["tools"][1]["outcome"], "not_dispatched");
         assert_eq!(fixture.finish().len(), 1);
     }
 }
