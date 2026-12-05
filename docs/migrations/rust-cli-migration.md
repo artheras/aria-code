@@ -139,7 +139,7 @@ indexing, stored-state commands and the opt-in TUI. The opt-in Go relay under
 `go/relay` implements the existing HTTP/WebSocket and storage contract, with
 race tests and shared Python/Go contract tests in its own CI workflow. Production
 still deploys the Python relay on Google Cloud. See
-[the Go relay guide](../go/relay/README.md) for staging checks before a traffic switch.
+[the Go relay guide](../../go/relay/README.md) for staging checks before a traffic switch.
 
 The combined Rust entry point includes both project-graph indexing and the
 native state/update commands below. CI exercises both in one executable.
@@ -480,7 +480,7 @@ Python worker as well as the frontend and its libraries. Source tests also run
 paste, approvals, denial follow-up, cancellation, resize and terminal restoration
 through the prototype, formal default route and installed-console bootstrap.
 
-Go relay rollout now has `cloudbuild.go.yaml`: it builds `go/relay`, deploys a
+Go relay rollout now has `deploy/cloudbuild.go.yaml`: it builds `go/relay`, deploys a
 `go-candidate` revision with `--no-traffic`, preserves the existing service's
 environment/identity and probes `/status` on its production port 8080. Production
 traffic remains unchanged until the candidate's Firestore and client contracts

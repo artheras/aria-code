@@ -1,10 +1,10 @@
 """Container entry points must name modules that exist.
 
 The package moved under src/aria_code/ and the container definitions were not
-updated with it. Dockerfile.relay still did `COPY aria_relay_server.py .` for a
+updated with it. deploy/Dockerfile.relay still did `COPY aria_relay_server.py .` for a
 root-level file that has not existed since, so
-`docker compose -f docker-compose.prod.yml build relay-server` failed on the
-COPY — and docker-compose.yml still ran `python3 aria_daemon.py` and
+`docker compose -f deploy/compose.prod.yaml build relay-server` failed on the
+COPY — and deploy/compose.yaml still ran `python3 aria_daemon.py` and
 `python3 aria_relay_client.py` the same way.
 
 Nothing catches this in CI, because building images is not part of the test
@@ -15,6 +15,9 @@ import importlib.util
 import pathlib
 import re
 import unittest
+from urllib.parse import unquote, urlsplit
+
+import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -31,7 +34,7 @@ def _importable(module: str) -> bool:
 
 class ComposeCommandTests(unittest.TestCase):
     def test_every_compose_command_names_a_real_module(self):
-        for compose in ("docker-compose.yml", "docker-compose.prod.yml"):
+        for compose in ("deploy/compose.yaml", "deploy/compose.prod.yaml"):
             path = ROOT / compose
             if not path.exists():
                 continue
@@ -42,7 +45,7 @@ class ComposeCommandTests(unittest.TestCase):
 
     def test_no_compose_command_runs_a_bare_root_script(self):
         # `python3 aria_daemon.py` only worked before the src/ move.
-        for compose in ("docker-compose.yml", "docker-compose.prod.yml"):
+        for compose in ("deploy/compose.yaml", "deploy/compose.prod.yaml"):
             path = ROOT / compose
             if not path.exists():
                 continue
@@ -54,7 +57,16 @@ class ComposeCommandTests(unittest.TestCase):
 
 class DockerfileTests(unittest.TestCase):
     def _dockerfiles(self):
-        return [p for p in ROOT.glob("Dockerfile*") if p.is_file()]
+        # These use the repository root as build context, even when their
+        # Dockerfile lives beside deployment configuration or service source.
+        return [
+            ROOT / name
+            for name in (
+                "Dockerfile",
+                "deploy/Dockerfile.relay",
+                "go/projectreview/Dockerfile",
+            )
+        ]
 
     def test_no_dockerfile_copies_a_file_that_does_not_exist(self):
         for path in self._dockerfiles():
@@ -71,7 +83,7 @@ class DockerfileTests(unittest.TestCase):
     def test_every_dockerfile_cmd_is_runnable(self):
         for path in self._dockerfiles():
             text = path.read_text(encoding="utf-8")
-            match = re.search(r'^CMD\s+\[(.+?)\]', text, re.M | re.S)
+            match = re.search(r"^CMD\s+\[(.+?)\]", text, re.M | re.S)
             if not match:
                 continue
             argv = [a.strip().strip('"').strip("'") for a in match.group(1).split(",")]
@@ -96,11 +108,12 @@ class DockerfileTests(unittest.TestCase):
                     # Our own console script: it must be declared in pyproject.
                     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
                     self.assertIn(
-                        f"{argv[0]} =", pyproject,
+                        f"{argv[0]} =",
+                        pyproject,
                         f"{argv[0]} is not a declared console script",
                     )
 
-    def _extras(self):
+    def _toml(self, path):
         try:
             import tomllib
         except ImportError:  # Python 3.10
@@ -108,11 +121,20 @@ class DockerfileTests(unittest.TestCase):
                 import tomli as tomllib
             except ImportError:
                 self.skipTest("no TOML parser on this Python")
-        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        return tomllib.loads(text)["project"]["optional-dependencies"]
+        return tomllib.loads((ROOT / path).read_text(encoding="utf-8"))
+
+    def _extras(self):
+        return self._toml("pyproject.toml")["project"]["optional-dependencies"]
+
+    def test_application_image_contains_every_cargo_workspace_member(self):
+        members = self._toml("rust/Cargo.toml")["workspace"]["members"]
+        sources = set(re.findall(r"^COPY\s+(rust/\S+)\s", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M))
+        for member in members:
+            with self.subTest(member=member):
+                self.assertIn(f"rust/{member}", sources)
 
     def test_every_installed_extra_is_declared(self):
-        # Dockerfile.review did `pip install ".[service]"` while pyproject had
+        # A former Python review image did `pip install ".[service]"` while pyproject had
         # no `service` extra: pip only warns, so the image built without
         # fastapi/uvicorn and its CMD could not start.
         extras = set(self._extras())
@@ -130,10 +152,39 @@ class DockerfileTests(unittest.TestCase):
 
 
 class ProductionComposeTests(unittest.TestCase):
+    def test_compose_build_paths_and_project_identity_survive_relocation(self):
+        for path in (ROOT / "deploy").glob("compose*.yaml"):
+            config = yaml.safe_load(path.read_text(encoding="utf-8"))
+            self.assertEqual(config["name"], "aria-code")
+            for name, service in config["services"].items():
+                if build := service.get("build"):
+                    context = (path.parent / build["context"]).resolve()
+                    with self.subTest(compose=path.name, service=name):
+                        self.assertEqual(context, ROOT.resolve())
+                        self.assertTrue((context / build["dockerfile"]).is_file())
+                for volume in service.get("volumes", []):
+                    if volume.startswith("./"):
+                        source = volume.split(":", 1)[0]
+                        self.assertTrue((path.parent / source).is_file())
+
+    def test_workflow_and_cloudbuild_dockerfile_paths_exist(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        for step in workflow["jobs"]["container-images"]["steps"]:
+            for source in re.findall(r"docker build -f ([\w./-]+)", step.get("run", "")):
+                with self.subTest(step=step["name"], source=source):
+                    self.assertTrue((ROOT / source).is_file())
+        cloud = yaml.safe_load((ROOT / "cloudbuild.yaml").read_text(encoding="utf-8"))
+        dockerfiles = [
+            arg.split("=", 1)[1] for step in cloud["steps"] for arg in step.get("args", []) if arg.startswith("--file=")
+        ]
+        self.assertTrue(dockerfiles)
+        for source in dockerfiles:
+            self.assertTrue((ROOT / source).is_file())
+
     def test_relay_receives_event_verification_and_store_settings(self):
         # Both relays refuse unverified Feishu events, so a compose file that
         # does not pass the token/key leaves every event rejected.
-        text = (ROOT / "docker-compose.prod.yml").read_text(encoding="utf-8")
+        text = (ROOT / "deploy/compose.prod.yaml").read_text(encoding="utf-8")
         for name in ("FEISHU_VERIFICATION_TOKEN", "FEISHU_ENCRYPT_KEY", "RELAY_STORE"):
             with self.subTest(name=name):
                 self.assertRegex(text, rf"-\s*{name}=\$\{{{name}")
@@ -141,9 +192,24 @@ class ProductionComposeTests(unittest.TestCase):
     def test_caddyfile_has_no_header_up_inside_transport(self):
         # header_up belongs to reverse_proxy itself; inside `transport http {}`
         # Caddy 2 refuses to load the file. WebSockets need no extra headers.
-        text = (ROOT / "Caddyfile").read_text(encoding="utf-8")
+        text = (ROOT / "deploy/Caddyfile").read_text(encoding="utf-8")
         for block in re.findall(r"transport\s+http\s*\{([^}]*)\}", text):
             self.assertNotIn("header_up", block)
+
+
+class DocumentationPlacementTests(unittest.TestCase):
+    def test_relocated_docs_and_navigation_have_resolving_local_links(self):
+        paths = [ROOT / "docs/README.md", ROOT / "deploy/README.md"]
+        for directory in ("runtime", "migrations", "archive", "development"):
+            paths.extend((ROOT / "docs" / directory).rglob("*.md"))
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            for href in re.findall(r"!?\[[^\]\n]*\]\(([^\s)]+)", text):
+                url = urlsplit(href)
+                if url.scheme or url.netloc or not url.path or url.path.startswith("/"):
+                    continue
+                with self.subTest(document=str(path.relative_to(ROOT)), href=href):
+                    self.assertTrue((path.parent / unquote(url.path)).exists())
 
 
 if __name__ == "__main__":

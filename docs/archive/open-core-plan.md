@@ -1,5 +1,9 @@
 # 开源 → 闭源/商业化路线图 (Open-Core)
 
+> Historical record. Paths, implementation status and deployment claims below
+> describe an earlier snapshot. For the current migration direction, see
+> [Go-to-Rust migration](../migrations/go-to-rust-migration.md).
+
 像 Claude Code 那样"源码不公开、二进制可用"的目标,不需要一次性闭源整个项目。
 推荐 **open-core**:CLI / runtime / 工具系统保持**真正开源**(Apache 2.0),把**专有价值**编译后分发。
 本仓库已为此铺好脚手架,下面是落地步骤。
@@ -132,7 +136,7 @@ sports/tracker.py     ┘
 `stochastic/`、`backtest/`、`portfolio/` 没有这个问题,只依赖 numpy / pandas / scipy。
 
 ## 法律与社区
-- **接受外部 PR 前先要求签 [CLA](CLA.md)** —— 否则贡献者保留版权,你将无法把含其代码的部分 relicense。
+- **接受外部 PR 前先要求签 [CLA](../../CLA.md)** —— 否则贡献者保留版权,你将无法把含其代码的部分 relicense。
 - 许可证是**逐版本**的,且都不可撤销:≤4.1.2 是 MIT,4.2.0–4.4.5 是 BSL 1.1,0.44.0 起是 Apache 2.0。
   任何一版发出去之后都收不回来 —— 这正是为什么 `quant_engine` 的拆分要在下次发布之前做完。
   正式商业化前请律师复核 LICENSE/NOTICE/PRIVACY/CLA。

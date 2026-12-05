@@ -91,7 +91,7 @@ Most of that boundary is already drawn. Six of the engine's subpackages —
 `mcp_server.py` — are not in this repository; the open side imports them under
 rule 1 and degrades. What is still here (`stochastic/`, `sports/`, `backtest/`,
 `portfolio/`) is published under Apache 2.0 along with everything else, and
-`CLOSING_SOURCE.md` explains why extracting it too is not worth doing:
+`docs/archive/open-core-plan.md` explains why extracting it too is not worth doing:
 it is implementations of published methods, not proprietary IP.
 
 `tests/test_engine_boundary.py` holds the split, and its load-bearing assertion

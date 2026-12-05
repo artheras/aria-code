@@ -130,3 +130,6 @@ services/arthera-for-confluence/
 /outputs/hackathon/
 /examples/hackathon/
 .worktrees/
+
+# Workspace execution records and generated eval/tool artifacts
+/.aria/

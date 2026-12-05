@@ -1,8 +1,8 @@
-# Go relay image: a static binary on distroless, for Cloud Run like Dockerfile.relay.
+# Go relay image: a static binary on distroless, for Cloud Run like deploy/Dockerfile.relay.
 #   docker build -t aria-relay-go go/relay
 # Same environment as the Python relay (PORT, DB_PATH, RELAY_STORE, FEISHU_*, ...).
-# Production still deploys Dockerfile.relay; switching is a separate step
-# (docs/rust-cli-migration.md).
+# Production still deploys deploy/Dockerfile.relay; switching is a separate step
+# (docs/migrations/rust-cli-migration.md).
 
 FROM golang:1.27.3-bookworm AS build
 WORKDIR /src

@@ -27,9 +27,9 @@ needed by an editor/service/compatibility client.
   Many execution modules still live directly under this binary's `engine/`.
 - `rust/graph`, `rust/physical`, `rust/quant`: existing native libraries/engines.
 - `rust/core`: shared response decoding, tool-loop state and outcome predicates;
-  see [the first core extraction](rust-agent-core.md). Host IO stays in `rust/cli`.
+  see [the first core extraction](../runtime/rust-agent-core.md). Host IO stays in `rust/cli`.
 - `rust/protocol`: application v1 envelopes, frontend request constructors and
-  bounded JSONL framing; see [contracts and callers](rust-app-protocol.md).
+  bounded JSONL framing; see [contracts and callers](../runtime/rust-app-protocol.md).
 - `go/runtime`: retained application protocol, provider/session/tool orchestration
   and compatibility commands. Some deterministic operations already call Rust.
 - `go/buildtools`, `go/projectreview`, `go/relay`: distinct build/service programs;
@@ -77,13 +77,13 @@ history/output presentation and tool-loop state out of the CLI's host adapter.
 The actual native agent backends and cloud streaming use it directly. The host
 retains IO, authorization, hooks, MCP, cancellation and persistence. Verification
 and proof share one outcome predicate, and serial/parallel tool calls now share
-host preflight/completion paths. See [scope and evidence](rust-agent-core.md).
+host preflight/completion paths. See [scope and evidence](../runtime/rust-agent-core.md).
 Shared monotonic cancellation tokens now protect native turn ownership of the
 cancellation signal and the Ollama loop's actual tool-dispatch boundaries; see
-[execution cancellation and limits](rust-execution-cancellation.md). Interactive
+[execution cancellation and limits](../runtime/rust-execution-cancellation.md). Interactive
 cloud tool loops now use the same cancellation gates across OpenAI-compatible,
-Messages and Gemini protocols; see [cloud adapters](rust-cloud-cancellation.md). Write-enabled tool batches also
-checkpoint a [durable execution journal](rust-execution-journal.md); inspection
+Messages and Gemini protocols; see [cloud adapters](../runtime/rust-cloud-cancellation.md). Write-enabled tool batches also
+checkpoint a [durable execution journal](../runtime/rust-execution-journal.md); inspection
 keeps uncertain effects explicit and never automatically replays them.
 Read-only inspection also probes existing OS locks to distinguish a running batch
 with no cooperating owner from one that may still be active, without changing
@@ -93,9 +93,9 @@ saved status or authorizing replay.
 
 Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
 unknown message/provider fields and JSONL recovery. Invalid saved snapshots fail
-append without being cleared. See [contracts and compatibility](rust-session-contracts.md).
+append without being cleared. See [contracts and compatibility](../runtime/rust-session-contracts.md).
 Application envelopes, frontend request constructors and framing now use
-`aria-protocol`; see [the protocol foundation](rust-app-protocol.md). Backend
+`aria-protocol`; see [the protocol foundation](../runtime/rust-app-protocol.md). Backend
 server replacement and generated payload schemas remain separate work.
 Native background producers now use shared immutable turn identities and a
 host-owned queue envelope, so delayed events from a retired turn cannot be

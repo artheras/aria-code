@@ -138,10 +138,11 @@ aria-code -p "修复失败的测试并运行" --format jsonl --allow-tools edit_
 
 | 主题 | 文档 |
 | --- | --- |
+| 源码目录、部署文件和文档放置规则 | [仓库目录说明](docs/development/repository-layout.md) · [文档索引](docs/README.md) |
 | 跨平台抗上下文腐化代理（`aria-native proxy`）与 MCP 交接（`aria-native mcp-serve`） | [上下文保鲜指南](docs/context-hygiene.md) |
 | 架构与运行时 | [架构](docs/architecture.md) |
 | 工具权限与数据边界 | [安全说明](docs/aria-code-safety.md) |
-| Rust CLI 试验入口与分阶段迁移 | [Rust CLI 迁移说明](docs/rust-cli-migration.md) |
+| Rust CLI 试验入口与分阶段迁移 | [Rust CLI 迁移说明](docs/migrations/rust-cli-migration.md) |
 | 仓储智能体及只读数据契约 | [仓储 ERP 智能体](docs/warehouse-erp-agents.md) |
 | 策略与回测流程 | [策略工作台](docs/strategy_workspace.md) |
 | 更多示例 | [示例](examples/README.md) |

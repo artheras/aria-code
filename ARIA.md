@@ -1,8 +1,8 @@
 # Memory
 
 - **Project**: Aria Code
-- **Stack**: Python CLI agent workspace
-- **Entry**: aria_cli.py
+- **Stack**: Rust native client and shared crates; Go compatibility/services; Python package and integrations
+- **Entry**: `rust/cli`; installed compatibility routes are declared in `pyproject.toml`
 - **Purpose**: Command-driven local agent runtime with tools, skills, providers, trace, export, and project memory.
 - **Conventions**:
   - Keep CLI output stable and avoid leaking local paths in normal UI.
@@ -22,6 +22,11 @@
 - Keep long sessions compacted and avoid relying on chat history as the only source of truth.
 
 ## Workflow Notes
+
+- Use `docs/development/repository-layout.md` for contributor directory ownership;
+  current runtime contracts live in `docs/runtime/`, migration plans in
+  `docs/migrations/`, historical audits in `docs/archive/`, and deployment
+  compositions in `deploy/`.
 - Use `/init` to refresh project context after substantial structural changes.
 - Use `/memory add` for durable project facts and `/memory profile` for user preferences.
 - Keep business workflows, diagnostics, and UI surfaces split into focused modules.

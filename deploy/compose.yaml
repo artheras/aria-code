@@ -1,8 +1,8 @@
-version: '3.9'
+name: aria-code
 services:
   aria-local:
     build:
-      context: .
+      context: ..
       dockerfile: Dockerfile
     image: aria-code:local
     restart: unless-stopped
@@ -29,7 +29,7 @@ services:
   # carries aria-runtime for chat turns and market commands.
   aria-relay-client:
     build:
-      context: .
+      context: ..
       dockerfile: services/aria-bots/Dockerfile
     image: aria-bots:local
     restart: unless-stopped

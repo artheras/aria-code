@@ -1,13 +1,19 @@
-# Go project-review migration candidate
+# Go project-review service
 
 This service is the Go implementation of the hosted v1 project-review and
 remote-workspace HTTP surface. It uses only the Go standard library and is built
 with the repository-pinned Go 1.27.3 toolchain.
 
-The active production image remains `Dockerfile.review` (Python/FastAPI).
-`Dockerfile.review-go` builds this candidate. It is intentionally not wired to
-the live deployment until report fidelity and all consumer contracts have
-been compared.
+`go/projectreview/Dockerfile` is the repository's canonical Go service image.
+The former root review Dockerfiles contained the same Go build; CI now builds
+and checks one image. Build it from the repository root:
+
+```sh
+docker build -f go/projectreview/Dockerfile -t aria-review .
+```
+
+This file layout does not establish which image an external deployment currently
+runs, or replace the API compatibility gates below.
 
 ## Run
 

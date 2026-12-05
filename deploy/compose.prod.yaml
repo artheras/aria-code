@@ -1,4 +1,4 @@
-version: '3.9'
+name: aria-code
 services:
   # The Python relay ran as root, so an existing relay-data volume holds
   # root-owned files; the Go relay runs as UID 65532. Hand the volume over once
@@ -13,8 +13,8 @@ services:
       relay-data-owner:
         condition: service_completed_successfully
     build:
-      context: .
-      dockerfile: Dockerfile.relay
+      context: ..
+      dockerfile: deploy/Dockerfile.relay
     image: aria-relay-server:latest
     restart: unless-stopped
     ports:

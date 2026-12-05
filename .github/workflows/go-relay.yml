@@ -1,6 +1,6 @@
 name: Go relay
 
-# The production relay (Dockerfile.relay → Cloud Run) is the Go build in
+# The production relay (deploy/Dockerfile.relay → Cloud Run) is the Go build in
 # go/relay. It must pass the black-box contract, tests/test_relay_contract.py,
 # which pinned the former Python relay's behaviour before that was removed.
 
@@ -8,18 +8,18 @@ on:
   pull_request:
     paths:
       - 'go/relay/**'
-      - 'Dockerfile.relay'
-      - 'cloudbuild.go.yaml'
-      - 'docker-compose.prod.yml'
+      - 'deploy/Dockerfile.relay'
+      - 'deploy/cloudbuild.go.yaml'
+      - 'deploy/compose.prod.yaml'
       - 'tests/test_relay_contract.py'
       - '.github/workflows/go-relay.yml'
   push:
     branches: [main]
     paths:
       - 'go/relay/**'
-      - 'Dockerfile.relay'
-      - 'cloudbuild.go.yaml'
-      - 'docker-compose.prod.yml'
+      - 'deploy/Dockerfile.relay'
+      - 'deploy/cloudbuild.go.yaml'
+      - 'deploy/compose.prod.yaml'
       - 'tests/test_relay_contract.py'
       - '.github/workflows/go-relay.yml'
   workflow_dispatch:

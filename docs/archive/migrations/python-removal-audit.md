@@ -1,5 +1,9 @@
 # Python removal audit
 
+> Historical record. Paths, implementation status and deployment claims below
+> describe an earlier snapshot. For the current migration direction, see
+> [Go-to-Rust migration](../../migrations/go-to-rust-migration.md).
+
 Before anything is deleted: is each part of `src/aria_code` really duplicated
 somewhere else, and is it still on the path an installed `aria` takes? Line
 counts below are approximate sizes from the original audit, not deletion
@@ -12,7 +16,7 @@ targets or a current inventory of unreachable code.
 | `pip install aria-code` on Linux (glibc 2.17+, x86_64/arm64), macOS 12+ (arm64/x64) or Windows x64 | Rust `aria-native` from the platform wheel | **Go** `aria-runtime` from the same wheel; the Python worker for `--help`/`run` and `ARIA_ENGINE=python` |
 | `pip install aria-code` elsewhere (pure wheel) | Python (`aria = aria_code.apps.cli.main`); the Rust TUI only if a native binary is on the machine | **Python** worker (`app_server`) |
 | Native release | Rust `aria-native` | **Go** `aria-runtime`; frozen Python worker for compatibility CLI paths and `ARIA_ENGINE=python` |
-| Hosted project-review service | Python FastAPI container from `Dockerfile.review`; Go candidate in `go/projectreview` and `Dockerfile.review-go` | Go candidate image is built in CI; keep the live image unchanged until route-level parity and consumer cutover are confirmed |
+| Hosted project-review service | Python FastAPI container from `go/projectreview/Dockerfile`; Go candidate in `go/projectreview` and `go/projectreview/Dockerfile` | Go candidate image is built in CI; keep the live image unchanged until route-level parity and consumer cutover are confirmed |
 | `scripts/run_native_dev.sh` | Rust from this checkout | Go from this checkout (`ARIA_RUNTIME` is set by the script) |
 
 `rust/cli/src/runtime.rs` selects the Go runtime beside the frontend or frozen
@@ -48,14 +52,14 @@ Compatibility copies remain because the CLI supports Python 3.10 while the
 service package requires 3.11. This removes independent maintenance, not the
 currently used import paths. The host backtest module now keeps only data and
 broker adapters plus compatibility exports; the simulation no longer has an
-independently edited CLI implementation. See the [ownership and removal gates](operations/github-first-development.md#python-removal-gates)
+independently edited CLI implementation. See the [ownership and removal gates](../../operations/github-first-development.md#python-removal-gates)
 before deleting services or compatibility shims.
 
 ## Part by part
 
 | Part | Lines | Duplicated by | Can it go? |
 |---|---|---|---|
-| Worker and commands: `apps/cli` (`app_server`, `aria_cli.py`, `commands/`) | ~61,000 | Go runtime (all core commands, see the [matrix](command-migration-matrix.md)) | After the remaining Python CLI and fallback contracts are retired or replaced |
+| Worker and commands: `apps/cli` (`app_server`, `aria_cli.py`, `commands/`) | ~61,000 | Go runtime (all core commands, see the [matrix](../../migrations/command-migration-matrix.md)) | After the remaining Python CLI and fallback contracts are retired or replaced |
 | Terminal UI: `ui/`, Python REPL rendering | ~6,400 | Rust TUI | After the pure-wheel and explicit Python UI paths are retired or replaced |
 | Agent loop, review, acceptance, checkpoints, risk: `runtime/`, `safety/` | ~13,500 | Go ports; `tests/test_native_go_*.py` compare Go with this Python | Same time as the worker; the Python then stops being the comparison oracle |
 | Providers: `providers/llm` | ~3,000 | Go provider presets, environment-key discovery and gateway login (see step 1) | Remove with the Python worker only after compatibility paths are retired; native Anthropic Messages is a separate contract |
@@ -67,7 +71,7 @@ before deleting services or compatibility shims.
 | Feishu/Telegram bots, relay client, channels, logistics tools | ~4,400 | Moved to `services/aria-bots` (own package and image; old paths are shims) | Moved. Chat runs on `aria-runtime stream`, with the logistics tools as an MCP server scoped per shipper. Market commands run `aria-runtime daemon quote/once/alert/status`. Telegram commands are `aria-telegram-bot` (the Python daemon uses the same handler). `/football`, `/swarm` and `/screen` are removed |
 | Daemon: `aria_daemon.py` | 1,461 | Alerts and schedules: `aria-runtime daemon` | Its bot and webhook parts go with the bots |
 | MCP server: `aria-code-mcp` (`packages/aria_mcp`) | ~2,300 | `aria-runtime mcp` (core, media, artifacts, transcription), financial-service, `arthera-trading` | Yes, with the worker: `aria-code-mcp` already hands over to `aria-runtime mcp` (`ARIA_MCP_ENGINE=python` keeps it until then) |
-| Project-review HTTP API: `project_review_api.py`, `Dockerfile.review` | ~500 | Go `go/projectreview` candidate implements the v1 HTTP surface | Python stays deployed until report fidelity, consumers and the full route/auth/error contract are confirmed against the Go service |
+| Project-review HTTP API: `project_review_api.py`, `go/projectreview/Dockerfile` | ~500 | Go `go/projectreview` candidate implements the v1 HTTP surface | Python stays deployed until report fidelity, consumers and the full route/auth/error contract are confirmed against the Go service |
 | CLI code review: `review_service.py` | ~500 | Go `aria-runtime code-review` | Keep the Python path with the compatibility worker; remove with that worker after external callers move |
 | Evals, training, video workflow | ~6,000 | **Nothing** | Keep (Python ecosystem by design) |
 
@@ -96,7 +100,7 @@ the backend consumer has exercised the workspace lifecycle.
    - Since then (#13 to #15): futures and treasury yields, Ichimoku and walk-forward backtests, peer comparison, and `arthera-trading` (paper). The equity report moved to Go (`aria.report.generate`).
    - Left: the analyst agents in `agents/financial/` (better as skills); realty, logistics and data-analysis tools; the dashboard generator. The Alibaba Cloud signal, prediction and cloud backtest tools depend on a retired backend and are not planned.
 4. **The standalone services**, decided:
-   - **Review:** the `/review` command is ported to Go (`code_review.go`, `aria-runtime code-review`); `review_service.py` stays with the Python CLI. The separate project-review HTTP service has a Go migration candidate in `go/projectreview` with `Dockerfile.review-go`. `Dockerfile.review` remains the active Python deployment until consumers are moved and route-level parity is confirmed.
+   - **Review:** the `/review` command is ported to Go (`code_review.go`, `aria-runtime code-review`); `review_service.py` stays with the Python CLI. The separate project-review HTTP service has a Go migration candidate in `go/projectreview` with `go/projectreview/Dockerfile`. `go/projectreview/Dockerfile` remains the active Python deployment until consumers are moved and route-level parity is confirmed.
    - **MCP server** (`aria-code-mcp`): the core is ported as `aria-runtime mcp` (`go/runtime/mcp_server.go`): `aria.risk.assess`, `aria.contract.check`, `aria.project.impact`, `aria.project.commands`, `aria.skill.list` and `aria.skill.get`, all read-only. The Python server's other 39 tools go elsewhere:
      - finance (`aria.market.quote`, `aria.agent.team`, `aria.backtest.run`): financial-service, itself an MCP server;
      - broker (`aria.broker.*`): `arthera-trading`;

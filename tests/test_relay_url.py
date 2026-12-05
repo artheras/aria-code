@@ -61,7 +61,7 @@ class TestWhatTheWizardOffers:
 
 def test_nothing_still_defaults_to_the_foreign_domain():
     """The domain may appear only in explanations and the refusal list."""
-    files = [ROOT / "docker-compose.yml", ROOT / ".env.daemon.template",
+    files = [ROOT / "deploy/compose.yaml", ROOT / ".env.daemon.template",
              *sorted((ROOT / "src" / "aria_code").rglob("*.py"))]
     offending = []
     for path in files:

@@ -1,5 +1,5 @@
 # Dockerfile — Aria Code 本地实例
-# 用于 docker compose up aria-local
+# 用于 docker compose -f deploy/compose.yaml up aria-local
 
 # The Feishu relay and native application runtime are Go binaries; Cloud Run
 # runs aria-relay when it sets PORT (scripts/container-entrypoint.sh), while
@@ -21,6 +21,9 @@ FROM rust:1.88-bookworm AS native-cli
 WORKDIR /src/rust
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/cli ./cli
+COPY rust/core ./core
+COPY rust/protocol ./protocol
+COPY rust/session ./session
 COPY rust/graph ./graph
 COPY rust/physical ./physical
 COPY rust/quant ./quant

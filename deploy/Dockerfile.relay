@@ -1,5 +1,5 @@
-# Dockerfile.relay — Aria's Feishu relay (Go), the production image
-# (cloudbuild.yaml → Cloud Run; docker compose -f docker-compose.prod.yml).
+# deploy/Dockerfile.relay — Aria's Feishu relay (Go), the production image
+# (cloudbuild.yaml → Cloud Run; docker compose -f deploy/compose.prod.yaml).
 #
 # The relay moved from Python (aria_relay_server.py) to Go (go/relay). Same
 # endpoints, environment (PORT, DB_PATH, RELAY_STORE, FEISHU_*, RELAY_SECRET,

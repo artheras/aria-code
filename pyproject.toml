@@ -171,7 +171,7 @@ dev = [
     "python-multipart>=0.0.9",
 ]
 
-# ── Project-review HTTP service (Dockerfile.review installs ".[service]") ─────
+# ── Python HTTP service compatibility dependencies ────────────────────────────
 # Kept in step with the fastapi/uvicorn/python-multipart pins in `dev` above.
 service = [
     "fastapi>=0.110.0",
