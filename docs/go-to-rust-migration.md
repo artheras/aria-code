@@ -97,6 +97,10 @@ append without being cleared. See [contracts and compatibility](rust-session-con
 Application envelopes, frontend request constructors and framing now use
 `aria-protocol`; see [the protocol foundation](rust-app-protocol.md). Backend
 server replacement and generated payload schemas remain separate work.
+Native background producers now use shared immutable turn identities and a
+host-owned queue envelope, so delayed events from a retired turn cannot be
+reattributed to the active one. This protects the Rust TUI while the Go/Python
+application backend compatibility routes remain in place.
 
 ## Next migration sequence
 

@@ -25,6 +25,30 @@ state. Real native callers link it directly.
   transport and the single-turn renderer use it, but the single-turn renderer
   keeps its distinct schema and state machine. JSON-RPC tool-worker messages
   likewise remain a separate protocol.
+- `TurnOwner` captures a producer's immutable turn ID. It stamps known turn-scoped
+  events before enqueueing them, rejects conflicting IDs, and preserves opaque
+  fields and session event payloads. Missing or blank producer IDs are invalid.
+
+## Native background-event ownership
+
+The native TUI now gives each dispatched producer a sender bound to the submitted
+turn. Source identity travels in an internal queue envelope, including for session
+notices produced during that turn. Before applying an event, the receiver compares
+that origin with the active turn and discards retired events. It no longer fills
+missing IDs with whichever turn is current at receive time.
+
+This prevents late answer replacements, tool results, dialogs, warnings, model or
+session notices and duplicate completion events from mutating a newer turn or
+clearing its execution deadline. A stale dispatch request cannot change write mode
+or reset the active cancellation token. Creating a new native session cancels the
+old native worker; external effects that have already started remain subject to
+the existing cancellation and execution-journal limits.
+
+Global discovery/completion notices keep their existing session-level rules.
+Retired events are not rewritten, replayed, or inserted into model history. Queue
+origin metadata is local to the native host and adds no fields to the application
+wire format. Go/Python worker protocol validation and lifecycle behavior remain
+unchanged.
 
 Records are limited to 1 MiB including framing. Request JSON must be strictly
 below 1 MiB so its appended newline fits. Readers retain CRLF and allow a final
@@ -49,6 +73,12 @@ Real executable tests relay future fields through a Python fixture worker,
 reject invalid request versions before writing to that worker, reject oversized
 worker output, and run the Rust host against the actual Go application worker.
 The existing single-turn renderer and app reducer regressions remain active.
+Native regression tests use a gated background producer: after a cancelled turn
+has completed and a new turn has started, the old producer sends answer, tool,
+dialog, session, warning and completion events. The new answer, session, dialog
+state and turn ownership stay unchanged; current-turn completion still works.
+Tests also exercise the actual native dispatcher sender and reject stale
+requests, unowned events and conflicting IDs.
 
 This does not replace the Go application server or produce generated schemas and
 language bindings. Next, move bounded execution/turn orchestration into shared
