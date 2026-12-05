@@ -1893,6 +1893,9 @@ for line in sys.stdin:
         let id = rows["executions"][0]["id"].as_str().unwrap();
         let value = super::super::journal::show(dir.path(), id).unwrap();
         assert_eq!(value["status"], "running");
+        assert_eq!(value["inspection"]["owner_lock"], "available");
+        assert_eq!(value["inspection"]["may_be_active"], false);
+        assert_eq!(value["inspection"]["running_without_owner"], true);
         assert_eq!(value["tools"][0]["outcome"], "unknown");
         assert_eq!(value["tools"][1]["outcome"], "not_dispatched");
         assert_eq!(value["inspection"]["replay_policy"], "manual_review");

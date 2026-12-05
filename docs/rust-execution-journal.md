@@ -34,7 +34,8 @@ but its result cannot be saved, execution stops and reports a journal error rath
 than treating the batch as successful or retrying the operation. The last durable
 preflight/started record stays uncertain. Normal scope unwinding attempts to mark
 an unfinished batch `interrupted`; a hard process exit may leave it `running`.
-`running` alone cannot distinguish a live owner from a crashed process.
+`running` alone cannot distinguish a live owner from a crashed process. Inspection
+now samples the existing OS lock to help distinguish these cases (see below).
 
 Pure built-in read batches and write-disabled callers create no journal. This
 slice therefore covers write-enabled batches with at least one tool outside the
@@ -62,10 +63,31 @@ not repaired or overwritten: explicit show reports an error; list counts skipped
 records. Listing scans at most 10,000 directory entries and returns the latest 100
 records with a truncation indicator.
 
+### Owner observation
+
+Both commands derive `inspection.owner_lock` from a nonblocking exclusive-lock
+probe of the existing sidecar. Inspection never creates a sidecar, changes its
+contents, uses PID liveness as evidence, or waits for the writer to finish.
+
+| `owner_lock` | Meaning at inspection time |
+| --- | --- |
+| `held` | Another handle holds the lock; it may be the executing host or another inspector. |
+| `available` | The probe acquired the lock and holds it until this record has been read. No cooperating execution owner holds it during that read. |
+| `missing` | No sidecar exists, so ownership is unknown (for example a copied record). |
+| `unavailable` | The sidecar cannot be safely opened/locked, so ownership is unknown. |
+
+A `running` record with an available lock has `running_without_owner: true` and
+`may_be_active: false`. Missing or unavailable locks keep `may_be_active: true`
+for running records. This is a point-in-time observation of cooperating handles,
+not proof of a crash, completion, or whether an external subprocess/service is
+still acting. A simultaneous inspector can conservatively produce `held`.
+Terminal records retain `may_be_active: false` regardless of the lock observation.
+The saved status, fingerprints and uncertain outcomes are never rewritten.
+
 Inspection classifies preflight/started calls as `unknown`, pending calls as
 `not_dispatched`, and always sets replay policy to `manual_review`. It never treats
 an unfinished record as verified, rewinds the workspace, or automatically repeats
-a shell/MCP/write operation. Full turn correlation, live-owner detection, approval
+a shell/MCP/write operation. Full turn correlation, approval
 revalidation and interrupted-conversation resume remain separate migration work.
 
 ## Verification
@@ -79,3 +101,7 @@ persisted record remains unknown for the first call and undispatched for the
 second. Existing loopback-model cancellation tests inspect actual journal records
 for all cloud wire formats. Real executable tests verify read-only inspection,
 uncertain outcomes, safe IDs and corrupt-record handling.
+Ownership regressions cover a live production journal, cross-process CLI probes,
+missing/unreadable lock structures, noncreating inspection and OS lock release
+after the dispatcher child's hard exit. Detecting an absent owner leaves the real
+first write unknown and the second write undispatched; it never authorizes replay.

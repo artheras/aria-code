@@ -111,6 +111,7 @@ impl Drop for Journal {
 pub fn show(workspace: &Path, id: &str) -> Result<Value, String> {
     aria_session::validate_id(id)?;
     let path = directory(workspace).join(format!("{id}.json"));
+    let owner = storage::StateLock::observe(&path);
     let mut value = state::read_json(&path, state::MAX_STATE)?;
     if value["schema_version"] != 1 || value["kind"] != "tool_batch" || value["id"] != id {
         return Err("Invalid execution journal envelope".into());
@@ -166,7 +167,8 @@ pub fn show(workspace: &Path, id: &str) -> Result<Value, String> {
         }
         tool["outcome"] = json!(state.outcome());
     }
-    value["inspection"] = json!({"unfinished":matches!(status,BatchStatus::Running | BatchStatus::Interrupted),"may_be_active":status==BatchStatus::Running,"requires_review":status!=BatchStatus::Completed || unresolved>0 || failed_results>0,"unknown_outcomes":unresolved,"failed_results":failed_results,"replay_policy":"manual_review"});
+    let owner_absent = matches!(owner, storage::LockObservation::Available { .. });
+    value["inspection"] = json!({"unfinished":matches!(status,BatchStatus::Running | BatchStatus::Interrupted),"may_be_active":status==BatchStatus::Running && !owner_absent,"owner_lock":owner.as_str(),"running_without_owner":status==BatchStatus::Running && owner_absent,"requires_review":status!=BatchStatus::Completed || unresolved>0 || failed_results>0,"unknown_outcomes":unresolved,"failed_results":failed_results,"replay_policy":"manual_review"});
     Ok(value)
 }
 
@@ -221,6 +223,35 @@ pub fn list(workspace: &Path) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn production_journal_ownership_is_derived_without_rewriting_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::begin(
+            dir.path(),
+            &[ToolCall {
+                name: "write_file".into(),
+                arguments: json!({"path":"a"}),
+            }],
+        )
+        .unwrap();
+        let id = journal.record["id"].as_str().unwrap().to_owned();
+        let path = journal.path.clone();
+        let raw = fs::read(&path).unwrap();
+        let view = show(dir.path(), &id).unwrap();
+        assert_eq!(view["inspection"]["owner_lock"], "held");
+        assert_eq!(view["inspection"]["may_be_active"], true);
+        assert_eq!(view["inspection"]["running_without_owner"], false);
+        assert_eq!(fs::read(&path).unwrap(), raw);
+        drop(journal);
+        let raw = fs::read(&path).unwrap();
+        let view = show(dir.path(), &id).unwrap();
+        assert_eq!(view["status"], "interrupted");
+        assert_eq!(view["inspection"]["owner_lock"], "available");
+        assert_eq!(view["inspection"]["may_be_active"], false);
+        assert_eq!(view["inspection"]["requires_review"], true);
+        assert_eq!(fs::read(&path).unwrap(), raw);
+    }
 
     #[test]
     fn checkpoints_are_private_unique_and_do_not_store_raw_payloads() {

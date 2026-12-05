@@ -43,8 +43,44 @@ fn actual_cli_inspection_is_read_only_and_keeps_unknown_outcomes() {
     assert_eq!(value["tools"][0]["outcome"], "unknown");
     assert_eq!(value["tools"][1]["outcome"], "not_dispatched");
     assert_eq!(value["inspection"]["replay_policy"], "manual_review");
+    assert_eq!(value["inspection"]["owner_lock"], "missing");
+    assert_eq!(value["inspection"]["may_be_active"], true);
+    assert_eq!(value["inspection"]["running_without_owner"], false);
+    assert!(!root.join(".saved.json.lock").exists());
     assert_eq!(value["future"], record["future"]);
     assert_eq!(fs::read_to_string(root.join("saved.json")).unwrap(), raw);
+    // Hold the same sidecar used by the production journal. Each CLI below is a
+    // separate process, so this exercises real cross-process OS lock semantics.
+    let lock = fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .open(root.join(".saved.json.lock"))
+        .unwrap();
+    fs2::FileExt::lock_exclusive(&lock).unwrap();
+    let output = run(dir.path(), &["executions", "show", "saved"]);
+    assert!(output.status.success());
+    let active: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(active["inspection"]["owner_lock"], "held");
+    assert_eq!(active["inspection"]["may_be_active"], true);
+    drop(lock);
+    let output = run(dir.path(), &["executions", "show", "saved"]);
+    assert!(output.status.success());
+    let abandoned: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(abandoned["status"], "running");
+    assert_eq!(abandoned["inspection"]["owner_lock"], "available");
+    assert_eq!(abandoned["inspection"]["may_be_active"], false);
+    assert_eq!(abandoned["inspection"]["running_without_owner"], true);
+    assert_eq!(abandoned["tools"][0]["outcome"], "unknown");
+    assert_eq!(abandoned["inspection"]["replay_policy"], "manual_review");
+    assert_eq!(fs::read_to_string(root.join("saved.json")).unwrap(), raw);
+    fs::remove_file(root.join(".saved.json.lock")).unwrap();
+    fs::create_dir(root.join(".saved.json.lock")).unwrap();
+    let output = run(dir.path(), &["executions", "show", "saved"]);
+    assert!(output.status.success());
+    let unknown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(unknown["inspection"]["owner_lock"], "unavailable");
+    assert_eq!(unknown["inspection"]["may_be_active"], true);
     assert!(!run(dir.path(), &["executions", "show", "../saved"])
         .status
         .success());

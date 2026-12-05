@@ -19,7 +19,67 @@ pub struct StateLock {
     _file: File,
 }
 
+/// A nonblocking observation of an existing lock. Available retains the probe
+/// lock until inspection ends; observing never creates or modifies a sidecar.
+pub enum LockObservation {
+    Held,
+    Available { _lock: StateLock },
+    Missing,
+    Unavailable,
+}
+
+impl LockObservation {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::Available { .. } => "available",
+            Self::Missing => "missing",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+fn lock_path(path: &Path) -> Result<std::path::PathBuf, String> {
+    let parent = path.parent().ok_or("State target has no parent")?;
+    let name = path.file_name().ok_or("State target has no filename")?;
+    let mut lock_name = std::ffi::OsString::from(".");
+    lock_name.push(name);
+    lock_name.push(".lock");
+    Ok(parent.join(lock_name))
+}
+
 impl StateLock {
+    pub fn observe(path: &Path) -> LockObservation {
+        let Ok(path) = lock_path(path) else {
+            return LockObservation::Unavailable;
+        };
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() => return LockObservation::Unavailable,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return LockObservation::Missing,
+            Err(_) => return LockObservation::Unavailable,
+            Ok(_) => {}
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let Ok(file) = options.open(path) else {
+            return LockObservation::Unavailable;
+        };
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => LockObservation::Available {
+                _lock: Self { _file: file },
+            },
+            Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                LockObservation::Held
+            }
+            Err(_) => LockObservation::Unavailable,
+        }
+    }
+
     pub fn acquire(path: &Path) -> Result<Self, String> {
         Self::acquire_for(path, Duration::from_secs(5))
     }
@@ -27,11 +87,7 @@ impl StateLock {
     fn acquire_for(path: &Path, timeout: Duration) -> Result<Self, String> {
         let parent = path.parent().ok_or("State target has no parent")?;
         fs::create_dir_all(parent).map_err(|e| format!("Cannot create state directory: {e}"))?;
-        let name = path.file_name().ok_or("State target has no filename")?;
-        let mut lock_name = std::ffi::OsString::from(".");
-        lock_name.push(name);
-        lock_name.push(".lock");
-        let lock_path = parent.join(lock_name);
+        let lock_path = lock_path(path)?;
         regular_or_missing(&lock_path)?;
         let mut options = OpenOptions::new();
         options.create(true).read(true).write(true).truncate(false);
@@ -100,6 +156,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn observation_is_noncreating_nonblocking_and_releases_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing/state.json");
+        assert_eq!(StateLock::observe(&path).as_str(), "missing");
+        assert!(!path.parent().unwrap().exists());
+        let lock = StateLock::acquire(&path).unwrap();
+        assert_eq!(StateLock::observe(&path).as_str(), "held");
+        drop(lock);
+        let observation = StateLock::observe(&path);
+        assert_eq!(observation.as_str(), "available");
+        assert!(StateLock::acquire_for(&path, Duration::ZERO).is_err());
+        drop(observation);
+        drop(StateLock::acquire_for(&path, Duration::ZERO).unwrap());
+        fs::remove_file(lock_path(&path).unwrap()).unwrap();
+        fs::create_dir(lock_path(&path).unwrap()).unwrap();
+        assert_eq!(StateLock::observe(&path).as_str(), "unavailable");
+    }
+
+    #[test]
     fn bounded_replace_and_lock_release() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
@@ -141,6 +216,7 @@ mod tests {
         fs::remove_file(&target).unwrap();
         std::os::unix::fs::symlink(&original, dir.path().join(".state.lock")).unwrap();
         assert!(StateLock::acquire(&target).is_err());
+        assert_eq!(StateLock::observe(&target).as_str(), "unavailable");
         assert_eq!(fs::read_to_string(&original).unwrap(), "keep");
     }
 }
