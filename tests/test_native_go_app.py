@@ -147,14 +147,18 @@ def test_saved_history_is_converted_by_rust_without_replaying_tools(tmp_path):
     assert not (project / "never.txt").exists()
 
 
-def test_failed_history_converter_preserves_saved_session_and_config(tmp_path):
+@pytest.mark.parametrize("native_cached", [False, True])
+def test_failed_history_converter_preserves_saved_session_and_config(tmp_path, native_cached):
     state, project = tmp_path / "state", tmp_path / "project"
     (state / "sessions").mkdir(parents=True)
     project.mkdir()
     config = state / "config.json"
     config.write_text(json.dumps(dict(local_provider="google", model="fixture", api_key="fixture-only", use_vertexai=False, last_session_id="previous")), encoding="utf-8")
     path = state / "sessions/saved.json"
-    path.write_text(json.dumps(dict(id="saved", messages=[dict(role="user", content="keep original")], metadata=dict(future=True))), encoding="utf-8")
+    snapshot = dict(id="saved", messages=[dict(role="user", content="keep original")], metadata=dict(future=True))
+    if native_cached:
+        snapshot["provider_contents"] = [dict(role="user", parts=[dict(text="keep original")])]
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
     before = path.read_bytes(), config.read_bytes()
     result = subprocess.run([binary(), "app", "--resume=saved"], cwd=project, input='\n',
                             env=dict(os.environ, ARIA_HOME=str(state), ARIA_NATIVE_BINARY=str(tmp_path / "missing-converter")),
@@ -162,6 +166,35 @@ def test_failed_history_converter_preserves_saved_session_and_config(tmp_path):
     assert result.returncode != 0
     assert "session history converter is unavailable" in result.stdout + result.stderr
     assert (path.read_bytes(), config.read_bytes()) == before
+    assert not list(project.iterdir())
+
+
+def test_native_cached_history_is_recovered_in_rust_without_tool_replay(tmp_path):
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    if not native:
+        pytest.skip("Build the native-history converter first")
+    state, project = tmp_path / "state", tmp_path / "project"
+    (state / "sessions").mkdir(parents=True)
+    project.mkdir()
+    (state / "config.json").write_text(json.dumps(dict(local_provider="google", model="fixture", api_key="fixture-only", use_vertexai=False)), encoding="utf-8")
+    messages = [dict(role="user", content="cached history")]
+    contents = [dict(role="model", parts=[dict(
+        thoughtSignature="c2lnbmVk",
+        functionCall=dict(name="write_file", id="pending", args=dict(path="never.txt", content="not replayed")),
+    )])]
+    path = state / "sessions/saved.json"
+    path.write_text(json.dumps(dict(id="saved", messages=messages, metadata=dict(future="keep"), provider_contents=contents)), encoding="utf-8")
+    result = subprocess.run([binary(), "app", "--resume=saved"], cwd=project,
+                            input='\n' + json.dumps(dict(protocol=1, type="shutdown")) + '\n',
+                            env=dict(os.environ, ARIA_HOME=str(state), ARIA_NATIVE_BINARY=native),
+                            capture_output=True, text=True, encoding="utf-8", timeout=20)
+    assert result.returncode == 0, result.stderr
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["messages"] == messages
+    assert saved["metadata"]["future"] == "keep"
+    assert saved["provider_contents"][0] == contents[0]
+    response = saved["provider_contents"][1]["parts"][0]["functionResponse"]
+    assert response["id"] == "pending" and response["response"]["success"] is False
     assert not list(project.iterdir())
 
 

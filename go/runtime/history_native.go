@@ -81,10 +81,17 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 			}
 		}
 	}
+	return invokeHistoryConverter(ctx, bin, 1, map[string]any{"schema_version": 1, "messages": messages, "id_prefix": prefix})
+}
+
+func invokeHistoryConverter(ctx context.Context, bin string, schema int, payload map[string]any) ([]*genai.Content, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(map[string]any{"schema_version": 1, "messages": messages, "id_prefix": prefix}); err != nil {
+	if err := encoder.Encode(payload); err != nil {
 		return nil, err
 	}
 	request := encoded.Bytes()
@@ -118,7 +125,7 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 		SchemaVersion int              `json:"schema_version"`
 		Contents      []*genai.Content `json:"contents"`
 	}
-	if json.Unmarshal(stdout.buffer.Bytes(), &result) != nil || result.SchemaVersion != 1 || result.Contents == nil {
+	if json.Unmarshal(stdout.buffer.Bytes(), &result) != nil || result.SchemaVersion != schema || result.Contents == nil {
 		return nil, errors.New("Invalid aria-native session history response")
 	}
 	for _, content := range result.Contents {

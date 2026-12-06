@@ -1,4 +1,4 @@
-# Legacy session history conversion in Rust
+# Saved session history conversion in Rust
 
 `aria-session::history::legacy_contents` now owns the legacy saved-message
 conversion formerly implemented in `go/runtime/history.go`. It translates text,
@@ -9,13 +9,14 @@ Rust callers link the library directly.
 
 ## Production callers
 
-The Go runtime calls the native `session-history` bridge when restoring legacy
+The Go runtime calls the native `session-history` bridge when restoring saved
 history at startup, resuming/switching a session, importing a conversation, or
 reconstructing history for undo/regeneration. This is one conversion at a saved
 history boundary, not a process per token or live tool call. Import reuses the
 validated conversion instead of invoking it twice.
 
-Go retains native SDK decoding, cached `provider_contents` validation, live
+Rust also validates cached `provider_contents` roles/parts and settles saved
+pending calls without regenerating their IDs. Go retains native SDK decoding, live
 pending-call settlement, UI history projection, host-generated random IDs and
 all persistence/permission orchestration. The former Go conversion is retained
 only in `history_oracle_test.go` as an independent compatibility reference.
@@ -56,11 +57,17 @@ aria-native session-history < request.json
 
 Input is JSON with `schema_version: 1`, a `messages` array and an `id_prefix` when
 calls without IDs need one. Existing IDs require no prefix. The response contains
-`schema_version: 1` and a `contents` array. For example:
+the matching `schema_version` and a `contents` array. For example:
 
 ```json
 {"schema_version":1,"id_prefix":"native_example","messages":[{"role":"user","content":"你好"}]}
 ```
+
+Schema 2 instead takes `provider_contents`, canonicalized by the host SDK before
+conversion. It preserves signatures and supported SDK fields while validating
+roles/parts and adding failed results for interrupted calls. An older helper
+rejects schema 2 explicitly. Null and empty native caches retain their SDK
+representation locally and require no helper.
 
 Requests are bounded to 32 MiB and response JSON to 64 MiB. The Go adapter also
 bounds stderr, enforces a 15-second conversion timeout, propagates available
@@ -79,9 +86,11 @@ tests exercise generated identities, transport failure, cancellation after helpe
 startup, payload limits and a real CLI conversion with no workspace writes.
 Actual application-process tests restore signed/image history and verify that
 failed converter discovery preserves original session/config bytes.
-The bot-image smoke test restores a legacy session using only its bundled Go
+Native-cache cases compare SDK output against the frozen Go implementation,
+including optional IDs, duplicate calls, corrupt parts and empty caches.
+The bot-image smoke test restores legacy and native-cache sessions using its bundled Go
 runtime and dedicated Rust helper, without model requests or external services.
 
-This replaces legacy-history conversion, not the whole Go server, Google SDK,
+This replaces saved-history conversion and recovery, not the whole Go server, Google SDK,
 native cached-history parser, live execution loop or storage layer. Those remain
 separate migration boundaries.

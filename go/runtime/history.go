@@ -1,7 +1,7 @@
 package main
 
 // Google SDK adaptation and bounded UI projection remain in Go. Legacy message
-// and attachment conversion is owned by the aria-session Rust library.
+// conversion, saved-content validation and recovery belong to aria-session.
 import (
 	"context"
 	"encoding/json"
@@ -25,17 +25,15 @@ func sessionContentsContext(ctx context.Context, s snapshot) ([]*genai.Content, 
 	if err := json.Unmarshal(s.ProviderContents, &contents); err != nil {
 		return nil, errors.New("invalid native provider history")
 	}
-	for _, content := range contents {
-		if content == nil || (content.Role != "user" && content.Role != "model") {
-			return nil, errors.New("invalid provider content role")
-		}
-		for _, part := range content.Parts {
-			if part == nil {
-				return nil, errors.New("invalid nil provider part")
-			}
-		}
+	// Preserve SDK nil-vs-empty representation without a helper for empty caches.
+	if len(contents) == 0 {
+		return contents, nil
 	}
-	return settlePending(contents), nil
+	bin := sessionHistoryBinary()
+	if bin == "" {
+		return nil, errors.New("aria-native session history converter is unavailable")
+	}
+	return invokeHistoryConverter(ctx, bin, 2, map[string]any{"schema_version": 2, "provider_contents": contents})
 }
 
 func displayMessages(messages []message) []message {

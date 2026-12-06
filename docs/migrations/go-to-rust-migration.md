@@ -94,7 +94,9 @@ saved status or authorizing replay.
 Legacy saved-history conversion now also runs in `aria-session`: the Go runtime's
 real restore/import/undo paths call its bounded native bridge, including signed
 tool calls, attachments and interrupted-result settlement. The former Go
-algorithm is test-only. SDK adaptation, live execution and persistent state stay
+algorithm is test-only. Cached provider-history validation and saved pending-call
+recovery also use this library through schema 2; the Go SDK still decodes the
+provider payload before conversion. SDK adaptation, live execution and persistent state stay
 in the host; see [conversion scope and compatibility](../runtime/rust-session-history.md).
 
 Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
