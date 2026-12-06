@@ -100,6 +100,31 @@ func TestHistoryMissingIDsAreGeneratedAndPendingResultsStayUnknown(t *testing.T)
 	}
 }
 
+func TestHistoryDedicatedHelperDiscoveryAndErrorContract(t *testing.T) {
+	bin := findSessionHistoryBinaryInDir(filepath.Dir(locateRealNativeBinary(t)))
+	if bin == "" {
+		t.Skip("build the aria-session-history service helper to exercise its transport")
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", "")
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if sessionHistoryBinary() != bin {
+		t.Fatal("dedicated helper was not discovered")
+	}
+	contents, err := legacyContents([]message{{"role": "user", "content": "service history"}})
+	if err != nil || len(contents) != 1 || contents[0].Parts[0].Text != "service history" {
+		t.Fatal(contents, err)
+	}
+	_, err = legacyContents([]message{{"content": true}})
+	if err == nil || err.Error() != "saved message content must be text or attachment blocks" {
+		t.Fatal(err)
+	}
+	// An explicit invalid override must not silently fall through to PATH.
+	t.Setenv("ARIA_NATIVE_BINARY", filepath.Join(t.TempDir(), "missing"))
+	if sessionHistoryBinary() != "" {
+		t.Fatal("invalid explicit override ignored")
+	}
+}
+
 func fakeHistoryConverter() int {
 	switch os.Getenv("ARIA_HISTORY_FIXTURE") {
 	case "wait":

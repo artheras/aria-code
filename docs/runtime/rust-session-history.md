@@ -21,6 +21,13 @@ all persistence/permission orchestration. The former Go conversion is retained
 only in `history_oracle_test.go` as an independent compatibility reference.
 There is no production fallback to that implementation when Rust is missing.
 
+Native client bundles expose this through `aria-native session-history`.
+The bot container instead carries `aria-session-history`, a small stdio host of
+the same Rust library. It needs no TUI or Python conversion implementation.
+Go honors an explicit `ARIA_NATIVE_BINARY`; otherwise it checks for the small
+helper beside the runtime/in `_internal`, then on PATH, before falling back to
+normal frontend discovery. A broken explicit override remains an error.
+
 ## Compatibility
 
 - Supplied function-call IDs, result identity/order and opaque decoded thought
@@ -72,6 +79,8 @@ tests exercise generated identities, transport failure, cancellation after helpe
 startup, payload limits and a real CLI conversion with no workspace writes.
 Actual application-process tests restore signed/image history and verify that
 failed converter discovery preserves original session/config bytes.
+The bot-image smoke test restores a legacy session using only its bundled Go
+runtime and dedicated Rust helper, without model requests or external services.
 
 This replaces legacy-history conversion, not the whole Go server, Google SDK,
 native cached-history parser, live execution loop or storage layer. Those remain
