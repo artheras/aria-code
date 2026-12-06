@@ -126,12 +126,13 @@ class DockerfileTests(unittest.TestCase):
     def _extras(self):
         return self._toml("pyproject.toml")["project"]["optional-dependencies"]
 
-    def test_application_image_contains_every_cargo_workspace_member(self):
+    def test_native_images_contain_every_cargo_workspace_member(self):
         members = self._toml("rust/Cargo.toml")["workspace"]["members"]
-        sources = set(re.findall(r"^COPY\s+(rust/\S+)\s", (ROOT / "Dockerfile").read_text(encoding="utf-8"), re.M))
-        for member in members:
-            with self.subTest(member=member):
-                self.assertIn(f"rust/{member}", sources)
+        for name in ("Dockerfile", "services/aria-bots/Dockerfile"):
+            sources = set(re.findall(r"^COPY\s+(rust/\S+)\s", (ROOT / name).read_text(encoding="utf-8"), re.M))
+            for member in members:
+                with self.subTest(image=name, member=member):
+                    self.assertIn(f"rust/{member}", sources)
 
     def test_every_installed_extra_is_declared(self):
         # A former Python review image did `pip install ".[service]"` while pyproject had

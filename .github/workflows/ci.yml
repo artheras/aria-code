@@ -247,6 +247,7 @@ jobs:
         run: |
           docker build -f services/aria-bots/Dockerfile -t aria-bots:ci .
           docker run --rm --entrypoint aria-runtime aria-bots:ci --version
+          docker run --rm -i --entrypoint python aria-bots:ci < tests/fixtures/session_history/bot_smoke.py
           docker run --rm --entrypoint aria-relay-client aria-bots:ci --help > /dev/null
           echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
             | docker run --rm -i --entrypoint aria-logistics-mcp aria-bots:ci | grep -q score_carriers
