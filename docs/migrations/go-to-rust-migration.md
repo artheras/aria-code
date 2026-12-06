@@ -99,6 +99,11 @@ recovery also use this library through schema 2; the Go SDK still decodes the
 provider payload before conversion. SDK adaptation, live execution and persistent state stay
 in the host; see [conversion scope and compatibility](../runtime/rust-session-history.md).
 
+External ChatGPT, Claude Code and Codex conversation parsing now also belongs
+to `aria-session`. The actual Go `/import` command uses its schema 3 bridge;
+read authorization, SDK validation, fresh IDs and persistence remain host-owned.
+See [external import contracts](../runtime/rust-session-import.md).
+
 Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
 unknown message/provider fields and JSONL recovery. Invalid saved snapshots fail
 append without being cleared. See [contracts and compatibility](../runtime/rust-session-contracts.md).

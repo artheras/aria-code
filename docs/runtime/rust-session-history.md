@@ -69,6 +69,9 @@ roles/parts and adding failed results for interrupted calls. An older helper
 rejects schema 2 explicitly. Null and empty native caches retain their SDK
 representation locally and require no helper.
 
+Schema 3 recognizes external ChatGPT/Claude Code/Codex conversation text for
+the real `/import` caller; see [external import contracts](rust-session-import.md).
+
 Requests are bounded to 32 MiB and response JSON to 64 MiB. The Go adapter also
 bounds stderr, enforces a 15-second conversion timeout, propagates available
 caller cancellation, and validates response schema and SDK content structure.

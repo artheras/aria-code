@@ -1,6 +1,7 @@
 //! Session storage and export contracts shared by native callers and runtime adapters.
 //! No filesystem, provider, clock or approval side effects belong in this crate.
 pub mod history;
+pub mod import;
 mod snapshot;
 pub use snapshot::{validate_id, SessionSnapshot};
 
