@@ -85,6 +85,34 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 }
 
 func invokeHistoryConverter(ctx context.Context, bin string, schema int, payload map[string]any) ([]*genai.Content, error) {
+	body, err := runHistoryRequest(ctx, bin, payload)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		SchemaVersion int              `json:"schema_version"`
+		Contents      []*genai.Content `json:"contents"`
+	}
+	if json.Unmarshal(body, &result) != nil || result.SchemaVersion != schema || result.Contents == nil {
+		return nil, errors.New("Invalid aria-native session history response")
+	}
+	for _, content := range result.Contents {
+		if content == nil || (content.Role != "user" && content.Role != "model") {
+			return nil, errors.New("Invalid aria-native session history response")
+		}
+		for _, part := range content.Parts {
+			if part == nil {
+				return nil, errors.New("Invalid aria-native session history response")
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return result.Contents, nil
+}
+
+func runHistoryRequest(ctx context.Context, bin string, payload map[string]any) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -121,25 +149,5 @@ func invokeHistoryConverter(ctx context.Context, bin string, schema int, payload
 		}
 		return nil, errors.New("aria-native session history conversion failed")
 	}
-	var result struct {
-		SchemaVersion int              `json:"schema_version"`
-		Contents      []*genai.Content `json:"contents"`
-	}
-	if json.Unmarshal(stdout.buffer.Bytes(), &result) != nil || result.SchemaVersion != schema || result.Contents == nil {
-		return nil, errors.New("Invalid aria-native session history response")
-	}
-	for _, content := range result.Contents {
-		if content == nil || (content.Role != "user" && content.Role != "model") {
-			return nil, errors.New("Invalid aria-native session history response")
-		}
-		for _, part := range content.Parts {
-			if part == nil {
-				return nil, errors.New("Invalid aria-native session history response")
-			}
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return result.Contents, nil
+	return stdout.buffer.Bytes(), nil
 }

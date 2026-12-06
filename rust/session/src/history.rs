@@ -312,6 +312,14 @@ pub fn handle_request(raw: &str) -> Result<String, String> {
     let schema = value["schema_version"]
         .as_u64()
         .ok_or("Unsupported session history protocol")?;
+    if schema == 3 {
+        let body = value["external_body"]
+            .as_str()
+            .ok_or("invalid external session body")?;
+        return bounded_reply(
+            json!({"schema_version":3,"external":super::import::external_session(body)?}),
+        );
+    }
     let contents = match schema {
         1 => {
             let messages = value["messages"]
@@ -332,8 +340,11 @@ pub fn handle_request(raw: &str) -> Result<String, String> {
         )?,
         _ => return Err("Unsupported session history protocol".into()),
     };
-    let output = serde_json::to_string(&json!({"schema_version":schema,"contents":contents}))
-        .map_err(|e| e.to_string())?;
+    bounded_reply(json!({"schema_version":schema,"contents":contents}))
+}
+
+fn bounded_reply(reply: Value) -> Result<String, String> {
+    let output = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
     if output.len() > MAX_RESPONSE_BYTES {
         return Err("Session history response exceeds 64 MiB".into());
     }

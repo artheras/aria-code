@@ -43,7 +43,18 @@ def main():
             assert saved["messages"] == messages
             assert saved["provider_contents"][0]["parts"][0]["text"] == "legacy bot history"
             assert not list(project.iterdir())
-        print("Bundled Rust helper restored legacy and provider-cached bot sessions.")
+        imported = subprocess.run(
+            ["aria-session-history"],
+            input=json.dumps(dict(schema_version=3, external_body=json.dumps(dict(
+                type="response_item", payload=dict(role="user", content=[dict(input_text="external bot history")]),
+            )))), capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+        assert imported.returncode == 0, imported.stderr
+        decoded = json.loads(imported.stdout)
+        assert decoded["schema_version"] == 3
+        assert decoded["external"]["metadata"]["source"] == "codex"
+        assert decoded["external"]["messages"] == [dict(role="user", content="external bot history")]
+        print("Bundled Rust helper restored saved sessions and decoded external bot history.")
 
 
 if __name__ == "__main__":

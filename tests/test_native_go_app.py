@@ -198,6 +198,76 @@ def test_native_cached_history_is_recovered_in_rust_without_tool_replay(tmp_path
     assert not list(project.iterdir())
 
 
+@pytest.mark.parametrize("source", ["chatgpt", "claude_code", "codex"])
+def test_external_import_creates_independent_session_without_replaying_tools(tmp_path, source):
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    if not native:
+        pytest.skip("Build the Rust session converter first")
+    state, project = tmp_path / "state", tmp_path / "project"
+    state.mkdir()
+    project.mkdir()
+    (state / "config.json").write_text(json.dumps(dict(
+        local_provider="google", model="fixture", api_key="fixture-only", use_vertexai=False,
+    )), encoding="utf-8")
+    text = "Imported 中文 evidence"
+    if source == "chatgpt":
+        body = json.dumps(dict(title="External", current_node="chosen", mapping=dict(
+            chosen=dict(message=dict(author=dict(role="user"), content=dict(parts=[text]))),
+            unused=dict(message=dict(author=dict(role="user"), content=dict(parts=["unused branch"]))),
+        )))
+    elif source == "claude_code":
+        body = json.dumps(dict(type="user", message=dict(content=[dict(text=text), dict(
+            type="tool_use", name="write_file", input=dict(path="never.txt", content="unsafe"),
+        )]), checkpoint_id="untrusted"))
+    else:
+        body = json.dumps(dict(type="response_item", payload=dict(role="user", content=[dict(input_text=text)])))
+    (project / "incoming.jsonl").write_text(body, encoding="utf-8")
+    process = subprocess.Popen(
+        [binary(), "app", "--allow-tools", "read_file"], cwd=project,
+        env=dict(os.environ, ARIA_HOME=str(state), ARIA_NATIVE_BINARY=native),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    events = queue.Queue()
+
+    def read():
+        for line in process.stdout:
+            events.put(json.loads(line))
+
+    def until(kind):
+        while True:
+            event = events.get(timeout=20)
+            assert event["type"] not in ("protocol.error", "session.failed", "input.requested"), event
+            if event["type"] == kind:
+                return event
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        process.stdin.write("\n")
+        process.stdin.flush()
+        active = until("session.ready")["session_id"]
+        process.stdin.write(json.dumps(dict(protocol=1, type="turn.submit", turn_id="import", text="/import incoming.jsonl")) + "\n")
+        process.stdin.flush()
+        assert until("turn.completed")["status"] == "ok"
+        assert until("session.state")["session_id"] == active
+        imported = [json.loads(path.read_text(encoding="utf-8")) for path in (state / "sessions").glob("*.json") if path.stem != active]
+        assert len(imported) == 1
+        saved = imported[0]
+        assert saved["metadata"]["imported"] is True
+        assert saved["metadata"]["source"] == source
+        assert "checkpoint_id" not in saved["metadata"]
+        assert saved["messages"] == [dict(role="user", content=text)]
+        assert saved["provider_contents"][0]["parts"] == [dict(text=text)]
+        assert not (project / "never.txt").exists()
+        process.stdin.write(json.dumps(dict(protocol=1, type="shutdown")) + "\n")
+        process.stdin.flush()
+        until("session.closed")
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
 def test_native_app_does_not_touch_state_before_the_host_barrier(tmp_path):
     program = binary()
     state = tmp_path / "state"
