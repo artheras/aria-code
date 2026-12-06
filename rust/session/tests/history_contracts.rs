@@ -165,3 +165,59 @@ fn attachments_keep_the_legacy_decoded_and_encoded_size_limits() {
         assert!(legacy_contents(&[message], || unreachable!()).is_err());
     }
 }
+
+#[test]
+fn native_cache_preserves_opaque_parts_and_settles_without_regenerating_ids() {
+    use aria_session::history::provider_contents;
+    let original = vec![json!({"role":"model","future":{"opaque":true},"parts":[
+        {"thoughtSignature":"c2lnbmVk","functionCall":{"name":"write_file","id":"pending","args":{"path":"never.txt"}},"vendor":{"keep":true}}
+    ]})];
+    let before = original.clone();
+    let restored = provider_contents(&original).unwrap();
+    assert_eq!(original, before);
+    assert_eq!(restored[0], original[0]);
+    assert_eq!(restored[1]["parts"][0]["functionResponse"]["id"], "pending");
+    assert_eq!(
+        restored[1]["parts"][0]["functionResponse"]["response"]["success"],
+        false
+    );
+    assert_eq!(provider_contents(&restored).unwrap(), restored);
+    let reply: Value = serde_json::from_str(
+        &handle_request(&json!({"schema_version":2,"provider_contents":original}).to_string())
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reply["schema_version"], 2);
+    assert_eq!(reply["contents"], json!(restored));
+}
+
+#[test]
+fn native_cache_keeps_optional_id_matching_and_rejects_invalid_roles_or_parts() {
+    use aria_session::history::provider_contents;
+    let complete = vec![
+        json!({"role":"model","parts":[{"functionCall":{"name":"read_file"}}]}),
+        json!({"role":"user","parts":[{"functionResponse":{"name":"read_file","id":"response-only","response":{"ok":true}}}]}),
+    ];
+    assert_eq!(provider_contents(&complete).unwrap(), complete);
+    let pending =
+        provider_contents(&[json!({"role":"model","parts":[{"functionCall":{}}]})]).unwrap();
+    assert!(pending[1]["parts"][0]["functionResponse"]
+        .get("id")
+        .is_none());
+    assert!(pending[1]["parts"][0]["functionResponse"]
+        .get("name")
+        .is_none());
+    for value in [
+        Value::Null,
+        json!({"role":"assistant"}),
+        json!({"role":"user","parts":[null]}),
+        json!({"role":"model","parts":false}),
+    ] {
+        assert!(provider_contents(&[value]).is_err());
+    }
+    assert!(handle_request(r#"{"schema_version":2,"provider_contents":null}"#).is_err());
+    assert_eq!(
+        provider_contents(&[json!({"role":"user"})]).unwrap(),
+        vec![json!({"role":"user"})]
+    );
+}

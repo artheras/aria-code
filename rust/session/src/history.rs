@@ -1,4 +1,4 @@
-//! Saved legacy messages -> provider content. Pure conversion: no tools are
+//! Saved messages and cached provider content. Pure conversion: no tools are
 //! dispatched and missing results remain explicitly interrupted/unknown.
 use base64::{engine::general_purpose, Engine};
 use serde_json::{json, Value};
@@ -101,7 +101,17 @@ fn attachment_parts(value: &Value) -> Result<Vec<Value>, String> {
 }
 
 fn interrupted(call: &Value) -> Value {
-    json!({"functionResponse":{"id":call["id"],"name":call["name"],"response":{"success":false,"error":INTERRUPTED}}})
+    let mut response = json!({"response":{"success":false,"error":INTERRUPTED}});
+    for key in ["id", "name"] {
+        if !text(&call[key]).is_empty() {
+            response[key] = call[key].clone();
+        }
+    }
+    json!({"functionResponse":response})
+}
+
+fn identity(call: &Value) -> Value {
+    json!({"id":text(&call["id"]),"name":text(&call["name"])})
 }
 
 /// Match the retained SDK's final pending-call settlement, including duplicate
@@ -111,13 +121,14 @@ fn settle(contents: &mut Vec<Value>) {
     for content in contents.iter() {
         for part in content["parts"].as_array().into_iter().flatten() {
             if part["functionCall"].is_object() {
-                pending.push(part["functionCall"].clone());
+                pending.push(identity(&part["functionCall"]));
             }
             let response = &part["functionResponse"];
             if response.is_object() {
                 if let Some(index) = pending.iter().position(|call| {
-                    call["name"] == response["name"]
-                        && (text(&call["id"]).is_empty() || call["id"] == response["id"])
+                    text(&call["name"]) == text(&response["name"])
+                        && (text(&call["id"]).is_empty()
+                            || text(&call["id"]) == text(&response["id"]))
                 }) {
                     pending.remove(index);
                 }
@@ -129,6 +140,28 @@ fn settle(contents: &mut Vec<Value>) {
             json!({"role":"user","parts":pending.iter().map(interrupted).collect::<Vec<_>>()}),
         );
     }
+}
+
+/// Restore canonical provider content after the host's SDK decoder. Preserve
+/// opaque fields, validate saved-role/part invariants and settle interrupted
+/// function calls. This never generates new IDs for native cached calls.
+pub fn provider_contents(contents: &[Value]) -> Result<Vec<Value>, String> {
+    for content in contents {
+        if !content.is_object() || !matches!(text(&content["role"]), "user" | "model") {
+            return Err("invalid provider content role".into());
+        }
+        if !content["parts"].is_null() {
+            let parts = content["parts"]
+                .as_array()
+                .ok_or("invalid native provider history")?;
+            if parts.iter().any(|part| !part.is_object()) {
+                return Err("invalid nil provider part".into());
+            }
+        }
+    }
+    let mut restored = contents.to_vec();
+    settle(&mut restored);
+    Ok(restored)
 }
 
 // JSON objects parsed from tool-result strings used float64 numbers in Go.
@@ -255,7 +288,7 @@ pub fn legacy_contents(
                 ));
             }
             parts.push(part);
-            pending.push(function);
+            pending.push(identity(&function));
         }
         if !parts.is_empty() {
             if role == "system" {
@@ -276,20 +309,30 @@ pub fn handle_request(raw: &str) -> Result<String, String> {
         return Err("Session history request exceeds 32 MiB".into());
     }
     let value: Value = serde_json::from_str(raw).map_err(|_| "Invalid session history JSON")?;
-    if value["schema_version"] != 1 {
-        return Err("Unsupported session history protocol".into());
-    }
-    let messages = value["messages"]
-        .as_array()
-        .ok_or("Session history messages must be an array")?;
-    let prefix = text(&value["id_prefix"]);
-    let mut sequence = 0u64;
-    let contents = legacy_contents(messages, || {
-        super::validate_id(prefix)?;
-        sequence += 1;
-        Ok(format!("{prefix}_{sequence}"))
-    })?;
-    let output = serde_json::to_string(&json!({"schema_version":1,"contents":contents}))
+    let schema = value["schema_version"]
+        .as_u64()
+        .ok_or("Unsupported session history protocol")?;
+    let contents = match schema {
+        1 => {
+            let messages = value["messages"]
+                .as_array()
+                .ok_or("Session history messages must be an array")?;
+            let prefix = text(&value["id_prefix"]);
+            let mut sequence = 0u64;
+            legacy_contents(messages, || {
+                super::validate_id(prefix)?;
+                sequence += 1;
+                Ok(format!("{prefix}_{sequence}"))
+            })?
+        }
+        2 => provider_contents(
+            value["provider_contents"]
+                .as_array()
+                .ok_or("invalid native provider history")?,
+        )?,
+        _ => return Err("Unsupported session history protocol".into()),
+    };
+    let output = serde_json::to_string(&json!({"schema_version":schema,"contents":contents}))
         .map_err(|e| e.to_string())?;
     if output.len() > MAX_RESPONSE_BYTES {
         return Err("Session history response exceeds 64 MiB".into());

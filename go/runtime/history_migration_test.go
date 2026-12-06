@@ -125,6 +125,67 @@ func TestHistoryDedicatedHelperDiscoveryAndErrorContract(t *testing.T) {
 	}
 }
 
+func TestNativeHistoryMatchesRetainedSDKOracle(t *testing.T) {
+	t.Setenv("ARIA_NATIVE_BINARY", locateRealNativeBinary(t))
+	fixtures := []string{
+		`null`, `[]`, `[null]`, `[{}]`, `[true]`,
+		`[{"role":"user","parts":null}]`, `[{"role":"model","parts":[null]}]`,
+		`[{"role":"assistant","parts":[]}]`, `[{"role":"user","parts":false}]`,
+		`[{"role":"user","parts":[{"text":"你好","future":{"opaque":true}}]}]`,
+		`[{"role":"model","parts":[{"thoughtSignature":"c2lnbmVk","functionCall":{"name":"write_file","id":"pending","args":{"path":"never.txt"}}}]}]`,
+		`[{"role":"model","parts":[{"functionCall":{"name":"read_file"}}]},{"role":"user","parts":[{"functionResponse":{"name":"read_file","id":"any","response":{"ok":true}}}]}]`,
+		`[{"role":"model","parts":[{"functionCall":{}}]}]`,
+		`[{"role":"model","parts":[{"functionCall":{"name":"read_file","id":"same"}},{"functionCall":{"name":"read_file","id":"same"}}]},{"role":"user","parts":[{"functionResponse":{"name":"read_file","id":"same","response":{"ok":true}}}]}]`,
+		`[{"role":"model","parts":[{"functionCall":{"name":"same","id":"x"},"functionResponse":{"name":"same","id":"x","response":{"ok":true}}}]}]`,
+		`[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"aW1hZ2U="}}]}]`,
+		`[{"role":"model","parts":[{"thoughtSignature":"?"}]}]`, `{broken`,
+	}
+	for i, input := range fixtures {
+		t.Run(fmt.Sprintf("cache_%02d", i), func(t *testing.T) {
+			raw := json.RawMessage(input)
+			want, wantErr := oracleProviderContents(raw)
+			got, err := sessionContents(snapshot{ProviderContents: raw})
+			if wantErr != nil {
+				if err == nil || err.Error() != wantErr.Error() {
+					t.Fatalf("got %v, want %v", err, wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, _ := json.Marshal(got)
+			b, _ := json.Marshal(want)
+			if string(a) != string(b) {
+				t.Fatalf("cache differs:\n got %s\nwant %s", a, b)
+			}
+			if string(raw) != input {
+				t.Fatal("saved cache mutated")
+			}
+		})
+	}
+}
+
+func TestNativeHistoryRejectsLegacyOnlyConverterAndKeepsEmptyCachesLocal(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", self)
+	t.Setenv("ARIA_HISTORY_FIXTURE", "legacy")
+	_, err = sessionContents(snapshot{ProviderContents: json.RawMessage(`[{"role":"user","parts":[{"text":"saved"}]}]`)})
+	if err == nil {
+		t.Fatal("legacy-only converter accepted for native cache")
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", filepath.Join(t.TempDir(), "missing"))
+	for _, raw := range []string{`null`, `[]`} {
+		_, err := sessionContents(snapshot{ProviderContents: json.RawMessage(raw)})
+		if err != nil {
+			t.Fatal("empty cache required a converter", err)
+		}
+	}
+}
+
 func fakeHistoryConverter() int {
 	switch os.Getenv("ARIA_HISTORY_FIXTURE") {
 	case "wait":
@@ -137,6 +198,8 @@ func fakeHistoryConverter() int {
 		_, _ = os.Stdout.WriteString(`{"schema_version":1,"contents":[null]}`)
 	case "schema":
 		_, _ = os.Stdout.WriteString(`{"schema_version":2,"contents":[]}`)
+	case "legacy":
+		_, _ = os.Stdout.WriteString(`{"schema_version":1,"contents":[{"role":"user","parts":[{"text":"wrong cache"}]}]}`)
 	default:
 		_, _ = os.Stdout.WriteString(`{"schema_version":1,"contents":null}`)
 	}

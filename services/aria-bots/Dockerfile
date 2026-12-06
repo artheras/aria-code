@@ -13,7 +13,7 @@ RUN go mod download
 COPY go/runtime/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /aria-runtime .
 
-# Legacy session conversion is a shared Rust library, hosted by a small stdio
+# Saved session conversion is a shared Rust library, hosted by a small stdio
 # binary here rather than bringing the interactive TUI into the bot image.
 FROM rust:1.88-bookworm AS session-history
 WORKDIR /src/rust

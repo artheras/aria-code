@@ -90,5 +90,5 @@ questions with the financial-service tools.
 
 The container carries the Go runtime and a small `aria-session-history` Rust
 helper for legacy saved conversations. The helper uses the same `aria-session`
-library as the native CLI. Restoring legacy history needs no external conversion
+library as the native CLI. Restoring legacy or cached history needs no external conversion
 service; tools in saved history are not replayed.
