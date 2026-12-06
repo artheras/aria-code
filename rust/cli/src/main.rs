@@ -1859,6 +1859,13 @@ fn run(options: Options) -> Result<i32, String> {
             let report = engine::ollama::probe_ollama(&ollama_url, Duration::from_secs(5));
             let (cloud_ok, cloud_ms, cloud_err) =
                 engine::cloud::probe_arthera_backend(Duration::from_secs(3));
+            let (provider, model) = engine::doctor::saved_provider_model();
+            let route = engine::doctor::assess_default_route(
+                &provider,
+                &model,
+                engine::doctor::google_auth_present(),
+                report.ok,
+            );
             println!(
                 "{}",
                 json!({
@@ -1868,6 +1875,13 @@ fn run(options: Options) -> Result<i32, String> {
                     "latency_ms": report.latency_ms,
                     "models": report.models,
                     "error": report.error,
+                    "default_route": {
+                        "provider": provider,
+                        "model": model,
+                        "ok": route.status == engine::doctor::CheckStatus::Ok,
+                        "detail": route.detail,
+                        "suggestion": route.suggestion,
+                    },
                     "arthera_backend": {
                         "url": engine::cloud::CloudProvider::arthera_base_url(),
                         "ok": cloud_ok,
@@ -1876,7 +1890,11 @@ fn run(options: Options) -> Result<i32, String> {
                     }
                 })
             );
-            Ok(if report.ok { 0 } else { 1 })
+            Ok(if route.status == engine::doctor::CheckStatus::Ok {
+                0
+            } else {
+                1
+            })
         }
         Mode::McpTools { program, args } => {
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();

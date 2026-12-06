@@ -128,9 +128,13 @@ OpenAI 兼容端点接入，例如 vLLM、LiteLLM、OpenRouter 和公司网关�
 /models gcp
 /models ollama
 /model gcp <Google模型ID>
-/model ollama <已安装模型名称>
+/model qwen2.5-coder:7b
+/model ollama/qwen2.5-coder:7b
+/model ollama qwen2.5-coder:7b
 /health
 ```
+
+`aria-code --local` 只走 Ollama，不会请求 Google。省略 `--model` 时，若已保存的模型为空或是 Google 模型（例如 `gemini-3.8-flash`），会改用 `qwen2.5-coder:7b`；已保存的非 Google 模型会保留。模型标签必须和本机已安装的名称一致。
 
 模型与服务一起持久化，后续消息使用新服务，原会话历史保留。
 模型列表和健康检查不调用生成接口；选择成功表示配置已保存，不能代替推理验证。

@@ -584,6 +584,9 @@ impl App {
                     if history_reset && !text("history_notice").is_empty() {
                         self.add("output", &limited(text("history_notice")), false);
                     }
+                    if !text("startup_notice").is_empty() {
+                        self.add("system", &limited(text("startup_notice")), false);
+                    }
                     self.status = self.tr("Ready", "就绪").into();
                 }
                 self.ready = true;

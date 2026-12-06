@@ -139,6 +139,60 @@ func TestProvidersListsThePresets(t *testing.T) {
 	}
 }
 
+func TestLocalWithoutModelDoesNotStayOnVertex(t *testing.T) {
+	for _, key := range []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_API_KEY", "GEMINI_API_KEY", "K_SERVICE", "GCE_METADATA_HOST"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("CLOUDSDK_CONFIG", t.TempDir())
+	for _, start := range []config{
+		{},
+		{"local_provider": "google", "model": "gemini-3.8-flash", "use_vertexai": true},
+		{"model": "google/gemini-3.8-flash"},
+	} {
+		cfg := config{}
+		for k, v := range start {
+			cfg[k] = v
+		}
+		if err := applyRuntimeOptionOverrides(cfg, appOptions{local: true}); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.text("local_provider", "") != "ollama" || cfg.text("model", "") != "qwen2.5-coder:7b" || cfg["use_vertexai"] == true {
+			t.Fatalf("local flag left a cloud route in place: %v", cfg)
+		}
+		if providerName(cfg) != "ollama" || routeAuthProblem(cfg) != "" {
+			t.Fatalf("local flag still reports %s (%s)", providerName(cfg), routeAuthProblem(cfg))
+		}
+		if _, err := modelProviderFor(cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := config{"local_provider": "ollama", "model": "qwen2.5:7b"}
+	if err := applyRuntimeOptionOverrides(kept, appOptions{local: true}); err != nil || kept.text("model", "") != "qwen2.5:7b" {
+		t.Fatal(kept, err)
+	}
+}
+
+func TestLocalFlagPersistsTheOllamaRoute(t *testing.T) {
+	for _, key := range []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_API_KEY", "GEMINI_API_KEY", "K_SERVICE", "GCE_METADATA_HOST"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("CLOUDSDK_CONFIG", t.TempDir())
+	root := t.TempDir()
+	if err := atomicJSON(filepath.Join(root, "config.json"), config{"local_provider": "google", "model": "gemini-3.8-flash", "use_vertexai": true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newServer(appOptions{root: root, workspace: t.TempDir(), local: true, noninteractive: true}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := loadConfig(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.text("local_provider", "") != "ollama" || saved.text("model", "") != "qwen2.5-coder:7b" || saved["use_vertexai"] == true {
+		t.Fatalf("local flag did not stick: %v", saved)
+	}
+}
+
 func TestRuntimeOptionOverridesAndSaveUsage(t *testing.T) {
 	cfg := config{"local_provider": "google", "model": "gemini-2.5-pro"}
 	applyRuntimeOptionOverrides(cfg, appOptions{

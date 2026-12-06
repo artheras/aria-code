@@ -102,12 +102,22 @@ aria update --rollback   # macOS/Linux 独立安装：离线恢复上一个受�
 
 macOS/Linux 独立安装的更新器会保留中断下载；GitHub 下载失败时，可自动尝试同版本的官方 npm 平台包并校验完整性。用 `aria health --model --tools --json` 可验证当前模型的文本输出和工具调用。详见[更新、恢复及模型诊断](docs/update-and-model-diagnostics.md)。
 
-使用本地模型时，先安装 [Ollama](https://ollama.com/download)，拉取一个编码模型，再以仅本地模式启动：
+使用本地模型时，先安装 [Ollama](https://ollama.com/download)，拉取一个编码模型，再以仅本地模式启动。`--local` 只连接 Ollama，不会请求 Google；即使没有写 `--model`，也不会继续使用先前保存的 Google 模型。未指定模型时，若当前没有已保存的非 Google 模型，则使用 `qwen2.5-coder:7b`。
 
 ```bash
 ollama pull qwen2.5-coder:7b
 aria-code --local
 ```
+
+进入会话后，用你拉取的模型标签切换。下面三条命令选择同一个本地模型：
+
+```text
+/model qwen2.5-coder:7b
+/model ollama/qwen2.5-coder:7b
+/model ollama qwen2.5-coder:7b
+```
+
+`/doctor` 和 `aria health` 会指出默认模型没有可用凭据，并给出上面的本地路径。全新安装不会停在一条原始的 Google 凭据错误上。
 
 也可以在现有项目中执行单次任务：
 

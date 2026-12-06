@@ -12,6 +12,26 @@ import (
 	"google.golang.org/genai"
 )
 
+func TestFreshInstallDoesNotTreatMissingKeyAsVertex(t *testing.T) {
+	for _, key := range []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_CLOUD_LOCATION", "K_SERVICE", "GCE_METADATA_HOST"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("CLOUDSDK_CONFIG", t.TempDir())
+	if c := googleClientConfig(config{}); c.Backend != genai.BackendGeminiAPI {
+		t.Fatal("empty credentials must not select Vertex", c.Backend)
+	}
+	_, err := googleHTTPOptions(context.Background(), config{})
+	if err == nil || strings.Contains(err.Error(), "could not find default credentials") || !strings.Contains(err.Error(), "aria-code --local") || !strings.Contains(err.Error(), "/model qwen2.5-coder:7b") {
+		t.Fatal(err)
+	}
+	if msg := routeAuthProblem(config{}); msg == "" || strings.Contains(msg, "could not find default credentials") || !strings.Contains(msg, "ollama pull qwen2.5-coder:7b") {
+		t.Fatal(msg)
+	}
+	if msg := routeAuthProblem(config{"api_key": "test-key"}); msg != "" {
+		t.Fatal(msg)
+	}
+}
+
 func TestGoogleBackendSelectionKeepsExplicitSettingsAndEnvironment(t *testing.T) {
 	for _, key := range []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_CLOUD_LOCATION"} {
 		t.Setenv(key, "")
