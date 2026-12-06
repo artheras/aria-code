@@ -7,12 +7,44 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"google.golang.org/genai"
 )
+
+func findSessionHistoryBinaryInDir(dir string) string {
+	name := "aria-session-history"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(dir, name)
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		return path
+	}
+	return ""
+}
+
+func sessionHistoryBinary() string {
+	if strings.TrimSpace(os.Getenv("ARIA_NATIVE_BINARY")) != "" {
+		return sessionExportBinary()
+	}
+	if exe, err := os.Executable(); err == nil {
+		for _, dir := range []string{filepath.Dir(exe), filepath.Join(filepath.Dir(exe), "_internal")} {
+			if bin := findSessionHistoryBinaryInDir(dir); bin != "" {
+				return bin
+			}
+		}
+	}
+	if bin, err := exec.LookPath("aria-session-history"); err == nil {
+		return bin
+	}
+	return sessionExportBinary()
+}
 
 func legacyContents(messages []message) ([]*genai.Content, error) {
 	return legacyContentsContext(context.Background(), messages)
@@ -25,7 +57,7 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 	if len(messages) == 0 {
 		return []*genai.Content{}, nil
 	}
-	bin := sessionExportBinary()
+	bin := sessionHistoryBinary()
 	if bin == "" {
 		return nil, errors.New("aria-native session history converter is unavailable")
 	}
@@ -49,10 +81,17 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 			}
 		}
 	}
+	return invokeHistoryConverter(ctx, bin, 1, map[string]any{"schema_version": 1, "messages": messages, "id_prefix": prefix})
+}
+
+func invokeHistoryConverter(ctx context.Context, bin string, schema int, payload map[string]any) ([]*genai.Content, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var encoded bytes.Buffer
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(map[string]any{"schema_version": 1, "messages": messages, "id_prefix": prefix}); err != nil {
+	if err := encoder.Encode(payload); err != nil {
 		return nil, err
 	}
 	request := encoded.Bytes()
@@ -75,8 +114,10 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 	}
 	if err != nil {
 		detail := strings.TrimSpace(stderr.buffer.String())
-		if strings.HasPrefix(detail, "aria-native: ") && len(detail) < 512 {
-			return nil, errors.New(strings.TrimPrefix(detail, "aria-native: "))
+		for _, prefix := range []string{"aria-native: ", "aria-session-history: "} {
+			if strings.HasPrefix(detail, prefix) && len(detail) < 512 {
+				return nil, errors.New(strings.TrimPrefix(detail, prefix))
+			}
 		}
 		return nil, errors.New("aria-native session history conversion failed")
 	}
@@ -84,7 +125,7 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 		SchemaVersion int              `json:"schema_version"`
 		Contents      []*genai.Content `json:"contents"`
 	}
-	if json.Unmarshal(stdout.buffer.Bytes(), &result) != nil || result.SchemaVersion != 1 || result.Contents == nil {
+	if json.Unmarshal(stdout.buffer.Bytes(), &result) != nil || result.SchemaVersion != schema || result.Contents == nil {
 		return nil, errors.New("Invalid aria-native session history response")
 	}
 	for _, content := range result.Contents {

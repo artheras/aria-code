@@ -232,3 +232,21 @@ func oracleHistorySettle(contents []*genai.Content) []*genai.Content {
 	}
 	return contents
 }
+
+func oracleProviderContents(raw json.RawMessage) ([]*genai.Content, error) {
+	var contents []*genai.Content
+	if err := json.Unmarshal(raw, &contents); err != nil {
+		return nil, errors.New("invalid native provider history")
+	}
+	for _, content := range contents {
+		if content == nil || (content.Role != "user" && content.Role != "model") {
+			return nil, errors.New("invalid provider content role")
+		}
+		for _, part := range content.Parts {
+			if part == nil {
+				return nil, errors.New("invalid nil provider part")
+			}
+		}
+	}
+	return oracleHistorySettle(contents), nil
+}
