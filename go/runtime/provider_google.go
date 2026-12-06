@@ -46,9 +46,35 @@ func supportedGoogleProvider(name string) bool {
 	}
 	return false
 }
+func googleAPIKey(c config) string {
+	return first(c.text("api_key", ""), c.text("gemini_key", ""), os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY"))
+}
+
+// modelAuthGuide is the first-run message when the default Google route cannot
+// authenticate. It names the next step and does not pass through the Google
+// auth library's Application Default Credentials text.
+func modelAuthGuide() error {
+	return errors.New("Aria Code has no usable credentials for the default Google model (gemini-3.8-flash). Set GEMINI_API_KEY, or configure Vertex AI with a Google Cloud project and Application Default Credentials (`gcloud auth application-default login` and GOOGLE_CLOUD_PROJECT). To stay local instead: install Ollama, run `ollama pull qwen2.5-coder:7b`, start with `aria-code --local`, then select it with `/model qwen2.5-coder:7b` or `/model ollama/qwen2.5-coder:7b`.")
+}
+
+// gcloudLoginPresent reports a local gcloud user login without reading tokens.
+func gcloudLoginPresent() bool {
+	identity, err := readCloudIdentity(cloudFolder())
+	if err != nil || strings.TrimSpace(identity.account) == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(identity.folder, "credentials.db"))
+	return err == nil && info.Size() > 0 && info.Size() < 32<<20
+}
+
 func googleClientConfig(c config) *genai.ClientConfig {
-	key := first(c.text("api_key", ""), c.text("gemini_key", ""), os.Getenv("GEMINI_API_KEY"), os.Getenv("GOOGLE_API_KEY"))
-	vertex := key == "" || os.Getenv("GOOGLE_CLOUD_PROJECT") != "" || os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") != ""
+	key := googleAPIKey(c)
+	// An empty key is not a request to use Vertex. Vertex is selected only
+	// when the user asked for it or a Cloud project / login is already present.
+	vertex := os.Getenv("GOOGLE_CLOUD_PROJECT") != "" || os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") != "" || c.text("gcp_project", "") != ""
+	if key == "" && (hasDefaultCredentials() || gcloudLoginPresent()) {
+		vertex = true
+	}
 	backend := strings.ToLower(c.text("local_provider", "google"))
 	if backend == "vertexai" || backend == "vertex-ai" || backend == "google-genai" {
 		vertex = true
@@ -66,6 +92,34 @@ func googleClientConfig(c config) *genai.ClientConfig {
 	return &genai.ClientConfig{Backend: genai.BackendVertexAI,
 		Project:  first(os.Getenv("GOOGLE_CLOUD_PROJECT"), c.text("gcp_project", "")),
 		Location: first(os.Getenv("GOOGLE_CLOUD_LOCATION"), c.text("gcp_location", ""), "global")}
+}
+
+// routeAuthProblem is set when the selected provider cannot authenticate.
+// Local providers are not a missing-credential failure.
+func routeAuthProblem(c config) string {
+	name := strings.ToLower(providerName(c))
+	switch name {
+	case "ollama", "lmstudio", "vllm", "llamacpp":
+		return ""
+	}
+	if supportedGoogleProvider(name) || name == "google" {
+		options := googleClientConfig(c)
+		if options.Backend == genai.BackendGeminiAPI {
+			if strings.TrimSpace(options.APIKey) == "" {
+				return modelAuthGuide().Error()
+			}
+			return ""
+		}
+		if hasDefaultCredentials() || gcloudLoginPresent() || strings.TrimSpace(options.APIKey) != "" {
+			return ""
+		}
+		return modelAuthGuide().Error()
+	}
+	spec, err := declaredProviderFor(c)
+	if err == nil && spec != nil && spec.EnvKey != "" && spec.Auth == nil && strings.TrimSpace(os.Getenv(spec.EnvKey)) == "" {
+		return spec.missingKeyHint()
+	}
+	return ""
 }
 func (p *googleProvider) getClient(ctx context.Context) (*genai.Client, error) {
 	p.mu.Lock()
@@ -102,6 +156,9 @@ func (p *googleProvider) getClient(ctx context.Context) (*genai.Client, error) {
 // Completions route. Tokens are refreshed by the auth library on every request.
 func googleHTTPOptions(ctx context.Context, cfg config) (*genai.ClientConfig, error) {
 	options := googleClientConfig(cfg)
+	if options.Backend != genai.BackendVertexAI && strings.TrimSpace(options.APIKey) == "" {
+		return nil, modelAuthGuide()
+	}
 	transport := nativeTransport()
 	authClient := &http.Client{Timeout: 20 * time.Second, Transport: transport}
 	if options.Backend == genai.BackendVertexAI {
@@ -109,22 +166,27 @@ func googleHTTPOptions(ctx context.Context, cfg config) (*genai.ClientConfig, er
 		if options.Project == "" {
 			options.Project = identity.project
 		}
-		// A custom CLOUDSDK_CONFIG ADC file is also an explicit identity.
-		if path := filepath.Join(cloudFolder(), "application_default_credentials.json"); os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") == "" {
-			if _, err := os.Stat(path); err == nil {
-				creds, err := credentials.DetectDefault(&credentials.DetectOptions{CredentialsFile: path, Scopes: []string{cloudScope}, Client: authClient})
+		if strings.TrimSpace(options.APIKey) == "" && !hasDefaultCredentials() && !gcloudLoginPresent() {
+			return nil, modelAuthGuide()
+		}
+		if strings.TrimSpace(options.APIKey) == "" {
+			// A custom CLOUDSDK_CONFIG ADC file is also an explicit identity.
+			if path := filepath.Join(cloudFolder(), "application_default_credentials.json"); os.Getenv("GOOGLE_APPLICATION_CREDENTIALS") == "" {
+				if _, err := os.Stat(path); err == nil {
+					creds, err := credentials.DetectDefault(&credentials.DetectOptions{CredentialsFile: path, Scopes: []string{cloudScope}, Client: authClient})
+					if err != nil {
+						return nil, modelAuthGuide()
+					}
+					options.Credentials = creds
+				}
+			}
+			if !hasDefaultCredentials() {
+				creds, err := nativeCloudCredentials(ctx, identity)
 				if err != nil {
-					return nil, err
+					return nil, modelAuthGuide()
 				}
 				options.Credentials = creds
 			}
-		}
-		if !hasDefaultCredentials() {
-			creds, err := nativeCloudCredentials(ctx, identity)
-			if err != nil {
-				return nil, err
-			}
-			options.Credentials = creds
 		}
 	}
 	options.HTTPOptions = genai.HTTPOptions{Timeout: genai.Ptr(45 * time.Second)}
@@ -132,7 +194,7 @@ func googleHTTPOptions(ctx context.Context, cfg config) (*genai.ClientConfig, er
 		if options.Credentials == nil {
 			creds, err := credentials.DetectDefault(&credentials.DetectOptions{Scopes: []string{cloudScope}, Client: authClient})
 			if err != nil {
-				return nil, err
+				return nil, modelAuthGuide()
 			}
 			options.Credentials = creds
 		}

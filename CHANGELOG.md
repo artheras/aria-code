@@ -6,6 +6,7 @@ All notable changes to Aria Code are documented here.
 
 ## [Unreleased]
 
+- fix(first-run): a fresh install without cloud credentials explains how to set a provider or start `aria-code --local`, and `--local` no longer keeps a saved Google model on Vertex. `/doctor` and `aria health` report that unusable default route. In-session `/model qwen2.5-coder:7b`, `/model ollama/qwen2.5-coder:7b`, and `/model ollama qwen2.5-coder:7b` select the same local model.
 - feat(proxy): add `aria-native proxy` OpenAI (`/v1/chat/completions`) and Anthropic (`/v1/messages`) context-hygiene proxy with stale tool-result eviction, oversized single-output head+tail guard, real-time SSE streaming, `GET /stats`, and `--print-config claude|cursor|cline|openai|all`
 - feat(mcp-serve): add cross-platform clean-slate handoff tools (`save_context_handoff`, `get_clean_handoff`) and OAuth 2.1 PKCE (`S256`) HTTP endpoints (`/.well-known/oauth-authorization-server`, `/oauth/authorize`, `/oauth/token`)
 - feat(native): expose top-level `aria-native doctor [--json] [--network]` and expand `/eval run coding` to 11 deterministic Coding Agent regression cases

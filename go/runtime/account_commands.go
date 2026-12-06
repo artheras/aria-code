@@ -168,10 +168,12 @@ func (s *server) doctorCommand(ctx context.Context) (string, error) {
 	} else {
 		add(true, "config.json", "valid")
 	}
-	if _, err := modelProviderFor(s.cfg); err != nil {
+	if msg := routeAuthProblem(s.cfg); msg != "" {
+		add(false, "Model route", msg)
+	} else if _, err := modelProviderFor(s.cfg); err != nil {
 		add(false, "Model", err.Error())
 	} else {
-		add(true, "Model", providerName(s.cfg)+" / "+s.cfg.text("model", "gemini-3.8-flash")+" (/health tests the connection)")
+		add(true, "Model", providerName(s.cfg)+" / "+sessionModel(s.cfg)+" (/health tests the connection)")
 	}
 	if _, _, problems := providerRows(); len(problems) > 0 {
 		names := []string{}

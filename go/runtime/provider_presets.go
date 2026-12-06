@@ -58,6 +58,16 @@ const (
 	refreshWithin     = 5 * time.Minute
 )
 
+// cloudStyledModel is a Google/Vertex id, including the fresh-install default.
+// An empty model counts: the runtime would otherwise fill in gemini-3.8-flash.
+func cloudStyledModel(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" {
+		return true
+	}
+	return strings.HasPrefix(model, "google/") || strings.HasPrefix(model, "gemini-") || strings.HasPrefix(model, "gemma-")
+}
+
 func findPreset(id string) (providerPreset, bool) {
 	for _, p := range providerPresets {
 		if p.id == id {
@@ -109,6 +119,12 @@ func applyRuntimeOptionOverrides(cfg config, options appOptions) error {
 		current := strings.ToLower(strings.TrimSpace(cfg.text("local_provider", "")))
 		if options.provider == "" && (current == "" || supportedGoogleProvider(current)) {
 			cfg["local_provider"] = "ollama"
+			cfg["use_vertexai"] = false
+			// A saved or implicit Gemini id would still be sent on the local
+			// route, or keep the process on Vertex if selection failed closed.
+			if cloudStyledModel(cfg.text("model", "")) {
+				cfg["model"] = "qwen2.5-coder:7b"
+			}
 		}
 	}
 	if options.model != "" {
