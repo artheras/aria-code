@@ -104,12 +104,22 @@ For GitHub notifications, open [this repository](https://github.com/artheras/ari
 
 Native macOS/Linux updates retain interrupted transfers and can use the verified official npm platform artifact when GitHub downloads fail. For recovery and a model generation check (`aria health --model --tools --json`), see [updates and model diagnostics](docs/update-and-model-diagnostics.md).
 
-To use a local model, install [Ollama](https://ollama.com/download), pull a coding model, and start Aria in local-only mode:
+To use a local model, install [Ollama](https://ollama.com/download), pull a coding model, and start Aria in local-only mode. `--local` talks only to Ollama. It does not call Google, even when no `--model` is given and a Google model was saved earlier. With no model argument, that start uses `qwen2.5-coder:7b` unless a non-Google model is already saved.
 
 ```bash
 ollama pull qwen2.5-coder:7b
 aria-code --local
 ```
+
+Inside the session, switch to the tag you pulled. These three commands select the same local model:
+
+```text
+/model qwen2.5-coder:7b
+/model ollama/qwen2.5-coder:7b
+/model ollama qwen2.5-coder:7b
+```
+
+`/doctor` and `aria health` report when the default model has no credentials, and they name this local path. A fresh install does not stop on a raw Google credential error.
 
 Or run a single task in an existing project:
 

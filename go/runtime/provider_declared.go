@@ -442,6 +442,18 @@ func buildSingleProvider(c config) (modelProvider, error) {
 	return &openAIProvider{cfg: c, model: model, declared: spec}, nil
 }
 
+// sessionModel is the model the session reports. The Gemini fallback applies
+// only to the Google route; a local provider must not display that id.
+func sessionModel(c config) string {
+	if model := strings.TrimSpace(c.text("model", "")); model != "" {
+		return model
+	}
+	if providerName(c) == "ollama" {
+		return "qwen2.5-coder:7b"
+	}
+	return "gemini-3.8-flash"
+}
+
 // providerName is what the session reports as its provider.
 func providerName(c config) string {
 	if spec, err := declaredProviderFor(c); err == nil && spec != nil {

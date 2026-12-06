@@ -290,6 +290,9 @@ func (s *server) command(ctx context.Context, turn, text string) (string, error)
 	case "/new", "/resume":
 		return "Use the frontend session command to start or resume a session.", nil
 	case "/health":
+		if msg := routeAuthProblem(s.cfg); msg != "" {
+			return "", errors.New(msg)
+		}
 		if p, ok := s.provider.(*openAIProvider); ok {
 			if p.declared != nil {
 				names, err := declaredModels(ctx, p.declared)

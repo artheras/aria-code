@@ -44,11 +44,32 @@ func TestWhoamiAndLogout(t *testing.T) {
 	}
 }
 
+func isolateGoogleAuth(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_CLOUD_LOCATION", "K_SERVICE", "GCE_METADATA_HOST"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("CLOUDSDK_CONFIG", t.TempDir())
+}
+
 func TestDoctorReportsProblems(t *testing.T) {
+	isolateGoogleAuth(t)
 	s := approvalServer(t, config{}, appOptions{})
 	out, err := s.command(context.Background(), "t", "/doctor")
 	if err != nil || !strings.Contains(out, "✓ State directory") || !strings.Contains(out, "✓ config.json") || !strings.Contains(out, "Project instructions") {
 		t.Fatal(out, err)
+	}
+	if !strings.Contains(out, "✗ Model route") || !strings.Contains(out, "aria-code --local") || strings.Contains(out, "could not find default credentials") || !strings.Contains(out, "problem(s)") {
+		t.Fatal(out)
+	}
+	_, healthErr := s.command(context.Background(), "t", "/health")
+	if healthErr == nil || !strings.Contains(healthErr.Error(), "/model qwen2.5-coder:7b") || strings.Contains(healthErr.Error(), "could not find default credentials") {
+		t.Fatal(healthErr)
+	}
+	ready := approvalServer(t, config{"api_key": "test-key", "model": "gemini-3.8-flash"}, appOptions{})
+	readyOut, err := ready.command(context.Background(), "t", "/doctor")
+	if err != nil || strings.Contains(readyOut, "✗ Model route") {
+		t.Fatal(readyOut, err)
 	}
 	os.WriteFile(filepath.Join(s.opts.root, "mcp_servers.json"), []byte("{not json"), 0o644)
 	if out, _ := s.command(context.Background(), "t", "/doctor"); !strings.Contains(out, "✗ MCP") || !strings.Contains(out, "problem(s)") {

@@ -144,6 +144,126 @@ fn aria_home_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".arthera"))
 }
 
+pub fn model_setup_guide() -> String {
+    "Aria Code has no usable credentials for the default Google model (gemini-3.8-flash). Set GEMINI_API_KEY, or configure Vertex AI with a Google Cloud project and Application Default Credentials (`gcloud auth application-default login` and GOOGLE_CLOUD_PROJECT). To stay local instead: install Ollama, run `ollama pull qwen2.5-coder:7b`, start with `aria-code --local`, then select it with `/model qwen2.5-coder:7b` or `/model ollama/qwen2.5-coder:7b`.".into()
+}
+
+pub fn google_auth_present() -> bool {
+    for key in ["GEMINI_API_KEY", "GOOGLE_API_KEY"] {
+        if std::env::var(key)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+        {
+            return true;
+        }
+    }
+    if let Some(path) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        if Path::new(path.trim()).is_file() {
+            return true;
+        }
+    }
+    let folder = std::env::var("CLOUDSDK_CONFIG")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|home| PathBuf::from(home).join(".config").join("gcloud"))
+        });
+    let Some(folder) = folder else {
+        return false;
+    };
+    folder
+        .join("application_default_credentials.json")
+        .is_file()
+        || folder.join("credentials.db").is_file()
+}
+
+pub fn saved_provider_model() -> (String, String) {
+    let mut provider = "google".to_string();
+    let mut model = "gemini-3.8-flash".to_string();
+    let Ok(root) = crate::state::root() else {
+        return (provider, model);
+    };
+    let Ok(text) = fs::read_to_string(root.join("config.json")) else {
+        return (provider, model);
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return (provider, model);
+    };
+    if let Some(saved) = value
+        .get("local_provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        provider = saved.to_string();
+    }
+    if let Some(saved) = value
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        model = saved.to_string();
+    } else if provider.eq_ignore_ascii_case("ollama") {
+        model = "qwen2.5-coder:7b".into();
+    }
+    (provider, model)
+}
+
+pub fn assess_default_route(
+    provider: &str,
+    model: &str,
+    cloud_auth: bool,
+    ollama_ok: bool,
+) -> DoctorCheck {
+    let name = provider.trim().to_ascii_lowercase();
+    let local = matches!(
+        name.as_str(),
+        "ollama" | "local" | "lmstudio" | "vllm" | "llamacpp"
+    );
+    if local {
+        if name != "ollama" || ollama_ok {
+            return DoctorCheck {
+                name: "default_route".into(),
+                status: CheckStatus::Ok,
+                detail: format!("{provider} / {model}"),
+                suggestion: String::new(),
+            };
+        }
+        return DoctorCheck {
+            name: "default_route".into(),
+            status: CheckStatus::Err,
+            detail: format!("local model {model} is selected, but Ollama is not reachable"),
+            suggestion: "Start Ollama (`ollama serve`), run `ollama pull qwen2.5-coder:7b`, then `/model qwen2.5-coder:7b`.".into(),
+        };
+    }
+    let google = name.is_empty()
+        || matches!(
+            name.as_str(),
+            "google" | "gemini" | "vertexai" | "vertex-ai" | "gcp" | "google-genai"
+        );
+    if google && !cloud_auth {
+        return DoctorCheck {
+            name: "default_route".into(),
+            status: CheckStatus::Err,
+            detail: format!("default model {provider}/{model} has no credentials"),
+            suggestion: model_setup_guide(),
+        };
+    }
+    DoctorCheck {
+        name: "default_route".into(),
+        status: CheckStatus::Ok,
+        detail: format!("{provider} / {model}"),
+        suggestion: String::new(),
+    }
+}
+
 fn check_providers() -> DoctorCheck {
     let keys = [
         ("Anthropic", "ANTHROPIC_API_KEY"),
@@ -444,8 +564,20 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
     });
     checks.push(check_go_runtime(workspace));
 
-    // 4. Providers & MCP config
+    // 4. Providers, the default route, and MCP config
     checks.push(check_providers());
+    let (provider, model) = saved_provider_model();
+    let ollama_ok = if provider.eq_ignore_ascii_case("ollama") {
+        probe_local_ollama().status == CheckStatus::Ok
+    } else {
+        false
+    };
+    checks.push(assess_default_route(
+        &provider,
+        &model,
+        google_auth_present(),
+        ollama_ok,
+    ));
     let home = if cfg!(test) { None } else { aria_home_dir() };
     checks.push(check_mcp_config(home.as_deref()));
     if let Some(ver_check) = check_release_version_parity(workspace) {
@@ -567,16 +699,32 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let report = run_doctor(dir.path(), false);
         assert!(report.passed() >= 2);
-        assert_eq!(report.errors(), 0);
+        assert!(
+            report
+                .checks
+                .iter()
+                .filter(|c| c.status == CheckStatus::Err && c.name != "default_route")
+                .count()
+                == 0
+        );
+        assert!(report.checks.iter().any(|c| c.name == "default_route"));
         assert!(report.checks.iter().any(|c| c.name == "rust_cli"));
         assert!(report.checks.iter().any(|c| c.name == "workspace"));
         assert!(report.checks.iter().any(|c| c.name == "go_runtime"));
         assert!(report.checks.iter().any(|c| c.name == "ecosystem_mcp"));
 
         let (json_out, status) = handle_doctor_command(dir.path(), "--json", false);
-        assert_eq!(status, "completed");
+        let route_blocks = report
+            .checks
+            .iter()
+            .any(|c| c.name == "default_route" && c.status == CheckStatus::Err);
+        assert_eq!(status, if route_blocks { "failed" } else { "completed" });
         let parsed: Value = serde_json::from_str(&json_out).expect("valid json");
         assert!(parsed["checks"].as_array().is_some());
+        if route_blocks {
+            assert!(json_out.contains("aria-code --local"));
+            assert!(!json_out.contains("could not find default credentials"));
+        }
     }
 
     #[test]
@@ -594,5 +742,29 @@ mod tests {
         assert_eq!(check.name, "go_runtime");
         assert_eq!(check.status, CheckStatus::Ok);
         assert!(check.detail.contains("local binary"));
+    }
+
+    #[test]
+    fn missing_default_google_auth_is_a_setup_error_not_an_adc_dump() {
+        let check = assess_default_route("google", "gemini-3.8-flash", false, true);
+        assert_eq!(check.status, CheckStatus::Err);
+        assert!(check.detail.contains("gemini-3.8-flash"));
+        assert!(check.suggestion.contains("aria-code --local"));
+        assert!(check.suggestion.contains("/model qwen2.5-coder:7b"));
+        assert!(!check
+            .suggestion
+            .contains("could not find default credentials"));
+        assert_eq!(
+            assess_default_route("google", "gemini-3.8-flash", true, false).status,
+            CheckStatus::Ok
+        );
+        assert_eq!(
+            assess_default_route("ollama", "qwen2.5-coder:7b", false, true).status,
+            CheckStatus::Ok
+        );
+        assert_eq!(
+            assess_default_route("ollama", "qwen2.5-coder:7b", false, false).status,
+            CheckStatus::Err
+        );
     }
 }

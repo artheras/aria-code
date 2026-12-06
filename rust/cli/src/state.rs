@@ -1,4 +1,6 @@
-//! Native, read-only access to the same stored user state as Python Aria.
+//! Native access to the same stored user state as the Aria Code runtime.
+//! Reads stay bounded. `save_model_route` is the one merge that records a
+//! provider and model the user just selected.
 use serde_json::{json, Map, Value};
 use std::{
     env,
@@ -58,6 +60,34 @@ pub fn paths() -> Result<Value, String> {
         "user_output_root":output,"user_generated_dir":output.join("generated"),
         "user_projects_dir":output.join("projects")}),
     )
+}
+
+/// Merge the selected provider and model into the user config.
+/// Other saved settings stay in place. Invalid existing JSON is left untouched.
+pub fn save_model_route(provider: &str, model: &str) -> Result<(), String> {
+    let provider = provider.trim();
+    let model = model.trim();
+    if provider.is_empty() || model.is_empty() || provider.len() > 64 || model.len() > 512 {
+        return Err("provider and model must be short non-empty ids".into());
+    }
+    let root = root()?;
+    std::fs::create_dir_all(&root).map_err(|e| format!("State directory: {e}"))?;
+    let path = root.join("config.json");
+    let mut cfg: Map<String, Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|value: Value| value.as_object().cloned())
+        .unwrap_or_default();
+    cfg.insert("local_provider".into(), json!(provider));
+    cfg.insert("model".into(), json!(model));
+    if provider.eq_ignore_ascii_case("ollama") {
+        cfg.insert("use_vertexai".into(), Value::Bool(false));
+    }
+    let body = serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?;
+    if body.len() as u64 > MAX_STATE {
+        return Err("State file exceeds size limit".into());
+    }
+    std::fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn read_text(path: &Path, max: u64) -> Result<String, String> {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,13 @@ func newServer(options appOptions, out io.Writer) (*server, error) {
 	if err := applyRuntimeOptionOverrides(cfg, options); err != nil {
 		return nil, err
 	}
+	// --local is the documented setup step. Keep the Ollama route for the
+	// next start and for `aria health`, which reads the saved config.
+	if options.local && providerName(cfg) == "ollama" {
+		if err := atomicJSON(filepath.Join(options.root, "config.json"), cfg); err != nil {
+			return nil, err
+		}
+	}
 	// Google and the Ollama shortcut are built in; others are user-declared
 	// (provider_declared.go). Checked before any state is touched.
 	provider, err := modelProviderFor(cfg)
@@ -166,7 +174,10 @@ func (s *server) state(kind string) error {
 	if s.scope.readOnly {
 		permission = "read-only"
 	}
-	fields := map[string]any{"session_id": s.snap.ID, "model": s.cfg.text("model", "gemini-3.8-flash"), "provider": providerName(s.cfg), "version": version, "workspace": s.scope.workspace, "permission": permission, "network": s.cfg.boolean("network_enabled", true), "ui_lang": s.cfg.text("ui_lang", "en"), "ui_theme": "dark", "messages": displayMessages(s.snap.Messages), "commands": nativeCommands(), "commands_info": commandInfoList(s.cfg.text("ui_lang", "en"))}
+	fields := map[string]any{"session_id": s.snap.ID, "model": sessionModel(s.cfg), "provider": providerName(s.cfg), "version": version, "workspace": s.scope.workspace, "permission": permission, "network": s.cfg.boolean("network_enabled", true), "ui_lang": s.cfg.text("ui_lang", "en"), "ui_theme": "dark", "messages": displayMessages(s.snap.Messages), "commands": nativeCommands(), "commands_info": commandInfoList(s.cfg.text("ui_lang", "en"))}
+	if notice := routeAuthProblem(s.cfg); notice != "" {
+		fields["startup_notice"] = notice
+	}
 	theme := strings.ToLower(os.Getenv("ARIA_THEME"))
 	if theme != "light" && theme != "dark" {
 		theme = s.cfg.text("ui_theme", "auto")
