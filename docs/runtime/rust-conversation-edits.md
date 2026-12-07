@@ -45,12 +45,13 @@ in a per-token or per-tool live loop.
 
 ## Verification
 
-Frozen Go command algorithms remain test-only oracles for empty histories,
-signed/pending calls, duplicate prompt boundaries, legacy reconstruction,
-attachment prompts, metadata and Unicode titles. Failure tests check all three
-commands against missing, old, malformed and stalled helpers, preserving both
-live state and session-file bytes. Checkpoint tests verify `/rewind both` on
-helper failure and success. A real application process forks, undoes and
-regenerates a saved signed session against a loopback model fixture, asserting
-that only regen requests a model and no historical tool is replayed. The bot
-image smoke also exercises schema 4 through its standalone helper.
+Rust contract tests cover empty histories, signed/pending calls, legacy
+reconstruction, attachment prompts, metadata and Unicode titles. Go host tests
+commit validated Rust plans for undo/regen/fork and check all three commands
+against missing, old, malformed and stalled helpers, preserving both live state
+and session-file bytes. Checkpoint tests verify `/rewind both` on helper failure
+and success. A real application process forks, undoes and regenerates a saved
+signed session against a loopback model fixture, asserting that only regen
+requests a model and no historical tool is replayed. The bot image smoke also
+exercises schema 4 through its standalone helper. The former Go plan algorithms
+are no longer retained as test oracles.
