@@ -4,6 +4,71 @@ All notable changes to Aria Code are documented here.
 
 ---
 
+## [0.171.0] — 2026-12-07
+
+- Guides first-run cloud auth and keeps --local on Ollama; migrates undo/regen/fork plans to Rust and removes leftover Go oracles.
+- feat(session): remove leftover Go session oracles after Rust ownership (#500)
+- feat(session): migrate undo regen and fork plans to Rust (#499)
+- fix(first-run): guide missing cloud auth and keep --local on Ollama (#498)
+- feat(session): migrate external conversation import decoding to Rust (#497)
+- Feat/rust session history (#496)
+- feat(session): migrate cached history recovery to Rust and bundle bot helper (#495)
+- feat(session): migrate legacy history conversion from Go to Rust (#494)
+- refactor(scripts): group maintainer tools and isolate prototype artwork (#493)
+- refactor(repo): group deployment configs and runtime documentation (#492)
+- fix(chat): bind native background events to their producer turn (#491)
+- feat(execution): inspect live journal ownership through OS locks (#490)
+- feat(execution): checkpoint native tool batches for interruption inspection (#489)
+- fix(agent): honor cancellation across native cloud tool loops (#488)
+- fix(execution): stop native tool batches after cancellation (#487)
+- refactor(protocol): share application wire contracts across native clients (#486)
+- Unify Rust agent core, session contracts and reliable local state (#485)
+- refactor(session): migrate Go export formats into a shared Rust library (#481)
+- Feat/rust ssot risk card (#480)
+- Feat/rust ssot impact report line (#479)
+- refactor(review): migrate buildCodeReview prompt builder to aria-nati… (#476)
+- ci(native): set GOTOOLCHAIN=local to prevent proxy.golang.org toolchain download timeouts (#478)
+- ci(native): pin frozen-resources macOS runner to macos-15 (#477)
+- refactor(risk): migrate riskCard formatting to aria-native risk (#475)
+- refactor(contract): migrate ChangeContract.Render and PromptBlock to aria-native (#474)
+- refactor(models): migrate chat filtering, natural sort, and presets to aria-native (#473)
+- feat(runtime): validate PIT timestamps, batch option pricing and skill discovery (#472)
+- refactor(delivery): migrate symbol_labels formatting to rust/graph (#471)
+- refactor(diagnostics): migrate formatDiagnostics to aria-native diagnostics (#469)
+- refactor(review): migrate renderCodeReview to aria-native review-parse (#470)
+- refactor(delivery): migrate DeliveryReport.Render to rust/graph via aria-native (#468)
+- refactor(graph): migrate project summary and impact rendering to rust/graph (#467)
+- refactor(review): migrate review gate parsing, formatting, and prompt builder to aria-native (#466)
+- Delete assets/icons directory
+- refactor(acceptance): migrate report formatting and JSONC stripping to aria-native (#465)
+- refactor(review): migrate diff slicing and review JSON parsing to aria-native (#464)
+- refactor(delivery): migrate line_diff and diff_stats to rust/graph via aria-native (#463)
+- Feat/rust ssot contract and baseline (#462)
+- Feat/rust ssot delivery risk (#461)
+- Feat/rust ssot verify diagnostics (#460)
+- Feat/quant tools rust ssot (#459)
+- Feat/rust ssot delivery risk (#458)
+- Feat/quant tools rust ssot (#457)
+- feat(quant,runtime): bridge priceOptionTool to Rust aria-quant SSOT (#456)
+- Feat/editorial docs UI (#455)
+- Create CNAME
+- Delete CNAME
+- Create CNAME
+- Delete CNAME
+- Create CNAME
+- feat(compact,checkpoints): align restore_checkpoint b64 & auto_compac… (#454)
+- feat(runtime): discover sibling aria-native binary beside aria-runtime (#453)
+- feat(graph,runtime): add aria-native index impact SSOT and bridge aut… (#452)
+- chore(runtime): replace custom itoa helper with strconv.Itoa (#451)
+- ci,test: add workflow concurrency cancellation and real aria-native review E2E check (#450)
+- feat(skills,runtime): support ARIA_SKILLS_PATH and skill-policy.json in Rust and bridge Go findSkill to aria-native SSOT (#449)
+- Feat/seo and package discoverability (#448)
+- feat(cli,runtime): expose aria-native review subcommand and bridge deterministic findings to Go (#447)
+- fix(bots): align logistics_builtin output fields with channels digest (#446)
+- test(runtime): harden capUTF8 and add mcp_verify unit tests (#444)
+- test(runtime): add real Go-to-Rust aria-native SSOT end-to-end bridge test (#445)
+- …and 69 more commits
+
 ## [Unreleased]
 
 - feat(session): remove leftover Go session oracles now that Rust owns export, history conversion, external import and undo/regen/fork plans; Go keeps host commits, IDs, model calls, checkpoints and persistence, with bridge failure and success tests
