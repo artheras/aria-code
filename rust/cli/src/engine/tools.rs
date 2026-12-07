@@ -475,6 +475,81 @@ pub fn write_file(
     }))
 }
 
+fn line_spans(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut spans = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            let line = text[start..idx]
+                .strip_suffix('\r')
+                .unwrap_or(&text[start..idx]);
+            spans.push((start, idx, line));
+            start = idx + 1;
+        }
+    }
+    if start < text.len() {
+        let line = text[start..].strip_suffix('\r').unwrap_or(&text[start..]);
+        spans.push((start, text.len(), line));
+    }
+    spans
+}
+
+/// Replace `old_text` in `content` using exact matching first, and if zero exact
+/// matches exist, fall back to a unique line-by-line `trim_end()` match.
+fn replace_unique_or_trimmed_lines(
+    content: &str,
+    old_text: &str,
+    new_text: &str,
+    rel: &str,
+) -> Result<String, String> {
+    let matches = match_count(content, old_text);
+    if matches > 1 {
+        return Err(format!(
+            "old_string matched {matches} times in {rel}; include more surrounding context, or set replace_all"
+        ));
+    }
+    if matches == 1 {
+        return Ok(content.replacen(old_text, new_text, 1));
+    }
+    let needle_lines: Vec<&str> = old_text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l).trim_end())
+        .collect();
+    if needle_lines.is_empty() {
+        return Err("Target text not found in file".into());
+    }
+    let spans = line_spans(content);
+    if spans.len() < needle_lines.len() {
+        return Err("Target text not found in file".into());
+    }
+    let mut hit_ranges = Vec::new();
+    for i in 0..=(spans.len() - needle_lines.len()) {
+        let window = &spans[i..i + needle_lines.len()];
+        if window
+            .iter()
+            .zip(needle_lines.iter())
+            .all(|((_, _, line), needle)| line.trim_end() == *needle)
+        {
+            hit_ranges.push((window[0].0, window[window.len() - 1].1));
+        }
+    }
+    match hit_ranges.len() {
+        0 => Err("Target text not found in file".into()),
+        1 => {
+            let (start, end) = hit_ranges[0];
+            let mut out = String::with_capacity(content.len() + new_text.len());
+            out.push_str(&content[..start]);
+            out.push_str(new_text);
+            out.push_str(&content[end..]);
+            Ok(out)
+        }
+        n => Err(format!(
+            "old_string matched {n} times (ignoring trailing whitespace) in {rel}; include more surrounding context"
+        )),
+    }
+}
+
 pub fn edit_file(
     workspace: &Path,
     rel: &str,
@@ -491,25 +566,23 @@ pub fn edit_file(
     }
     let path = resolve_workspace_path(workspace, rel)?;
     let content = fs::read_to_string(&path).map_err(|e| format!("Read failed: {e}"))?;
-    let matches = match_count(&content, old_text);
-    if matches == 0 {
-        return Err("Target text not found in file".into());
-    }
-    if matches > 1 && !replace_all {
-        return Err(format!(
-            "old_string matched {matches} times in {rel}; include more surrounding context, or set replace_all"
-        ));
-    }
-    let updated = if replace_all {
-        content.replace(old_text, new_text)
+    let (updated, count) = if replace_all {
+        let matches = match_count(&content, old_text);
+        if matches == 0 {
+            return Err("Target text not found in file".into());
+        }
+        (content.replace(old_text, new_text), matches)
     } else {
-        content.replacen(old_text, new_text, 1)
+        (
+            replace_unique_or_trimmed_lines(&content, old_text, new_text, rel)?,
+            1,
+        )
     };
     save_checkpoint(workspace, &path, rel);
     fs::write(&path, &updated).map_err(|e| format!("Write failed: {e}"))?;
     Ok(json!({
         "message": format!("Updated {rel}"),
-        "replacements": if replace_all { matches } else { 1 },
+        "replacements": count,
         "diff": change_preview(&content, &updated),
     }))
 }
@@ -534,18 +607,8 @@ pub fn multi_edit(
         if old_text.is_empty() {
             return Err(format!("edit {idx} old_string cannot be empty"));
         }
-        let matches = match_count(&updated, old_text);
-        if matches == 0 {
-            return Err(format!(
-                "edit {idx} target text not found in {rel}; no changes written"
-            ));
-        }
-        if matches > 1 {
-            return Err(format!(
-                "edit {idx} old_string matched {matches} times in {rel}; include more surrounding context. No changes written"
-            ));
-        }
-        updated = updated.replacen(old_text, new_text, 1);
+        updated = replace_unique_or_trimmed_lines(&updated, old_text, new_text, rel)
+            .map_err(|err| format!("edit {idx}: {err}; no changes written"))?;
     }
     save_checkpoint(workspace, &path, rel);
     fs::write(&path, &updated).map_err(|e| format!("Write failed: {e}"))?;
@@ -1634,6 +1697,24 @@ pub fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "simulate_action",
+                "description": "Pre-flight impact simulation: compute cross-file blast radius, affected tests, and breadth for candidate file paths BEFORE editing.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Single candidate file path" },
+                        "paths": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "List of candidate file paths"
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "spawn_subagent",
                 "description": "Delegate a bounded coding or research subtask to a native subagent (optionally inside an isolated git worktree).",
                 "parameters": {
@@ -1752,14 +1833,50 @@ fn execute_lsp_tool(workspace: &Path, kind: &str, args: &Value) -> Result<Value,
     let spec = super::lsp::server_for_path(&path)
         .ok_or_else(|| format!("No LSP server configured for `{rel}`"))?;
     let text = fs::read_to_string(&path).map_err(|e| format!("Failed to read `{rel}`: {e}"))?;
-    let mut client = super::lsp::LspClient::start(&spec, workspace)?;
-    client.did_open(&path, spec.language_id, &text)?;
-    match kind {
-        "hover" => client.hover(&path, line, character),
-        "definition" => client.definition(&path, line, character),
-        "references" => client.references(&path, line, character),
-        _ => Err(format!("Unknown LSP query: {kind}")),
+    super::lsp::with_pooled_client(workspace, &spec, |client| {
+        client.sync_document(&path, spec.language_id, &text)?;
+        match kind {
+            "hover" => client.hover(&path, line, character),
+            "definition" => client.definition(&path, line, character),
+            "references" => client.references(&path, line, character),
+            _ => Err(format!("Unknown LSP query: {kind}")),
+        }
+    })
+}
+
+fn execute_simulate_action(workspace: &Path, args: &Value) -> Result<Value, String> {
+    let mut targets: Vec<String> = Vec::new();
+    if let Some(p) = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        targets.push(p.to_owned());
     }
+    if let Some(arr) = args.get("paths").and_then(Value::as_array) {
+        for item in arr {
+            if let Some(p) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                if !targets.iter().any(|t| t == p) {
+                    targets.push(p.to_owned());
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err("simulate_action requires `path` or non-empty `paths`".into());
+    }
+    let impact = aria_graph::project::compute_project_impact(workspace, &targets)?;
+    Ok(json!({
+        "targets": impact.targets,
+        "unresolved": impact.unresolved,
+        "direct": impact.direct,
+        "indirect": impact.indirect,
+        "tests": impact.tests,
+        "services": impact.services,
+        "breadth": impact.breadth,
+        "report_line": impact.report_line,
+    }))
 }
 
 fn execute_subagent_tool(
@@ -1788,27 +1905,69 @@ fn execute_subagent_tool(
         return Err("Subagent write/worktree mode denied: --allow-write is required".into());
     }
     let max_rounds = args.get("max_rounds").and_then(Value::as_u64).unwrap_or(4) as usize;
-    let base_url = std::env::var("OLLAMA_HOST")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "http://localhost:11434".to_owned());
-    let model = std::env::var("ARIA_MODEL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "qwen2.5-coder:7b".to_owned());
     let req = super::subagent::SubagentRequest {
         role,
         prompt: prompt.to_owned(),
         max_rounds,
         isolated_worktree,
     };
-    let out = super::subagent::run_local_subagent(
-        &base_url,
-        &model,
-        workspace,
-        &req,
-        std::time::Duration::from_secs(60),
-    );
+    let timeout = std::time::Duration::from_secs(60);
+    let provider_id = args
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("ARIA_PROVIDER")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+    if let Some(pid) = provider_id.as_deref() {
+        if let Some(cloud_provider) = super::cloud::CloudProvider::from_id(pid) {
+            if let Some(api_key) = cloud_provider.resolve_api_key() {
+                let model = args
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        std::env::var("ARIA_MODEL")
+                            .ok()
+                            .filter(|s| !s.trim().is_empty())
+                    })
+                    .unwrap_or_else(|| "gemini-2.5-flash".to_owned());
+                let out = super::subagent::run_cloud_subagent(
+                    cloud_provider,
+                    &api_key,
+                    &model,
+                    workspace,
+                    &req,
+                    timeout,
+                );
+                return Ok(out.to_json());
+            }
+        }
+    }
+
+    let base_url = std::env::var("OLLAMA_HOST")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "http://localhost:11434".to_owned());
+    let model = args
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("ARIA_MODEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| "qwen2.5-coder:7b".to_owned());
+    let out = super::subagent::run_local_subagent(&base_url, &model, workspace, &req, timeout);
     Ok(out.to_json())
 }
 
@@ -1922,6 +2081,7 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
         "lsp_hover" => execute_lsp_tool(workspace, "hover", args),
         "lsp_definition" => execute_lsp_tool(workspace, "definition", args),
         "lsp_references" => execute_lsp_tool(workspace, "references", args),
+        "simulate_action" => execute_simulate_action(workspace, args),
         "spawn_subagent" => execute_subagent_tool(workspace, args, allow_write),
         "web_search" => execute_web_search(args),
         "web_fetch" => execute_web_fetch(args),
@@ -2682,5 +2842,71 @@ mod tests {
         );
         assert_eq!(compacted["ok"], true);
         assert_eq!(compacted["data"]["compacted"], true);
+    }
+
+    #[test]
+    fn edit_file_tolerates_trailing_whitespace_only_when_unique() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.rs");
+        fs::write(&file, "fn alpha() {   \n    let x = 1;\t\n}\n").unwrap();
+        let ok = edit_file(
+            dir.path(),
+            "sample.rs",
+            "fn alpha() {\n    let x = 1;\n}",
+            "fn alpha() {\n    let x = 2;\n}",
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(ok["replacements"], 1);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "fn alpha() {\n    let x = 2;\n}\n"
+        );
+
+        fs::write(&file, "let a = 1;  \nlet a = 1;\t\n").unwrap();
+        let err = edit_file(
+            dir.path(),
+            "sample.rs",
+            "let a = 1;",
+            "let a = 2;",
+            true,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("2 times"));
+    }
+
+    #[test]
+    fn simulate_action_computes_cross_file_and_test_impact() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("core.py"),
+            "def calc(x):\n    return x + 1\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("app.py"),
+            "from core import calc\ndef run():\n    return calc(1)\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("test_app.py"),
+            "from app import run\ndef test_run():\n    assert run() == 2\n",
+        )
+        .unwrap();
+
+        let res = execute_tool(
+            dir.path(),
+            "simulate_action",
+            &json!({"path": "core.py"}),
+            false,
+        );
+        assert_eq!(res["ok"], true);
+        let data = &res["data"];
+        let direct = data["direct"].as_array().unwrap();
+        let tests = data["tests"].as_array().unwrap();
+        assert!(direct.iter().any(|v| v.as_str() == Some("app.py")));
+        assert!(tests.iter().any(|v| v.as_str() == Some("test_app.py")));
     }
 }

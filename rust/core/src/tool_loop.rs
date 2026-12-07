@@ -27,6 +27,7 @@ pub fn is_read_only_tool(name: &str, args: &Value) -> bool {
             | "lsp_hover"
             | "lsp_definition"
             | "lsp_references"
+            | "simulate_action"
             | "web_search"
             | "web_fetch"
             | "read_skill"

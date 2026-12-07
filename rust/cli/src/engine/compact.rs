@@ -98,10 +98,17 @@ pub fn compact_messages_if_needed(
                     })
                     .collect();
                 if !names.is_empty() {
-                    let priority = if names
-                        .iter()
-                        .any(|n| matches!(*n, "write_file" | "edit_file" | "bash" | "run_command"))
-                    {
+                    let priority = if names.iter().any(|n| {
+                        matches!(
+                            *n,
+                            "write_file"
+                                | "edit_file"
+                                | "multi_edit"
+                                | "verify_workspace"
+                                | "bash"
+                                | "run_command"
+                        )
+                    }) {
                         3
                     } else {
                         1
@@ -166,36 +173,37 @@ pub fn compact_messages_if_needed(
     true
 }
 
-/// Extract a compact `[Working Set]` preserving edited file paths and the latest error snippet.
+/// Extract a compact `[Working Set]` preserving edited files, inspected files,
+/// latest verification status, and the latest failure snippet.
 fn extract_working_set(dropped: &[Value]) -> String {
     let mut edited_files: Vec<String> = Vec::new();
+    let mut inspected_files: Vec<String> = Vec::new();
+    let mut verify_call_ids: Vec<String> = Vec::new();
+    let mut latest_verification: Option<String> = None;
     let mut latest_error: Option<String> = None;
 
     for msg in dropped {
         if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
             for call in calls {
-                let fn_obj = call.get("function");
-                let name = fn_obj
-                    .and_then(|f| f.get("name"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let Some(fn_obj) = call.get("function") else {
+                    continue;
+                };
+                let name = fn_obj.get("name").and_then(Value::as_str).unwrap_or("");
                 if matches!(name, "write_file" | "edit_file" | "multi_edit") {
-                    if let Some(args) = fn_obj.and_then(|f| f.get("arguments")) {
-                        let parsed: Option<Value> = if let Some(s) = args.as_str() {
-                            serde_json::from_str(s).ok()
-                        } else {
-                            Some(args.clone())
-                        };
-                        if let Some(p) = parsed
-                            .as_ref()
-                            .and_then(|v| v.get("path"))
-                            .and_then(Value::as_str)
-                        {
-                            let p_str = p.to_owned();
-                            if !edited_files.contains(&p_str) {
-                                edited_files.push(p_str);
-                            }
+                    if let Some(p_str) = parse_tool_call_path(fn_obj) {
+                        if !edited_files.contains(&p_str) {
+                            edited_files.push(p_str);
                         }
+                    }
+                } else if name == "read_file" {
+                    if let Some(p_str) = parse_tool_call_path(fn_obj) {
+                        if !inspected_files.contains(&p_str) {
+                            inspected_files.push(p_str);
+                        }
+                    }
+                } else if matches!(name, "verify_workspace" | "run_command") {
+                    if let Some(id) = call.get("id").and_then(Value::as_str) {
+                        verify_call_ids.push(id.to_owned());
                     }
                 }
             }
@@ -203,16 +211,39 @@ fn extract_working_set(dropped: &[Value]) -> String {
         if msg.get("role").and_then(Value::as_str) == Some("tool") {
             let txt = msg.get("content").and_then(Value::as_str).unwrap_or("");
             let lc = txt.to_ascii_lowercase();
-            if lc.contains("\"ok\":false") || lc.contains("failed") || lc.contains("error") {
+            let is_err =
+                lc.contains("\"ok\":false") || lc.contains("failed") || lc.contains("error");
+            if is_err {
                 let clip: String = txt.chars().take(160).collect();
                 latest_error = Some(clip);
             }
+            let call_id = msg
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !call_id.is_empty() && verify_call_ids.iter().any(|id| id == call_id) {
+                latest_verification = Some(if is_err {
+                    "failed".to_owned()
+                } else {
+                    "passed".to_owned()
+                });
+            }
         }
+    }
+
+    if inspected_files.len() > 8 {
+        inspected_files.drain(..inspected_files.len() - 8);
     }
 
     let mut parts = Vec::new();
     if !edited_files.is_empty() {
         parts.push(format!("Edited files: {}", edited_files.join(", ")));
+    }
+    if !inspected_files.is_empty() {
+        parts.push(format!("Inspected files: {}", inspected_files.join(", ")));
+    }
+    if let Some(ver) = latest_verification {
+        parts.push(format!("Latest verification: {ver}"));
     }
     if let Some(err) = latest_error {
         parts.push(format!("Latest failure: {err}"));
@@ -1402,5 +1433,23 @@ mod tests {
             .unwrap()
             .starts_with(expected_prefix));
         assert_eq!(msgs[7]["content"].as_str().unwrap(), new_out);
+    }
+
+    #[test]
+    fn working_set_captures_edited_inspected_and_verification_state() {
+        let dropped = vec![
+            json!({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "function": {"name": "read_file", "arguments": {"path": "src/lib.rs"}}},
+                {"id": "c2", "function": {"name": "multi_edit", "arguments": {"path": "src/main.rs"}}},
+                {"id": "c3", "function": {"name": "verify_workspace", "arguments": {}}}
+            ]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "{\"ok\":true}"}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "{\"ok\":true}"}),
+            json!({"role": "tool", "tool_call_id": "c3", "content": "{\"ok\":true,\"data\":{\"exit_code\":0}}"}),
+        ];
+        let summary = extract_working_set(&dropped);
+        assert!(summary.contains("Edited files: src/main.rs"));
+        assert!(summary.contains("Inspected files: src/lib.rs"));
+        assert!(summary.contains("Latest verification: passed"));
     }
 }

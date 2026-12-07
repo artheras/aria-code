@@ -76,16 +76,11 @@ impl SubagentOutcome {
     }
 }
 
-/// Execute a bounded subagent turn against an Ollama endpoint, optionally inside a fresh git worktree.
-pub fn run_local_subagent(
-    base_url: &str,
-    model: &str,
+fn prepare_subagent_workspace(
     workspace: &Path,
     req: &SubagentRequest,
-    timeout: Duration,
-) -> SubagentOutcome {
-    let mut worktree_dir: Option<std::path::PathBuf> = None;
-    let effective_ws = if req.isolated_worktree && req.role.allow_write() {
+) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    if req.isolated_worktree && req.role.allow_write() {
         let branch = next_worktree_branch_name();
         let target = workspace.join(".aria").join("worktrees").join(&branch);
         let created = tools::execute_tool(
@@ -99,15 +94,46 @@ pub fn run_local_subagent(
             true,
         );
         if created.get("ok").and_then(Value::as_bool) == Some(true) {
-            worktree_dir = Some(target.clone());
-            target
-        } else {
-            workspace.to_path_buf()
+            return (target.clone(), Some(target));
         }
-    } else {
-        workspace.to_path_buf()
-    };
+    }
+    (workspace.to_path_buf(), None)
+}
 
+fn build_subagent_outcome(
+    req: &SubagentRequest,
+    res: Result<String, String>,
+    tool_calls: usize,
+    worktree_dir: Option<std::path::PathBuf>,
+) -> SubagentOutcome {
+    let worktree_path = worktree_dir.map(|p| p.to_string_lossy().into_owned());
+    match res {
+        Ok(answer) => SubagentOutcome {
+            role: req.role.as_str().to_owned(),
+            ok: true,
+            answer,
+            tool_calls,
+            worktree_path,
+        },
+        Err(err) => SubagentOutcome {
+            role: req.role.as_str().to_owned(),
+            ok: false,
+            answer: err,
+            tool_calls,
+            worktree_path,
+        },
+    }
+}
+
+/// Execute a bounded subagent turn against an Ollama endpoint, optionally inside a fresh git worktree.
+pub fn run_local_subagent(
+    base_url: &str,
+    model: &str,
+    workspace: &Path,
+    req: &SubagentRequest,
+    timeout: Duration,
+) -> SubagentOutcome {
+    let (effective_ws, worktree_dir) = prepare_subagent_workspace(workspace, req);
     let prefixed_prompt = format!(
         "[Subagent role: {}]\n{}",
         req.role.as_str(),
@@ -124,23 +150,37 @@ pub fn run_local_subagent(
         timeout,
         |_, _, _| count += 1,
     );
+    build_subagent_outcome(req, res, count, worktree_dir)
+}
 
-    match res {
-        Ok(answer) => SubagentOutcome {
-            role: req.role.as_str().to_owned(),
-            ok: true,
-            answer,
-            tool_calls: count,
-            worktree_path: worktree_dir.map(|p| p.to_string_lossy().into_owned()),
-        },
-        Err(err) => SubagentOutcome {
-            role: req.role.as_str().to_owned(),
-            ok: false,
-            answer: err,
-            tool_calls: count,
-            worktree_path: worktree_dir.map(|p| p.to_string_lossy().into_owned()),
-        },
-    }
+/// Execute a bounded subagent turn against a configured CloudProvider, optionally inside a fresh git worktree.
+pub fn run_cloud_subagent(
+    provider: super::cloud::CloudProvider,
+    api_key: &str,
+    model: &str,
+    workspace: &Path,
+    req: &SubagentRequest,
+    timeout: Duration,
+) -> SubagentOutcome {
+    let (effective_ws, worktree_dir) = prepare_subagent_workspace(workspace, req);
+    let prefixed_prompt = format!(
+        "[Subagent role: {}]\n{}",
+        req.role.as_str(),
+        req.prompt.trim()
+    );
+    let mut count = 0usize;
+    let res = agent::run_cloud_agent(
+        provider,
+        api_key,
+        model,
+        &effective_ws,
+        &prefixed_prompt,
+        req.role.allow_write(),
+        req.max_rounds.clamp(1, 8),
+        timeout,
+        |_, _, _| count += 1,
+    );
+    build_subagent_outcome(req, res, count, worktree_dir)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

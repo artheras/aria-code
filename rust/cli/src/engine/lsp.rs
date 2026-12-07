@@ -6,9 +6,11 @@
 
 use serde_json::{json, Value};
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{Mutex, OnceLock},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +111,57 @@ pub struct LspClient {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
+    opened_versions: HashMap<String, i64>,
+}
+
+static LSP_POOL: OnceLock<Mutex<HashMap<(PathBuf, String), LspClient>>> = OnceLock::new();
+
+fn lsp_pool() -> &'static Mutex<HashMap<(PathBuf, String), LspClient>> {
+    LSP_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_document_version(versions: &mut HashMap<String, i64>, uri: &str) -> (i64, bool) {
+    if let Some(ver) = versions.get_mut(uri) {
+        *ver += 1;
+        (*ver, false)
+    } else {
+        versions.insert(uri.to_owned(), 1);
+        (1, true)
+    }
+}
+
+/// Run an LSP operation against a warm, workspace+language pooled `LspClient`,
+/// spawning on demand and evicting broken/exited servers automatically.
+pub fn with_pooled_client<F, T>(workspace: &Path, spec: &LspServerSpec, f: F) -> Result<T, String>
+where
+    F: FnOnce(&mut LspClient) -> Result<T, String>,
+{
+    let ws = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
+    let key = (ws.clone(), spec.language_id.to_owned());
+    let mut client = {
+        let mut guard = lsp_pool()
+            .lock()
+            .map_err(|_| "LSP pool lock poisoned".to_owned())?;
+        guard.remove(&key)
+    };
+    if let Some(ref mut c) = client {
+        if !c.is_alive() {
+            client = None;
+        }
+    }
+    let mut active = match client {
+        Some(c) => c,
+        None => LspClient::start(spec, &ws)?,
+    };
+    let result = f(&mut active);
+    if result.is_ok() && active.is_alive() {
+        if let Ok(mut guard) = lsp_pool().lock() {
+            guard.insert(key, active);
+        }
+    }
+    result
 }
 
 impl LspClient {
@@ -128,6 +181,7 @@ impl LspClient {
             stdin,
             stdout,
             next_id: 0,
+            opened_versions: HashMap::new(),
         };
         let root_uri = file_uri(workspace);
         let _ = client.request(
@@ -180,18 +234,62 @@ impl LspClient {
         }
     }
 
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     pub fn did_open(&mut self, path: &Path, language_id: &str, text: &str) -> Result<(), String> {
+        let uri = file_uri(path);
+        self.opened_versions.insert(uri.clone(), 1);
         self.notify(
             "textDocument/didOpen",
             json!({
                 "textDocument": {
-                    "uri": file_uri(path),
+                    "uri": uri,
                     "languageId": language_id,
                     "version": 1,
                     "text": text,
                 }
             }),
         )
+    }
+
+    pub fn did_change(&mut self, path: &Path, version: i64, text: &str) -> Result<(), String> {
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": {
+                    "uri": file_uri(path),
+                    "version": version,
+                },
+                "contentChanges": [{ "text": text }],
+            }),
+        )
+    }
+
+    pub fn sync_document(
+        &mut self,
+        path: &Path,
+        language_id: &str,
+        text: &str,
+    ) -> Result<(), String> {
+        let uri = file_uri(path);
+        let (version, is_new) = next_document_version(&mut self.opened_versions, &uri);
+        if is_new {
+            self.notify(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": language_id,
+                        "version": version,
+                        "text": text,
+                    }
+                }),
+            )
+        } else {
+            self.did_change(path, version, text)
+        }
     }
 
     pub fn hover(&mut self, path: &Path, line: u32, character: u32) -> Result<Value, String> {
@@ -291,18 +389,21 @@ pub fn collect_file_diagnostics(
 ) -> Option<Vec<Value>> {
     let spec = server_for_path(path)?;
     let text = std::fs::read_to_string(path).ok()?;
-    let mut client = LspClient::start(&spec, workspace).ok()?;
-    client.did_open(path, spec.language_id, &text).ok()?;
     let target_uri = file_uri(path);
-    for _ in 0..max_messages.max(1) {
-        let Ok(msg) = read_lsp_message(&mut client.stdout) else {
-            break;
-        };
-        if let Some(diags) = extract_diagnostics_from_notification(&msg, &target_uri) {
-            return Some(diags);
+    with_pooled_client(workspace, &spec, |client| {
+        client.sync_document(path, spec.language_id, &text)?;
+        for _ in 0..max_messages.max(1) {
+            let Ok(msg) = read_lsp_message(&mut client.stdout) else {
+                break;
+            };
+            if let Some(diags) = extract_diagnostics_from_notification(&msg, &target_uri) {
+                return Ok(Some(diags));
+            }
         }
-    }
-    None
+        Ok(None)
+    })
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]
@@ -390,5 +491,22 @@ mod tests {
         assert_eq!(diags[0]["severity"], "error");
         assert_eq!(diags[0]["line"], 5);
         assert_eq!(diags[0]["message"], "mismatched types");
+    }
+
+    #[test]
+    fn next_document_version_increments_after_initial_open() {
+        let mut versions = HashMap::new();
+        assert_eq!(
+            next_document_version(&mut versions, "file:///repo/src/lib.rs"),
+            (1, true)
+        );
+        assert_eq!(
+            next_document_version(&mut versions, "file:///repo/src/lib.rs"),
+            (2, false)
+        );
+        assert_eq!(
+            next_document_version(&mut versions, "file:///repo/src/main.rs"),
+            (1, true)
+        );
     }
 }
