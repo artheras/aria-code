@@ -102,3 +102,31 @@ fn edit_bridge_is_versioned_and_rejects_unknown_operations() {
     )
     .is_err());
 }
+
+#[test]
+fn legacy_edit_reconstruction_uses_host_entropy_without_rewriting_saved_calls() {
+    let mut request = json!({"schema_version":4,"operation":"undo","snapshot":{"messages":[
+        {"role":"user","content":"first"},
+        {"role":"assistant","tool_calls":[{"function":{"name":"read_file","arguments":"{}"}}]},
+        {"role":"user","content":"last"}
+    ]},"provider_contents":[],"id_prefix":"native_plan"});
+    let original = request.clone();
+    let response: Value =
+        serde_json::from_str(&handle_request(&request.to_string()).unwrap()).unwrap();
+    assert_eq!(request, original);
+    let contents = &response["plan"]["contents"];
+    assert_eq!(
+        contents[1]["parts"][0]["functionCall"]["id"],
+        "native_plan_1"
+    );
+    assert_eq!(
+        contents[2]["parts"][0]["functionResponse"]["id"],
+        "native_plan_1"
+    );
+    assert_eq!(
+        contents[2]["parts"][0]["functionResponse"]["response"]["success"],
+        false
+    );
+    request["id_prefix"] = json!("");
+    assert!(handle_request(&request.to_string()).is_err());
+}
