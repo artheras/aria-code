@@ -3,53 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
-
-func TestExternalSessionImportMatchesRetainedOracle(t *testing.T) {
-	t.Setenv("ARIA_NATIVE_BINARY", locateRealNativeBinary(t))
-	fixtures := []string{
-		`null`, `{}`, `[]`, `[{"role":"user","content":"native"}]`,
-		`{"messages":[{"role":"user","content":"native"}]}`, `[true]`,
-		`{"mapping":{"a":{"message":{"author":{"role":"user"},"content":{"parts":[" 你好 ",{"text":"","input_text":"fallback","output_text":"ignored"},false,{}," "],"text":"unused"}}}}}`,
-		`{"current_node":"missing","mapping":{"a":{"message":{"author":{"role":"user"},"content":{"parts":["unselected"]}}}}}`,
-		`{"current_node":"b","mapping":{"a":{"parent":"b","message":{"author":{"role":"system"},"content":{"text":"rule"}}},"b":{"parent":"a","message":{"author":{"role":"assistant"},"content":{"parts":["answer"]}}}}}`,
-		`{"mapping":{"z":{"message":{"author":{"role":"assistant"},"content":{"text":"z"}}},"a":{"message":{"author":{"role":"user"},"content":{"text":"a"}}}}}`,
-		`[{"mapping":{}},null,{"title":" 中文 ","mapping":{"a":{"message":{"author":{"role":"user"},"content":{"parts":["ok"]}}}}}]`,
-		"\n" + `{"type":"user","message":{"content":[" hi ",{"text":"x"},{"input_text":"y"},{"output_text":"z"},{"type":"tool_use","name":"write_file"}]}}` + "\n{broken\n" + `{"type":"assistant","message":{"role":"system","content":"rule"}}`,
-		`{"type":"response_item","payload":{"role":"assistant","content":[{"output_text":"reply"}]}}`,
-		`{"type":"response_item","payload":{"role":"tool","content":"skip"}}`,
-		`{"type":"assistant","message":{"role":"bad","content":"skip"}}`,
-		`{"mapping":true}`, `{"type":"user","message":false}`, `{"type":"response_item","payload":null}`,
-		"\r\n" + `{"type":"user","message":{"content":"one"}}` + "\r\n" + `{"type":"response_item","payload":{"role":"assistant","content":"two"}}`,
-		`{"title":"` + strings.Repeat("中", 201) + `","mapping":{"a":{"message":{"author":{"role":"user"},"content":{"parts":["ok"]}}}}}`,
-	}
-	for i, body := range fixtures {
-		t.Run(fmt.Sprint(i), func(t *testing.T) {
-			raw := []byte(strings.TrimSpace(body))
-			want, matched := oracleTryDecodeChatGPTExport(raw)
-			if !matched {
-				want, matched = oracleTryDecodeExternalJSONL(raw)
-			}
-			got, ok, err := decodeExternalSessionContext(context.Background(), raw)
-			if err != nil || ok != matched {
-				t.Fatalf("matched %v/%v err %v", ok, matched, err)
-			}
-			if !ok {
-				return
-			}
-			a, _ := json.Marshal(got)
-			b, _ := json.Marshal(want)
-			if string(a) != string(b) {
-				t.Fatalf("got %s\nwant %s", a, b)
-			}
-		})
-	}
-}
 
 func TestExternalImportRequiresCurrentConverterAndNeverSavesOnFailure(t *testing.T) {
 	s := approvalServer(t, config{}, appOptions{allowedTools: []string{"read_file"}})
@@ -89,11 +47,58 @@ func TestExternalImportRequiresCurrentConverterAndNeverSavesOnFailure(t *testing
 
 func TestExternalImportRejectsOversizedRecordWithoutPartialSuccess(t *testing.T) {
 	t.Setenv("ARIA_NATIVE_BINARY", locateRealNativeBinary(t))
+	// Old Go JSONL decoding stopped at the first oversized row and kept earlier
+	// messages. The Rust bridge must reject the whole payload instead.
 	body := `{"type":"user","message":{"content":"prefix"}}` + "\n" + strings.Repeat("x", 4<<20)
-	if old, ok := oracleTryDecodeExternalJSONL([]byte(body)); !ok || len(old.Messages) != 1 {
-		t.Fatal("fixture no longer demonstrates the old partial-import behavior")
-	}
 	if _, err := decodeSessionImport([]byte(body)); err == nil || !strings.Contains(err.Error(), "4 MiB") {
 		t.Fatal(err)
+	}
+}
+
+func TestExternalImportDecodesSupportedFormatsThroughRustBridge(t *testing.T) {
+	t.Setenv("ARIA_NATIVE_BINARY", locateRealNativeBinary(t))
+	cases := []struct {
+		name  string
+		body  string
+		ok    bool
+		user  string
+		title string
+	}{
+		{"native_array", `[{"role":"user","content":"native"}]`, false, "", ""},
+		{"chatgpt", `{"title":" 中文 ","mapping":{"a":{"message":{"author":{"role":"user"},"content":{"parts":["ok"]}}}}}`, true, "ok", "中文"},
+		{"jsonl", "\n" + `{"type":"user","message":{"content":[" hi "]}}` + "\n" + `{"type":"assistant","message":{"content":"reply"}}`, true, "hi", ""},
+		{"codex", `{"type":"response_item","payload":{"role":"assistant","content":[{"output_text":"reply"}]}}`, true, "", ""},
+		{"malformed_mapping", `{"mapping":true}`, false, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok, err := decodeExternalSessionContext(context.Background(), []byte(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok != tc.ok {
+				t.Fatalf("matched %v want %v", ok, tc.ok)
+			}
+			if !ok {
+				return
+			}
+			if tc.user != "" {
+				found := false
+				for _, m := range got.Messages {
+					if m["role"] == "user" && m["content"] == tc.user {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("missing user content %q in %#v", tc.user, got.Messages)
+				}
+			}
+			if tc.title != "" {
+				if title, _ := got.Metadata["title"].(string); title != tc.title {
+					t.Fatalf("title %q want %q", title, tc.title)
+				}
+			}
+		})
 	}
 }

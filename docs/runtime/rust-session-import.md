@@ -43,10 +43,12 @@ session, and historical tool calls are never dispatched.
 
 ## Verification
 
-The former Go external decoders are test-only oracles. Executable comparisons
-cover native fallback, ChatGPT ordering/cycles/missing nodes, JSONL role and
-content variants, mixed sources, Unicode and malformed rows. Rust contracts
-also cover first-conversation selection, transport schema and oversized-record
-rejection. Real application-process tests import all three external formats,
-check independent persistence and confirm no historical writes. Bot-image smoke
-tests exercise schema 3 through the bundled standalone helper.
+Rust contracts cover native fallback, ChatGPT ordering/cycles/missing nodes,
+JSONL role and content variants, mixed sources, Unicode, first-conversation
+selection, transport schema and oversized-record rejection. Go host tests import
+supported external formats through the Rust bridge, refuse missing/legacy helpers
+without saving, and reject oversized records without partial success. Real
+application-process tests import all three external formats, check independent
+persistence and confirm no historical writes. Bot-image smoke tests exercise
+schema 3 through the bundled standalone helper. The former Go external decoders
+are no longer retained as test oracles.

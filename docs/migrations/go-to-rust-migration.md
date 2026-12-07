@@ -65,10 +65,10 @@ The Rust TUI's existing Markdown/JSON export envelope is unchanged in this slice
 
 Compatibility covers Unicode, time offsets, attachment-block placeholders,
 unknown JSON fields, CSV quoting and the text-only SFT thresholds/exclusions.
-The original Go serializer is retained **only in a `_test.go` oracle**, and
-actual executable tests compare its outputs with Rust and exercise real writes,
-denials, cancellation and session round trips. Compiler success is not the
-migration acceptance criterion.
+Rust contract and Go host executable tests exercise the serializer through the
+native bridge, including real writes, denials, cancellation and session round
+trips. The former Go serializer oracle has been removed. Compiler success is not
+the migration acceptance criterion.
 
 ## Shared agent core foundation
 
@@ -93,21 +93,24 @@ saved status or authorizing replay.
 
 Legacy saved-history conversion now also runs in `aria-session`: the Go runtime's
 real restore/import/undo paths call its bounded native bridge, including signed
-tool calls, attachments and interrupted-result settlement. The former Go
-algorithm is test-only. Cached provider-history validation and saved pending-call
-recovery also use this library through schema 2; the Go SDK still decodes the
-provider payload before conversion. SDK adaptation, live execution and persistent state stay
-in the host; see [conversion scope and compatibility](../runtime/rust-session-history.md).
+tool calls, attachments and interrupted-result settlement. Cached
+provider-history validation and saved pending-call recovery also use this
+library through schema 2; the Go SDK still decodes the provider payload before
+conversion. The former Go conversion oracle has been removed. SDK adaptation,
+live execution and persistent state stay in the host; see
+[conversion scope and compatibility](../runtime/rust-session-history.md).
 
 External ChatGPT, Claude Code and Codex conversation parsing now also belongs
 to `aria-session`. The actual Go `/import` command uses its schema 3 bridge;
 read authorization, SDK validation, fresh IDs and persistence remain host-owned.
-See [external import contracts](../runtime/rust-session-import.md).
+The former Go external-decoder oracles have been removed. See
+[external import contracts](../runtime/rust-session-import.md).
 
 Conversation undo, regeneration and fork transformations now use the same Rust
 library through schema 4. Go commits validated plans, supplies destination IDs
 and retains model/checkpoint/file IO. `/rewind both` prepares the conversation
-before restoring files. See [conversation edit boundaries](../runtime/rust-conversation-edits.md).
+before restoring files. The former Go plan oracles have been removed. See
+[conversation edit boundaries](../runtime/rust-conversation-edits.md).
 
 Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
 unknown message/provider fields and JSONL recovery. Invalid saved snapshots fail

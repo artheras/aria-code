@@ -18,9 +18,9 @@ validated conversion instead of invoking it twice.
 Rust also validates cached `provider_contents` roles/parts and settles saved
 pending calls without regenerating their IDs. Go retains native SDK decoding, live
 pending-call settlement, UI history projection, host-generated random IDs and
-all persistence/permission orchestration. The former Go conversion is retained
-only in `history_oracle_test.go` as an independent compatibility reference.
-There is no production fallback to that implementation when Rust is missing.
+all persistence/permission orchestration. There is no production fallback to the
+former Go conversion when Rust is missing, and that algorithm is no longer kept
+as a test-only oracle.
 
 Native client bundles expose this through `aria-native session-history`.
 The bot container instead carries `aria-session-history`, a small stdio host of
@@ -85,17 +85,16 @@ Session files, approvals and actual writes remain governed by the Go host.
 
 ## Verification and remaining work
 
-Tests compare the actual Rust executable with the retained Go oracle across
-Unicode, binary attachments, signed and duplicate calls, result ordering,
-interrupted batches, numeric fallback strings and invalid inputs. Additional
-tests exercise generated identities, transport failure, cancellation after helper
-startup, payload limits and a real CLI conversion with no workspace writes.
-Actual application-process tests restore signed/image history and verify that
-failed converter discovery preserves original session/config bytes.
-Native-cache cases compare SDK output against the frozen Go implementation,
-including optional IDs, duplicate calls, corrupt parts and empty caches.
-The bot-image smoke test restores legacy and native-cache sessions using its bundled Go
-runtime and dedicated Rust helper, without model requests or external services.
+Rust contract tests cover Unicode, binary attachments, signed and duplicate
+calls, result ordering, interrupted batches, numeric fallback strings and
+invalid inputs. Go host tests exercise generated identities, transport failure,
+cancellation after helper startup, payload limits, empty-cache local handling
+and a real CLI conversion with no workspace writes. Actual application-process
+tests restore signed/image history and verify that failed converter discovery
+preserves original session/config bytes. The bot-image smoke test restores
+legacy and native-cache sessions using its bundled Go runtime and dedicated Rust
+helper, without model requests or external services. The former Go conversion
+oracles have been removed.
 
 This replaces saved-history conversion and recovery, not the whole Go server, Google SDK,
 native cached-history parser, live execution loop or storage layer. Those remain

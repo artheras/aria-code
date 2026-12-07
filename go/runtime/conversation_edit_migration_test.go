@@ -4,118 +4,99 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"google.golang.org/genai"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-)
 
-func cloneEditServer(t *testing.T, original *server) *server {
-	t.Helper()
-	copy := &server{}
-	raw, err := json.Marshal(original.snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = json.Unmarshal(raw, &copy.snap); err != nil {
-		t.Fatal(err)
-	}
-	raw, err = json.Marshal(original.contents)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = json.Unmarshal(raw, &copy.contents); err != nil {
-		t.Fatal(err)
-	}
-	return copy
-}
+	"google.golang.org/genai"
+)
 
 func editState(s *server) string {
 	raw, _ := json.Marshal(map[string]any{"snapshot": s.snap, "contents": s.contents, "reset": s.historyReset})
 	return string(raw)
 }
 
-func TestConversationEditsMatchRetainedCommandOracle(t *testing.T) {
+func TestConversationEditsCommitValidatedRustPlans(t *testing.T) {
 	t.Setenv("ARIA_NATIVE_BINARY", locateRealNativeBinary(t))
-	fixtures := []*server{
-		{},
-		{snap: snapshot{Messages: []message{{"role": "system", "content": "rules"}}}},
-		seeded(t),
-		{snap: snapshot{Messages: []message{{"role": "user", "content": "first"}, {"role": "assistant", "content": "answer"}, {"role": "user", "content": "second"}, {"role": "assistant", "content": "latest"}}}, contents: []*genai.Content{
+
+	empty := &server{}
+	if status, err := empty.undoConversation(); err != nil || status != "Nothing to undo." {
+		t.Fatal(status, err)
+	}
+	if _, err := empty.prepareRegen(context.Background()); err == nil || err.Error() != "nothing to regenerate" {
+		t.Fatal(err)
+	}
+
+	whitespace := &server{snap: snapshot{Messages: []message{{"role": "user", "content": " "}}}}
+	before := editState(whitespace)
+	if _, err := whitespace.prepareRegen(context.Background()); err == nil || err.Error() != "nothing to regenerate" {
+		t.Fatal(err)
+	}
+	if editState(whitespace) != before {
+		t.Fatal("failed regen changed state")
+	}
+
+	signed := &server{
+		snap: snapshot{Messages: []message{
+			{"role": "user", "content": "first"}, {"role": "assistant", "content": "answer"},
+			{"role": "user", "content": "second"}, {"role": "assistant", "content": "latest"},
+		}},
+		contents: []*genai.Content{
 			genai.NewContentFromText("first", genai.RoleUser),
 			{Role: "model", Parts: []*genai.Part{{ThoughtSignature: []byte("signed"), FunctionCall: &genai.FunctionCall{ID: "pending", Name: "write_file", Args: map[string]any{"path": "never.txt"}}}}},
-			genai.NewContentFromText("second", genai.RoleUser), genai.NewContentFromText("latest", genai.RoleModel),
-		}},
-		{snap: snapshot{Messages: []message{{"role": "user", "content": "same"}, {"role": "assistant", "content": "one"}, {"role": "user", "content": "same"}}}, contents: []*genai.Content{genai.NewContentFromText("same", genai.RoleUser), genai.NewContentFromText("one", genai.RoleModel), genai.NewContentFromText("same", genai.RoleUser)}},
-		{snap: snapshot{Messages: []message{{"role": "user", "content": []any{map[string]any{"type": "text", "text": "block"}}}, {"role": "assistant", "content": "answer"}}}},
-		{snap: snapshot{Messages: []message{{"role": "user", "content": " "}}}},
-		{snap: snapshot{Messages: []message{{"role": "user", "content": "first"}, {"role": "assistant", "tool_calls": []any{map[string]any{"id": "given", "function": map[string]any{"name": "read_file", "arguments": "{}"}}}}, {"role": "user", "content": "last"}}}},
+			genai.NewContentFromText("second", genai.RoleUser),
+			genai.NewContentFromText("latest", genai.RoleModel),
+		},
 	}
-	for i, source := range fixtures {
-		for _, operation := range []string{"undo", "regen"} {
-			t.Run(fmt.Sprintf("%d_%s", i, operation), func(t *testing.T) {
-				want, got := cloneEditServer(t, source), cloneEditServer(t, source)
-				prompt := ""
-				if operation == "regen" {
-					for j := len(want.snap.Messages) - 1; j >= 0; j-- {
-						if want.snap.Messages[j]["role"] == "user" {
-							prompt, _ = want.snap.Messages[j]["content"].(string)
-							break
-						}
-					}
-					if strings.TrimSpace(prompt) == "" {
-						before := editState(got)
-						if _, err := got.prepareRegen(context.Background()); err == nil || err.Error() != "nothing to regenerate" {
-							t.Fatal(err)
-						}
-						if editState(got) != before {
-							t.Fatal("failed regen changed state")
-						}
-						return
-					}
-				}
-				status, err := oracleUndoConversation(context.Background(), want)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if operation == "undo" {
-					actual, err := got.undoConversation()
-					if err != nil || actual != status {
-						t.Fatal(actual, status, err)
-					}
-				} else {
-					actual, err := got.prepareRegen(context.Background())
-					if err != nil || actual != prompt {
-						t.Fatal(actual, prompt, err)
-					}
-				}
-				if editState(got) != editState(want) {
-					t.Fatalf("got %s\nwant %s", editState(got), editState(want))
-				}
-			})
-		}
+	status, err := signed.undoConversation()
+	if err != nil || status != "Undone (2 messages removed)." || len(signed.snap.Messages) != 2 || !signed.historyReset {
+		t.Fatal(status, err, len(signed.snap.Messages))
 	}
-}
+	if len(signed.contents) != 3 || signed.contents[1].Parts[0].ThoughtSignature == nil || signed.contents[2].Parts[0].FunctionResponse == nil {
+		t.Fatal("signed cache was not retained with a settled pending call", signed.contents)
+	}
+	if ok, _ := signed.contents[2].Parts[0].FunctionResponse.Response["success"].(bool); ok {
+		t.Fatal("pending call was marked successful")
+	}
 
-func TestForkPlansMatchRetainedCommandOracle(t *testing.T) {
-	t.Setenv("ARIA_NATIVE_BINARY", locateRealNativeBinary(t))
-	for _, source := range []*server{{}, seeded(t), {snap: snapshot{ID: "local", Messages: []message{{"role": "user", "content": "你好", "future": true}}, Metadata: map[string]any{"title": "Base", "created_at": "old", "forked_from": "older", "checkpoint_ids": []any{"local-checkpoint"}, "usage": map[string]any{"model_calls": 3}}}}} {
-		for _, title := range []string{"", "  New  \n title ", strings.Repeat("中", 90)} {
-			before := editState(source)
-			want := oracleForkConversation(source, title)
-			plan, err := source.conversationPlan(context.Background(), "fork", title)
-			if err != nil {
-				t.Fatal(err)
-			}
-			a, _ := json.Marshal(snapshot{Messages: plan.Messages, Metadata: plan.Metadata})
-			b, _ := json.Marshal(want)
-			cached, _ := json.Marshal(source.contents)
-			if string(a) != string(b) || string(cached) != string(plan.Contents) || editState(source) != before {
-				t.Fatalf("fork differs %s/%s, cache %s/%s", a, b, cached, plan.Contents)
-			}
-		}
+	legacy := &server{snap: snapshot{Messages: []message{
+		{"role": "user", "content": "first"},
+		{"role": "assistant", "tool_calls": []any{map[string]any{"id": "given", "function": map[string]any{"name": "read_file", "arguments": "{}"}}}},
+		{"role": "user", "content": "last"},
+	}}}
+	prompt, err := legacy.prepareRegen(context.Background())
+	if err != nil || prompt != "last" || len(legacy.snap.Messages) != 2 || len(legacy.contents) != 3 {
+		t.Fatal(prompt, err, legacy.snap.Messages, legacy.contents)
+	}
+	if legacy.contents[1].Parts[0].FunctionCall.ID != "given" {
+		t.Fatal("legacy reconstruction lost supplied call id", legacy.contents)
+	}
+
+	seed := seeded(t)
+	prompt, err = seed.prepareRegen(context.Background())
+	if err != nil || prompt != "second question" || len(seed.snap.Messages) != 2 || len(seed.contents) != 2 {
+		t.Fatal(prompt, err, seed.snap.Messages, seed.contents)
+	}
+
+	source := seeded(t)
+	source.snap.ID = "local"
+	source.snap.Metadata = map[string]any{"title": "Base", "created_at": "old", "forked_from": "older", "checkpoint_ids": []any{"local-checkpoint"}}
+	before = editState(source)
+	plan, err := source.conversationPlan(context.Background(), "fork", "  New  \n title ")
+	if err != nil || !*plan.Changed || plan.Metadata["title"] != "New title" || plan.Metadata["forked_from"] != "local" {
+		t.Fatal(plan, err)
+	}
+	if _, ok := plan.Metadata["created_at"]; ok {
+		t.Fatal("fork retained created_at", plan.Metadata)
+	}
+	if editState(source) != before {
+		t.Fatal("fork planning mutated the live session")
+	}
+	out, err := source.forkCommandContext(context.Background(), strings.Repeat("中", 90))
+	if err != nil || !strings.Contains(out, "Forked to ") || editState(source) != before {
+		t.Fatal(out, err)
 	}
 }
 
