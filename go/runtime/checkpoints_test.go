@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -359,7 +360,7 @@ func TestConversationUndoRetainsEarlierSignedToolHistory(t *testing.T) {
 	if _, err := s.undoConversation(); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.snap.Messages) != 2 || len(s.contents) != 4 || s.contents[1] != older || s.contents[1].Parts[0].ThoughtSignature == nil {
+	if len(s.snap.Messages) != 2 || len(s.contents) != 4 || !reflect.DeepEqual(s.contents[1], older) || s.contents[1].Parts[0].ThoughtSignature == nil {
 		t.Fatal("earlier tool signature lost")
 	}
 	if _, err := s.undoConversation(); err != nil {

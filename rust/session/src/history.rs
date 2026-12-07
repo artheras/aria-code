@@ -320,6 +320,22 @@ pub fn handle_request(raw: &str) -> Result<String, String> {
             json!({"schema_version":3,"external":super::import::external_session(body)?}),
         );
     }
+    if schema == 4 {
+        let prefix = text(&value["id_prefix"]);
+        let mut sequence = 0u64;
+        let plan = super::edit::plan(
+            text(&value["operation"]),
+            &value["snapshot"],
+            &value["provider_contents"],
+            text(&value["title"]),
+            || {
+                super::validate_id(prefix)?;
+                sequence += 1;
+                Ok(format!("{prefix}_{sequence}"))
+            },
+        )?;
+        return bounded_reply(json!({"schema_version":4,"plan":plan}));
+    }
     let contents = match schema {
         1 => {
             let messages = value["messages"]

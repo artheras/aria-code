@@ -54,7 +54,18 @@ def main():
         assert decoded["schema_version"] == 3
         assert decoded["external"]["metadata"]["source"] == "codex"
         assert decoded["external"]["messages"] == [dict(role="user", content="external bot history")]
-        print("Bundled Rust helper restored saved sessions and decoded external bot history.")
+        edited = subprocess.run(
+            ["aria-session-history"],
+            input=json.dumps(dict(schema_version=4, operation="fork", snapshot=dict(
+                id="bot-source", messages=messages, metadata=dict(title="Bot"),
+            ), provider_contents=None)), capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+        assert edited.returncode == 0, edited.stderr
+        plan = json.loads(edited.stdout)
+        assert plan["schema_version"] == 4 and plan["plan"]["changed"] is True
+        assert plan["plan"]["metadata"]["forked_from"] == "bot-source"
+        assert plan["plan"]["messages"] == messages
+        print("Bundled Rust helper restored, imported and planned conversation edits.")
 
 
 if __name__ == "__main__":

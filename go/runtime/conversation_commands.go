@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -141,56 +140,34 @@ func (s *server) renameCommand(title string) (string, error) {
 // forkCommand saves a copy of this session under a new ID. This session stays
 // open; the copy is resumed like any other saved session.
 func (s *server) forkCommand(title string) (string, error) {
+	return s.forkCommandContext(context.Background(), title)
+}
+
+func (s *server) forkCommandContext(ctx context.Context, title string) (string, error) {
 	id, err := newID()
 	if err != nil {
 		return "", err
 	}
-	contents, err := json.Marshal(s.contents)
+	plan, err := s.conversationPlan(ctx, "fork", title)
 	if err != nil {
 		return "", err
 	}
-	metadata := map[string]any{"forked_from": s.snap.ID}
-	for key, value := range s.snap.Metadata {
-		if key != "created_at" && key != "title" && key != "forked_from" {
-			metadata[key] = value
-		}
+	if !*plan.Changed {
+		return "", errors.New("Invalid aria-native conversation edit response")
 	}
-	title = strings.Join(strings.Fields(title), " ")
-	if title == "" {
-		base, _ := s.snap.Metadata["title"].(string)
-		if base == "" {
-			base = "session"
-		}
-		title = base + " (fork)"
+	fork := snapshot{ID: id, Messages: plan.Messages, Metadata: plan.Metadata, ProviderContents: plan.Contents}
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
-	if r := []rune(title); len(r) > 80 {
-		title = string(r[:80])
-	}
-	metadata["title"] = title
-	messages := make([]message, len(s.snap.Messages))
-	copy(messages, s.snap.Messages)
-	fork := snapshot{ID: id, Messages: messages, Metadata: metadata, ProviderContents: contents}
 	if err := saveSession(s.opts.root, fork); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Forked to %s (%q). This session stays open; /resume opens the fork.", id, title), nil
+	return fmt.Sprintf("Forked to %s (%q). This session stays open; /resume opens the fork.", id, plan.Metadata["title"]), nil
 }
 
 // prepareRegen removes the last exchange and returns its prompt, which the
 // turn then sends again.
 func (s *server) prepareRegen(ctx context.Context) (string, error) {
-	prompt := ""
-	for i := len(s.snap.Messages) - 1; i >= 0; i-- {
-		if s.snap.Messages[i]["role"] == "user" {
-			prompt, _ = s.snap.Messages[i]["content"].(string)
-			break
-		}
-	}
-	if strings.TrimSpace(prompt) == "" {
-		return "", errors.New("nothing to regenerate")
-	}
-	if _, err := s.undoConversationContext(ctx); err != nil {
-		return "", err
-	}
-	return prompt, nil
+	_, prompt, err := s.applyConversationPlan(ctx, "regen")
+	return prompt, err
 }

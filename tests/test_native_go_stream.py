@@ -1,6 +1,7 @@
 """Headless Go binary with the actual Google SDK and a local protocol fixture."""
 import json
 import os
+import queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socketserver
 import subprocess
@@ -94,6 +95,86 @@ def stream(tmp_path):
     server.shutdown()
     server.server_close()
     thread.join(timeout=5)
+
+
+def test_real_app_forks_undoes_and_regenerates_without_replaying_saved_tools(stream):
+    project, state, requests, call = stream
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    if not native:
+        pytest.skip("Build the native session helper first")
+    sessions = state / "sessions"
+    sessions.mkdir()
+    messages = [dict(role="user", content="first"), dict(role="assistant", content="one"),
+                dict(role="user", content="second"), dict(role="assistant", content="two")]
+    cache = [
+        dict(role="user", parts=[dict(text="first")]),
+        dict(role="model", parts=[dict(thoughtSignature="c2lnbmVk", functionCall=dict(
+            id="past", name="write_file", args=dict(path="never.txt", content="not replayed"),
+        ))]),
+        dict(role="user", parts=[dict(functionResponse=dict(id="past", name="write_file", response=dict(success=False)))]),
+        dict(role="model", parts=[dict(text="one")]),
+        dict(role="user", parts=[dict(text="second")]),
+        dict(role="model", parts=[dict(text="two")]),
+    ]
+    (sessions / "saved.json").write_text(json.dumps(dict(
+        id="saved", messages=messages, provider_contents=cache, metadata=dict(title="Original", future="keep"),
+    )), encoding="utf-8")
+    process = subprocess.Popen(
+        [os.environ["ARIA_GO_RUNTIME_BINARY"], "app", "--resume=saved"], cwd=project,
+        env=dict(call.env, ARIA_NATIVE_BINARY=native), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    events = queue.Queue()
+
+    def read():
+        for line in process.stdout:
+            events.put(json.loads(line))
+
+    def until(kind):
+        while True:
+            event = events.get(timeout=20)
+            assert event["type"] not in ("protocol.error", "session.failed", "input.requested", "tool.started"), event
+            if event["type"] == kind:
+                return event
+
+    def command(text):
+        process.stdin.write(json.dumps(dict(protocol=1, type="turn.submit", turn_id=text.split()[0][1:], text=text)) + "\n")
+        process.stdin.flush()
+        assert until("turn.completed")["status"] == "ok"
+        return until("session.state")
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        process.stdin.write("\n")
+        process.stdin.flush()
+        assert until("session.ready")["session_id"] == "saved"
+        command("/fork Copy")
+        copies = [json.loads(path.read_text(encoding="utf-8")) for path in sessions.glob("*.json") if path.stem != "saved"]
+        assert len(copies) == 1
+        fork = copies[0]
+        assert fork["messages"] == messages and fork["provider_contents"] == cache
+        assert fork["metadata"]["title"] == "Copy" and fork["metadata"]["forked_from"] == "saved"
+        assert fork["metadata"]["future"] == "keep"
+        assert not requests
+        command("/undo")
+        active = json.loads((sessions / "saved.json").read_text(encoding="utf-8"))
+        assert active["messages"] == messages[:2] and active["provider_contents"] == cache[:4]
+        assert not requests
+        command("/regen")
+        active = json.loads((sessions / "saved.json").read_text(encoding="utf-8"))
+        assert active["messages"][0] == messages[0]
+        assert active["messages"][-1]["content"] == "你好！"
+        assert len(active["messages"]) == 2 and len(requests) == 1
+        assert requests[0]["contents"][-1]["parts"][0]["text"] == "first"
+        assert not (project / "never.txt").exists()
+        process.stdin.write(json.dumps(dict(protocol=1, type="shutdown")) + "\n")
+        process.stdin.flush()
+        until("session.closed")
+        assert process.wait(timeout=10) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
 
 
 def test_native_stream_reads_actual_file_and_saves_session(stream):
