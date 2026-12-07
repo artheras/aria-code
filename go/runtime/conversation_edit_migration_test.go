@@ -140,7 +140,11 @@ func TestConversationEditFailuresLeaveLiveAndSavedSessionsUnchanged(t *testing.T
 				t.Setenv("ARIA_NATIVE_BINARY", filepath.Join(t.TempDir(), "missing"))
 			}
 			for _, op := range []string{"undo", "regen", "fork"} {
-				ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+				timeout := 5 * time.Second
+				if mode == "wait" {
+					timeout = 80 * time.Millisecond
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				if op == "fork" {
 					_, err = s.forkCommandContext(ctx, "")
 				} else {
@@ -149,6 +153,9 @@ func TestConversationEditFailuresLeaveLiveAndSavedSessionsUnchanged(t *testing.T
 				cancel()
 				if err == nil {
 					t.Fatal("accepted failed helper", op)
+				}
+				if mode != "wait" && mode != "missing" && err.Error() != "Invalid aria-native conversation edit response" {
+					t.Fatal("fixture did not reach response validation", op, err)
 				}
 				after, _ := os.ReadFile(filepath.Join(sessions, s.snap.ID+".json"))
 				entries, _ := os.ReadDir(sessions)
