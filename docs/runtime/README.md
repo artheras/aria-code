@@ -8,6 +8,7 @@ claim that every Go/Python compatibility route has been removed.
 - [Saved session contracts](rust-session-contracts.md)
 - [Saved session history conversion](rust-session-history.md)
 - [External session import](rust-session-import.md)
+- [Conversation edits](rust-conversation-edits.md)
 - [Local state reliability](local-state-reliability.md)
 - [Execution cancellation](rust-execution-cancellation.md)
 - [Cloud adapter cancellation](rust-cloud-cancellation.md)

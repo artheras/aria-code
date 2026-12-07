@@ -104,6 +104,11 @@ to `aria-session`. The actual Go `/import` command uses its schema 3 bridge;
 read authorization, SDK validation, fresh IDs and persistence remain host-owned.
 See [external import contracts](../runtime/rust-session-import.md).
 
+Conversation undo, regeneration and fork transformations now use the same Rust
+library through schema 4. Go commits validated plans, supplies destination IDs
+and retains model/checkpoint/file IO. `/rewind both` prepares the conversation
+before restoring files. See [conversation edit boundaries](../runtime/rust-conversation-edits.md).
+
 Native session reads and appends now use `aria-session::SessionSnapshot`, preserving
 unknown message/provider fields and JSONL recovery. Invalid saved snapshots fail
 append without being cleared. See [contracts and compatibility](../runtime/rust-session-contracts.md).

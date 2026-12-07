@@ -72,6 +72,9 @@ representation locally and require no helper.
 Schema 3 recognizes external ChatGPT/Claude Code/Codex conversation text for
 the real `/import` caller; see [external import contracts](rust-session-import.md).
 
+Schema 4 returns pure undo/regen/fork plans for the actual command callers;
+see [conversation edits](rust-conversation-edits.md).
+
 Requests are bounded to 32 MiB and response JSON to 64 MiB. The Go adapter also
 bounds stderr, enforces a 15-second conversion timeout, propagates available
 caller cancellation, and validates response schema and SDK content structure.

@@ -200,6 +200,10 @@ func fakeHistoryConverter() int {
 		_, _ = os.Stdout.WriteString(`{"schema_version":2,"contents":[]}`)
 	case "legacy":
 		_, _ = os.Stdout.WriteString(`{"schema_version":1,"contents":[{"role":"user","parts":[{"text":"wrong cache"}]}]}`)
+	case "edit-missing":
+		_, _ = os.Stdout.WriteString(`{"schema_version":4,"plan":{}}`)
+	case "edit-invalid":
+		_, _ = os.Stdout.WriteString(`{"schema_version":4,"plan":{"changed":true,"messages":[],"contents":[null],"removed":4,"prompt":"first","metadata":{}}}`)
 	default:
 		_, _ = os.Stdout.WriteString(`{"schema_version":1,"contents":null}`)
 	}

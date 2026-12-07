@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"google.golang.org/genai"
 )
 
 func checkpointSummaries(scope *scope, records []checkpoint) []map[string]any {
@@ -104,48 +102,8 @@ func (s *server) undoConversation() (string, error) {
 }
 
 func (s *server) undoConversationContext(ctx context.Context) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	start := -1
-	for i := len(s.snap.Messages) - 1; i >= 0; i-- {
-		if s.snap.Messages[i]["role"] == "user" {
-			start = i
-			break
-		}
-	}
-	if start < 0 {
-		return "Nothing to undo.", nil
-	}
-	prompt, _ := s.snap.Messages[start]["content"].(string)
-	boundary := -1
-	if prompt != "" {
-		for i := len(s.contents) - 1; i >= 0; i-- {
-			content := s.contents[i]
-			if content.Role == "user" && len(content.Parts) == 1 && content.Parts[0].Text == prompt && content.Parts[0].FunctionResponse == nil {
-				boundary = i
-				break
-			}
-		}
-	}
-	var contents []*genai.Content
-	if boundary >= 0 {
-		contents = settlePending(s.contents[:boundary])
-	} else {
-		var err error
-		contents, err = legacyContentsContext(ctx, s.snap.Messages[:start])
-		if err != nil {
-			return "", err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	removed := len(s.snap.Messages) - start
-	s.snap.Messages = s.snap.Messages[:start]
-	s.contents = contents
-	s.historyReset = true
-	return fmt.Sprintf("Undone (%d messages removed).", removed), nil
+	message, _, err := s.applyConversationPlan(ctx, "undo")
+	return message, err
 }
 
 func (s *server) rewindCommand(ctx context.Context, turn string, args []string) (string, error) {
@@ -236,16 +194,20 @@ func (s *server) rewindCommand(ctx context.Context, turn string, args []string) 
 			return "Rewind cancelled: " + reason, nil
 		}
 	}
+	var conversation *conversationPlan
+	if mode == "both" {
+		conversation, err = s.conversationPlan(ctx, "undo", "")
+		if err != nil {
+			return "", err
+		}
+	}
 	paths, err := store.restore(ctx, s.scope, records)
 	if err != nil {
 		return "", err
 	}
 	message := fmt.Sprintf("Rewound %d file(s).\n%s", len(paths), strings.Join(paths, "\n"))
 	if mode == "both" {
-		undo, err := s.undoConversationContext(ctx)
-		if err != nil {
-			return message, err
-		}
+		undo, _ := s.commitConversationPlan(conversation)
 		message += "\n" + undo
 	}
 	return message, nil

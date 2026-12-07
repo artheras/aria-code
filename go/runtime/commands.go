@@ -170,7 +170,7 @@ func (s *server) command(ctx context.Context, turn, text string) (string, error)
 	case "/rename":
 		return s.renameCommand(rest(text, fields[0]))
 	case "/fork":
-		return s.forkCommand(rest(text, fields[0]))
+		return s.forkCommandContext(ctx, rest(text, fields[0]))
 	case "/save":
 		return s.exportCommand(ctx, turn, append([]string{"session"}, fields[1:]...))
 	case "/load":

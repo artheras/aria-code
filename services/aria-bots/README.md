@@ -96,3 +96,6 @@ service; tools in saved history are not replayed.
 The helper also recognizes external ChatGPT, Claude Code and Codex text exports
 for `/import`. The Go host retains read authorization and saves a new independent
 session; foreign checkpoint metadata does not become local write authority.
+
+Conversation undo, regeneration and fork also use the helper's Rust plans. The
+host retains state commits, fresh fork IDs, model requests and file restoration.
