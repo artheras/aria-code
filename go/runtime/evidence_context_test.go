@@ -67,7 +67,7 @@ func TestClaimsNeedARecord(t *testing.T) {
 	}
 	unsupported := DeliveryReport{}
 	findings := claimFindings("All tests passed. I updated app.py.", unsupported, nil)
-	if len(findings) != 2 || !strings.Contains(findings[0], "检查已通过") || !strings.Contains(findings[1], "app.py") {
+	if len(findings) != 2 || !strings.Contains(findings[0], "checks passed") || !strings.Contains(findings[1], "app.py") || strings.Contains(strings.Join(findings, "\n"), "检查已通过") {
 		t.Fatal(findings)
 	}
 	if findings := claimFindings("Done.", unsupported, nil); len(findings) != 0 {
@@ -94,7 +94,7 @@ func TestAClosingPassClaimIsMarkedWhenNothingRan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(answer, "All tests passed.") || !strings.Contains(answer, claimNoteHeader) || !strings.Contains(answer, "检查已通过") {
+	if !strings.HasPrefix(answer, "All tests passed.") || !strings.Contains(answer, claimNoteHeaderEN) || !strings.Contains(answer, "checks passed") || strings.Contains(answer, claimNoteHeaderZH) {
 		t.Fatal(answer)
 	}
 }
@@ -139,5 +139,17 @@ func TestAnUnchangedReadIsNotSentAgain(t *testing.T) {
 	packet := hooks.evidence.contextPacket()
 	if len(packet.Included) != 1 || packet.Included[0].Path != "note.txt" || packet.Included[0].State != "file" {
 		t.Fatal(packet)
+	}
+}
+
+func TestChineseClaimsStayChinese(t *testing.T) {
+	findings := claimFindings("测试已经通过。我修改了 app.py。", DeliveryReport{}, nil)
+	if len(findings) != 2 || !strings.Contains(findings[0], "检查已通过") || !strings.Contains(findings[1], "app.py") {
+		t.Fatal(findings)
+	}
+	e := newTurnEvidence(t.TempDir())
+	answer := annotateClaims("测试已经通过。", e)
+	if !strings.Contains(answer, claimNoteHeaderZH) || strings.Contains(answer, claimNoteHeaderEN) {
+		t.Fatal(answer)
 	}
 }

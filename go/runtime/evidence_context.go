@@ -17,9 +17,11 @@ import (
 )
 
 const (
-	contextBudget   = 32 << 10
-	contextPathCap  = 64
-	claimNoteHeader = "未核实：以下说法没有对应的记录。"
+	contextBudget     = 32 << 10
+	contextPathCap    = 64
+	claimNoteHeaderZH = "未核实：以下说法没有对应的记录。"
+	claimNoteHeaderEN = "Unverified: the following claims have no matching record."
+	claimNoteHeader   = claimNoteHeaderZH
 )
 
 type contextEntry struct {
@@ -164,9 +166,14 @@ var (
 // claimFindings lists hard claims in answer that the delivery report does not
 // support. Ordinary prose without those claims produces none.
 func claimFindings(answer string, report DeliveryReport, figures map[string]bool) []string {
+	zh := claimLocaleZH(answer)
 	var out []string
 	if passClaim.MatchString(answer) && !checksSupportPass(report) {
-		out = append(out, "回答说检查已通过，这次没有完整通过的验收。")
+		if zh {
+			out = append(out, "回答说检查已通过，这次没有完整通过的验收。")
+		} else {
+			out = append(out, "The answer says checks passed, but this turn has no fully passing acceptance.")
+		}
 	}
 	seen := map[string]bool{}
 	for _, sentence := range editClaim.FindAllString(answer, -1) {
@@ -176,7 +183,11 @@ func claimFindings(answer string, report DeliveryReport, figures map[string]bool
 				continue
 			}
 			seen[token] = true
-			out = append(out, "回答说写过 `"+token+"`，记录里没有这个文件的写入。")
+			if zh {
+				out = append(out, "回答说写过 `"+token+"`，记录里没有这个文件的写入。")
+			} else {
+				out = append(out, "The answer says it wrote `"+token+"`, but there is no write record for that file.")
+			}
 			if len(out) >= 8 {
 				return out
 			}
@@ -189,9 +200,35 @@ func claimFindings(answer string, report DeliveryReport, figures map[string]bool
 		if financeFigureKnown(figures, figure) {
 			continue
 		}
-		out = append(out, "回答里的 "+figure+" 不是这次金融工具返回的数字。")
+		if zh {
+			out = append(out, "回答里的 "+figure+" 不是这次金融工具返回的数字。")
+		} else {
+			out = append(out, "The figure "+figure+" in the answer was not returned by a finance tool this turn.")
+		}
 	}
 	return out
+}
+
+// claimLocaleZH is true when the answer is predominantly Chinese.
+// English coding sessions must not get a Chinese unverified footer.
+func claimLocaleZH(answer string) bool {
+	latin, cjk := 0, 0
+	for _, r := range answer {
+		switch {
+		case (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z'):
+			latin++
+		case r >= 0x4E00 && r <= 0x9FFF:
+			cjk++
+		}
+	}
+	return cjk > latin
+}
+
+func claimNoteHeaderFor(answer string) string {
+	if claimLocaleZH(answer) {
+		return claimNoteHeaderZH
+	}
+	return claimNoteHeaderEN
 }
 
 func checksSupportPass(report DeliveryReport) bool {
@@ -227,7 +264,8 @@ func wrotePath(report DeliveryReport, token string) bool {
 // annotateClaims leaves the model's words in place and appends a note when
 // a hard claim has no record. A turn with no evidence is unchanged.
 func annotateClaims(answer string, evidence *turnEvidence) string {
-	if evidence == nil || strings.Contains(answer, claimNoteHeader) {
+	header := claimNoteHeaderFor(answer)
+	if evidence == nil || strings.Contains(answer, claimNoteHeaderZH) || strings.Contains(answer, claimNoteHeaderEN) {
 		return answer
 	}
 	findings := claimFindings(answer, evidence.report("completed"), evidence.financeFigures)
@@ -237,7 +275,7 @@ func annotateClaims(answer string, evidence *turnEvidence) string {
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(answer, "\n"))
 	b.WriteString("\n\n")
-	b.WriteString(claimNoteHeader)
+	b.WriteString(header)
 	for _, finding := range findings {
 		b.WriteString("\n- ")
 		b.WriteString(finding)
