@@ -1,6 +1,7 @@
 //! Simulation-only, deterministic navigation with continuous safety and bridge adapters.
 pub mod bridge;
 pub mod safety;
+pub mod spatial;
 pub mod task_agent;
 
 use crate::safety::{
@@ -79,6 +80,9 @@ pub enum Request {
         limits: Option<Vec<JointLimit>>,
     },
     TelemetrySnapshot,
+    SolveSpatial {
+        params: Value,
+    },
 }
 
 #[derive(Default, Clone, Debug, Serialize)]
@@ -274,6 +278,7 @@ impl Engine {
             Request::ValidateVelocity { .. } => "validate_velocity",
             Request::ValidateJoints { .. } => "validate_joints",
             Request::TelemetrySnapshot => "telemetry_snapshot",
+            Request::SolveSpatial { .. } => "solve_spatial",
         };
         match request {
             Request::Estop { reason } => {
@@ -386,6 +391,12 @@ impl Engine {
                     "control_mode": self.control_mode,
                     "frames": self.telemetry.snapshot()
                 });
+            }
+            Request::SolveSpatial { params } => {
+                return match spatial::solve_spatial_constraints(&params) {
+                    Ok(result) => json!({"ok": true, "result": result}),
+                    Err(err) => json!({"ok": false, "error": err}),
+                };
             }
             _ => {}
         }
@@ -511,7 +522,8 @@ impl Engine {
             | Request::SetJointLimits { .. }
             | Request::ValidateVelocity { .. }
             | Request::ValidateJoints { .. }
-            | Request::TelemetrySnapshot => unreachable!(),
+            | Request::TelemetrySnapshot
+            | Request::SolveSpatial { .. } => unreachable!(),
         }
         json!({"ok": true, "result": self.snapshot()})
     }
@@ -540,6 +552,7 @@ impl Engine {
             Some("set_joint_limits") => &["op", "limits"],
             Some("validate_velocity") => &["op", "pose", "cmd", "obstacles", "env", "now_ms"],
             Some("validate_joints") => &["op", "commands", "limits"],
+            Some("solve_spatial") => &["op", "params"],
             _ => return self.fail("protocol", "invalid_request"),
         };
         if !parsed
@@ -652,7 +665,7 @@ fn serve_n(
         } else if req.method() == &tiny_http::Method::Post
             && matches!(
                 req.url(),
-                "/estop" | "/mode" | "/velocity/validate" | "/joints/validate"
+                "/estop" | "/mode" | "/velocity/validate" | "/joints/validate" | "/spatial/solve"
             )
         {
             let op = match req.url() {
@@ -660,6 +673,7 @@ fn serve_n(
                 "/mode" => "set_mode",
                 "/velocity/validate" => "validate_velocity",
                 "/joints/validate" => "validate_joints",
+                "/spatial/solve" => "solve_spatial",
                 _ => unreachable!(),
             };
             match read_request_body(&mut req).and_then(|raw| inject_op(&raw, op)) {
@@ -1035,5 +1049,15 @@ mod tests {
         assert!(send("GET", "/health", "evil.example", None).starts_with("HTTP/1.1 403"));
 
         assert_eq!(handle.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn solve_spatial_dispatch_works() {
+        let mut e = Engine::default();
+        let res = e.dispatch(
+            br#"{"op":"solve_spatial","params":{"operation":"reachability_check","target":[0.4,0.2,0.3]}}"#,
+        );
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["result"]["reachable"], true);
     }
 }

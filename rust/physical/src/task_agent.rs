@@ -198,6 +198,7 @@ impl TaskAgent {
                     | "validate_velocity"
                     | "validate_joints"
                     | "telemetry_snapshot"
+                    | "solve_spatial"
             )
         ) {
             return fail("invalid_request");
@@ -475,7 +476,8 @@ fn mcp_dispatch(agent: &mut TaskAgent, raw: &[u8], initialized: &mut bool) -> Op
                             "set_joint_limits",
                             "validate_velocity",
                             "validate_joints",
-                            "telemetry_snapshot"
+                            "telemetry_snapshot",
+                            "solve_spatial"
                         ]
                     }
                 }
