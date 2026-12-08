@@ -42,6 +42,7 @@ pub mod sandbox;
 pub mod skills;
 pub mod sql_readonly;
 pub mod subagent;
+pub mod system_proxy;
 pub mod tool_policy;
 pub mod tools;
 pub mod trajectory;

@@ -804,6 +804,8 @@ pub fn run_native_agent_with_history_streaming_steerable(
         .timeout_global(Some(timeout))
         .build()
         .new_agent();
+    let mut text_tool_retries = 0usize;
+    let mut prompt_echo_retries = 0usize;
 
     for _ in 0..max_rounds.clamp(1, 16) {
         if should_cancel() {
@@ -838,6 +840,32 @@ pub fn run_native_agent_with_history_streaming_steerable(
             continue;
         }
         if calls.is_empty() {
+            if super::turn_recovery::looks_like_text_tool_calls(&content)
+                && text_tool_retries < super::turn_recovery::MAX_TEXT_TOOL_CALL_RETRIES
+            {
+                text_tool_retries += 1;
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": super::turn_recovery::TEXT_TOOL_CALL_DIRECTIVE
+                }));
+                continue;
+            }
+            if super::turn_recovery::looks_like_prompt_echo(&content)
+                && prompt_echo_retries < super::turn_recovery::MAX_PROMPT_ECHO_RETRIES
+            {
+                prompt_echo_retries += 1;
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": super::turn_recovery::PROMPT_ECHO_DIRECTIVE
+                }));
+                continue;
+            }
             if let Some(nudge) = guard.verify_nudge(workspace) {
                 if !content.is_empty() {
                     messages.push(json!({ "role": "assistant", "content": content }));
@@ -919,6 +947,8 @@ fn run_messages_agent_with_history(
         .timeout_global(Some(timeout))
         .build()
         .new_agent();
+    let mut text_tool_retries = 0usize;
+    let mut prompt_echo_retries = 0usize;
 
     for _ in 0..max_rounds.clamp(1, 16) {
         aria_core::execution::ensure_running(should_cancel())?;
@@ -945,6 +975,32 @@ fn run_messages_agent_with_history(
         aria_core::execution::ensure_running(should_cancel())?;
         let (content, calls) = parse_messages_turn(&raw)?;
         if calls.is_empty() {
+            if super::turn_recovery::looks_like_text_tool_calls(&content)
+                && text_tool_retries < super::turn_recovery::MAX_TEXT_TOOL_CALL_RETRIES
+            {
+                text_tool_retries += 1;
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": super::turn_recovery::TEXT_TOOL_CALL_DIRECTIVE
+                }));
+                continue;
+            }
+            if super::turn_recovery::looks_like_prompt_echo(&content)
+                && prompt_echo_retries < super::turn_recovery::MAX_PROMPT_ECHO_RETRIES
+            {
+                prompt_echo_retries += 1;
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": super::turn_recovery::PROMPT_ECHO_DIRECTIVE
+                }));
+                continue;
+            }
             if let Some(nudge) = guard.verify_nudge(workspace) {
                 if !content.is_empty() {
                     messages.push(json!({ "role": "assistant", "content": content }));
@@ -1024,6 +1080,8 @@ fn run_gemini_agent_with_history(
         .timeout_global(Some(timeout))
         .build()
         .new_agent();
+    let mut text_tool_retries = 0usize;
+    let mut prompt_echo_retries = 0usize;
 
     for _ in 0..max_rounds.clamp(1, 16) {
         aria_core::execution::ensure_running(should_cancel())?;
@@ -1045,6 +1103,32 @@ fn run_gemini_agent_with_history(
         aria_core::execution::ensure_running(should_cancel())?;
         let (content, calls) = parse_gemini_turn(&raw)?;
         if calls.is_empty() {
+            if super::turn_recovery::looks_like_text_tool_calls(&content)
+                && text_tool_retries < super::turn_recovery::MAX_TEXT_TOOL_CALL_RETRIES
+            {
+                text_tool_retries += 1;
+                if !content.is_empty() {
+                    contents.push(json!({ "role": "model", "parts": [{ "text": content }] }));
+                }
+                contents.push(json!({
+                    "role": "user",
+                    "parts": [{ "text": super::turn_recovery::TEXT_TOOL_CALL_DIRECTIVE }]
+                }));
+                continue;
+            }
+            if super::turn_recovery::looks_like_prompt_echo(&content)
+                && prompt_echo_retries < super::turn_recovery::MAX_PROMPT_ECHO_RETRIES
+            {
+                prompt_echo_retries += 1;
+                if !content.is_empty() {
+                    contents.push(json!({ "role": "model", "parts": [{ "text": content }] }));
+                }
+                contents.push(json!({
+                    "role": "user",
+                    "parts": [{ "text": super::turn_recovery::PROMPT_ECHO_DIRECTIVE }]
+                }));
+                continue;
+            }
             if let Some(nudge) = guard.verify_nudge(workspace) {
                 if !content.is_empty() {
                     contents.push(json!({ "role": "model", "parts": [{ "text": content }] }));
@@ -1238,6 +1322,8 @@ fn run_cloud_agent_at_endpoint(
         .timeout_global(Some(timeout))
         .build()
         .new_agent();
+    let mut text_tool_retries = 0usize;
+    let mut prompt_echo_retries = 0usize;
 
     for _ in 0..max_rounds.clamp(1, 16) {
         aria_core::execution::ensure_running(should_cancel())?;
@@ -1267,6 +1353,32 @@ fn run_cloud_agent_at_endpoint(
         aria_core::execution::ensure_running(should_cancel())?;
         let (content, calls) = parse_openai_turn(&raw)?;
         if calls.is_empty() {
+            if super::turn_recovery::looks_like_text_tool_calls(&content)
+                && text_tool_retries < super::turn_recovery::MAX_TEXT_TOOL_CALL_RETRIES
+            {
+                text_tool_retries += 1;
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": super::turn_recovery::TEXT_TOOL_CALL_DIRECTIVE
+                }));
+                continue;
+            }
+            if super::turn_recovery::looks_like_prompt_echo(&content)
+                && prompt_echo_retries < super::turn_recovery::MAX_PROMPT_ECHO_RETRIES
+            {
+                prompt_echo_retries += 1;
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": super::turn_recovery::PROMPT_ECHO_DIRECTIVE
+                }));
+                continue;
+            }
             if let Some(nudge) = guard.verify_nudge(workspace) {
                 if !content.is_empty() {
                     messages.push(json!({ "role": "assistant", "content": content }));
