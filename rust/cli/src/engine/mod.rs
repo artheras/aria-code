@@ -1,3 +1,4 @@
+pub mod account_memory;
 pub mod agent;
 pub mod artifacts;
 pub mod audit;
