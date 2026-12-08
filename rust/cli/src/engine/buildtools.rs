@@ -422,6 +422,7 @@ pub fn run_buildtools_cli(args: &[String]) -> Result<String, String> {
             let root = unpack_tar_gz_opts(Path::new(archive), Path::new(dest), false)?;
             Ok(root.display().to_string())
         }
+        [sub, onedir] if sub == "verify" => verify_onedir(Path::new(onedir)),
         [sub, rest @ ..] if sub == "packages" => {
             let mut version = String::new();
             let mut out = PathBuf::new();
@@ -461,7 +462,7 @@ pub fn run_buildtools_cli(args: &[String]) -> Result<String, String> {
             let count = build_platform_packages(&version, &cli, &mcp, &out)?;
             Ok(format!("Built {count} platform package(s) in {}", out.display()))
         }
-        _ => Err("Usage: buildtools <pack SOURCE OUT | unpack [--dereference] ARCHIVE DEST | packages --version V --out DIR --binary P=A --mcp P=A>".into()),
+        _ => Err("Usage: buildtools <pack SOURCE OUT | unpack [--dereference] ARCHIVE DEST | verify ONEDIR | packages --version V --out DIR --binary P=A --mcp P=A>".into()),
     }
 }
 
@@ -473,6 +474,176 @@ pub fn contents_dir(onedir: &Path) -> PathBuf {
     } else {
         onedir.to_path_buf()
     }
+}
+
+fn exe_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Build an isolated environment for release smoke-testing without leaking host state.
+pub fn verification_env(temp: &Path) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = std::env::vars()
+        .filter(|(k, _)| {
+            let up = k.to_ascii_uppercase();
+            !(up.starts_with("ARIA_")
+                || up == "PYTHONPATH"
+                || up == "PYTHONHOME"
+                || up == "HOME"
+                || up == "USERPROFILE"
+                || up == "XDG_CONFIG_HOME"
+                || up == "XDG_DATA_HOME"
+                || up == "APPDATA"
+                || up == "LOCALAPPDATA")
+        })
+        .collect();
+    let temp_str = temp.display().to_string();
+    let state_str = temp.join("state").display().to_string();
+    for (k, v) in [
+        ("ARIA_HOME", state_str),
+        ("HOME", temp_str.clone()),
+        ("USERPROFILE", temp_str.clone()),
+        ("XDG_CONFIG_HOME", temp_str.clone()),
+        ("XDG_DATA_HOME", temp_str.clone()),
+        ("APPDATA", temp_str.clone()),
+        ("LOCALAPPDATA", temp_str),
+        ("ARIA_OFFLINE", "1".to_owned()),
+        ("ARIA_THEME", "dark".to_owned()),
+    ] {
+        env.push((k.to_owned(), v));
+    }
+    env
+}
+
+fn run_verification_cmd(
+    cwd: &Path,
+    env: &[(String, String)],
+    binary: &Path,
+    args: &[&str],
+) -> Result<String, String> {
+    let mut cmd = std::process::Command::new(binary);
+    cmd.args(args).current_dir(cwd).env_clear();
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("{} {args:?}: {e}", binary.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "{} {args:?}: exited with {}: {}",
+            binary.display(),
+            output.status,
+            stderr.trim()
+        ));
+    }
+    if output.stdout.len() > (1 << 20) {
+        return Err(format!(
+            "{} exceeded smoke-test output limit",
+            binary.display()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Smoke-test a packaged onedir distribution in an isolated temporary state directory.
+pub fn verify_onedir(directory: &Path) -> Result<String, String> {
+    let root = directory
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", directory.display()))?;
+    let frontend = root.join(exe_name("aria-code-bin"));
+    let worker = root.join(exe_name("aria-code-worker"));
+    let mut helper = contents_dir(&root).join(exe_name("aria-native"));
+    let engine = root.join(exe_name("aria-runtime"));
+    for path in [&frontend, &worker, &helper, &engine] {
+        if !path.is_file() {
+            return Err(format!("expected a regular file: {}", path.display()));
+        }
+    }
+
+    let temp = tempfile::Builder::new()
+        .prefix("aria-frozen-smoke-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    let state = temp.path().join("state");
+    fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+    fs::write(
+        state.join("config.json"),
+        br#"{"model":"gemini-3.8-flash","local_provider":"google","check_for_update_on_startup":false,"auto_save_sessions":true,"task_isolation":"off"}"#,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let env = verification_env(temp.path());
+    let version = run_verification_cmd(temp.path(), &env, &frontend, &["--version"])?;
+    if !version.starts_with("aria-code ") || version.len() == "aria-code ".len() {
+        return Err(format!("invalid frontend version: {version:?}"));
+    }
+    let worker_version = run_verification_cmd(
+        temp.path(),
+        &env,
+        &worker,
+        &["--aria-worker", "cli", "--version"],
+    )?;
+    if worker_version != version {
+        return Err(format!(
+            "frontend/worker version mismatch: {version:?} != {worker_version:?}"
+        ));
+    }
+    let engine_version = run_verification_cmd(temp.path(), &env, &engine, &["--version"])?;
+    let normalized_engine = format!(
+        "aria-code {}",
+        engine_version.trim_start_matches("aria-runtime ")
+    );
+    if normalized_engine != version {
+        return Err(format!(
+            "frontend/engine version mismatch: {version:?} != {engine_version:?}"
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        let aliases = temp.path().join("bin");
+        fs::create_dir_all(&aliases).map_err(|e| e.to_string())?;
+        for name in ["aria", "aria-code"] {
+            let alias = aliases.join(name);
+            std::os::unix::fs::symlink(&frontend, &alias).map_err(|e| e.to_string())?;
+            let got = run_verification_cmd(temp.path(), &env, &alias, &["--version"])?;
+            if got != version {
+                return Err(format!("{name} version mismatch"));
+            }
+            let help = run_verification_cmd(temp.path(), &env, &alias, &["--help"])?;
+            if help.is_empty() || help.contains("aria-native —") {
+                return Err(format!("{name} did not route to product help"));
+            }
+        }
+        let native_alias = aliases.join("aria-native");
+        std::os::unix::fs::symlink(&helper, &native_alias).map_err(|e| e.to_string())?;
+        helper = native_alias;
+    }
+
+    const MARKER: &str = "bundled runtime file access";
+    fs::write(temp.path().join("note.txt"), MARKER).map_err(|e| e.to_string())?;
+    let tool_out = run_verification_cmd(
+        temp.path(),
+        &env,
+        &helper,
+        &["tool", "read_file", r#"{"path":"note.txt"}"#],
+    )?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&tool_out).map_err(|e| format!("invalid tool JSON: {e}"))?;
+    let ok = parsed["result"]["success"].as_bool() == Some(true)
+        && parsed["result"]["data"].to_string().contains(MARKER);
+    if !ok {
+        return Err("bundled file tool did not return the fixture contents".into());
+    }
+
+    Ok(format!(
+        "{version}: Rust frontend, Go engine, frozen worker, file tool and layout passed"
+    ))
 }
 
 #[cfg(test)]
@@ -548,5 +719,14 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[test]
+    fn verify_env_isolates_host_vars_and_rejects_incomplete_onedir() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = verification_env(dir.path());
+        assert!(env.iter().any(|(k, v)| k == "ARIA_OFFLINE" && v == "1"));
+        assert!(env.iter().any(|(k, v)| k == "ARIA_THEME" && v == "dark"));
+        assert!(verify_onedir(dir.path()).is_err());
     }
 }
