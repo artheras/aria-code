@@ -218,7 +218,15 @@ func lineHasTicker(line string) bool {
 
 func tickerAllowed(symbol string) bool {
 	switch strings.ToUpper(symbol) {
-	case "USD", "CNY", "EUR", "GBP", "JPY", "THE", "AND", "FOR", "NOT", "ALL", "PCT":
+	case "USD", "CNY", "EUR", "GBP", "JPY", "THE", "AND", "FOR", "NOT", "ALL", "PCT",
+		"HTTP", "HTTPS", "HTML", "JSON", "YAML", "TOML", "XML", "CSS", "API", "URL",
+		"URI", "UUID", "TRUE", "FALSE", "NULL", "NONE", "FILE", "PATH", "CODE", "TEST",
+		"TODO", "FIXME", "NOTE", "WARN", "INFO", "DEBUG", "ERROR", "FATAL", "TRACE",
+		"TCP", "UDP", "SSH", "TLS", "SSL", "CPU", "GPU", "RAM", "SSD", "HDD",
+		"CLI", "GUI", "IDE", "SDK", "RPC", "SQL", "ORM", "PDF", "PNG", "JPG", "JPEG",
+		"SVG", "GIF", "CSV", "TSV", "LOG", "ENV", "GIT", "NPM", "PIP",
+		"RUST", "JAVA", "NODE", "NEXT", "REACT", "WASM", "LLVM", "MSVC",
+		"FROM", "WITH", "THIS", "THAT", "WHEN", "WHERE", "WHAT", "INTO", "OVER", "UNDER":
 		return false
 	default:
 		return symbol != ""

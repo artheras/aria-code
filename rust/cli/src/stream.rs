@@ -41,6 +41,120 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
+
+/// Parse `exec` argv into `(prompt, forwarded_flags, jsonl)`.
+///
+/// Accepts the same option shapes as interactive chat, before or after the
+/// prompt, so headless `exec --local --model qwen… "prompt"` works the same as
+/// `aria-code --local --model qwen…`.
+pub fn parse_exec_argv(args: impl IntoIterator<Item = OsString>) -> Result<(String, Vec<OsString>, bool), String> {
+    let mut jsonl = false;
+    let mut forwarded = Vec::new();
+    let mut prompt: Option<String> = None;
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let text = arg
+            .to_str()
+            .ok_or("exec arguments must be UTF-8")?
+            .to_owned();
+        if prompt.is_none() {
+            match text.as_str() {
+                "--jsonl" => {
+                    jsonl = true;
+                    continue;
+                }
+                "--" => continue,
+                "--thinking" | "--local" | "--dangerously-skip-permissions" => {
+                    forwarded.push(arg);
+                    continue;
+                }
+                other => {
+                    let (name, inline) = other
+                        .split_once('=')
+                        .map_or((other, None), |(k, v)| (k, Some(v)));
+                    match name {
+                        "--model" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir" => {
+                            let value = if let Some(value) = inline {
+                                OsString::from(value)
+                            } else {
+                                iter.next().ok_or_else(|| format!("{name} requires a value"))?
+                            };
+                            let value_text = value
+                                .to_str()
+                                .ok_or_else(|| format!("{name} value must be UTF-8"))?;
+                            if value_text.is_empty() || value_text.starts_with('-') {
+                                return Err(format!("{name} requires a non-empty value"));
+                            }
+                            forwarded.push(OsString::from(name));
+                            forwarded.push(value);
+                            continue;
+                        }
+                        _ if other.starts_with('-') => {
+                            return Err(format!(
+                                "Unsupported exec option: {other}. Use run for the full Python CLI."
+                            ));
+                        }
+                        _ => {
+                            prompt = Some(text);
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        // After the prompt: optional `--` then more of the same flags.
+        if text == "--" {
+            continue;
+        }
+        match text.as_str() {
+            "--jsonl" => jsonl = true,
+            "--thinking" | "--local" | "--dangerously-skip-permissions" => forwarded.push(arg),
+            other => {
+                let (name, inline) = other
+                    .split_once('=')
+                    .map_or((other, None), |(k, v)| (k, Some(v)));
+                match name {
+                    "--model" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir" => {
+                        let value = if let Some(value) = inline {
+                            OsString::from(value)
+                        } else {
+                            iter.next().ok_or_else(|| format!("{name} requires a value"))?
+                        };
+                        let value_text = value
+                            .to_str()
+                            .ok_or_else(|| format!("{name} value must be UTF-8"))?;
+                        if value_text.is_empty() || value_text.starts_with('-') {
+                            return Err(format!("{name} requires a non-empty value"));
+                        }
+                        forwarded.push(OsString::from(name));
+                        forwarded.push(value);
+                    }
+                    _ if other.starts_with('-') => {
+                        return Err(format!(
+                            "Unsupported exec option: {other}. Use run for the full Python CLI."
+                        ));
+                    }
+                    _ => {
+                        return Err(
+                            "exec accepts one prompt; put model/url/local flags around it".into(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let prompt = prompt.ok_or("exec requires a prompt")?;
+    if prompt.trim().is_empty() || prompt.len() > 65_536 {
+        return Err("exec prompt must be non-empty and at most 64 KiB".into());
+    }
+    validate_args(&forwarded)?;
+    Ok((prompt, forwarded, jsonl))
+}
+
+pub fn args_request_local(args: &[OsString]) -> bool {
+    args.iter().any(|arg| arg == "--local")
+}
+
 pub fn exec(
     python: &OsStr,
     workspace: &Path,

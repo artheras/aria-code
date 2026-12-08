@@ -78,11 +78,13 @@ Examples:
 Tools: read_file, list_files, search_code, write_file, edit_file, multi_edit.
 Tool requests are confined to DIR (default: current directory); writes require
 explicit per-invocation --approve-write. Persistent tool denials still apply.
-Timeout: tools 30000 ms, exec 300000 ms by default. Tool stdout contains JSON only.
+Timeout: tools 30000 ms, exec 300000 ms by default (900000 ms when --local).
+--timeout-ms accepts 1..1800000. Tool stdout contains JSON only.
 Exec renders streamed answer text to stdout and progress to stderr. --jsonl keeps
 validated events on stdout. Render replays JSONL without Python or model calls.
-Exec options: --model, --url, --thinking, --local, --allow-tools,
---dangerously-skip-permissions, --add-dir, --read-dir. Approvals are never added.
+Exec options may appear before or after the prompt: --model, --url, --thinking,
+--local, --allow-tools, --dangerously-skip-permissions, --add-dir, --read-dir.
+Approvals are never added.
 Use --python or ARIA_PYTHON to select the installed Python Aria environment.
 Index imports/symbols read one JSON request on stdin and emit one JSON response.
 Chat is a persistent Rust terminal interface (native by default; pass --with-python for Python runtime, --jsonl for protocol).
@@ -326,8 +328,8 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     .to_str()
                     .and_then(|s| s.parse().ok())
                     .ok_or("Invalid timeout")?;
-                if !(1..=300_000).contains(&ms) {
-                    return Err("Timeout must be 1..300000 ms".into());
+                if !(1..=1_800_000).contains(&ms) {
+                    return Err("Timeout must be 1..1800000 ms".into());
                 }
                 timeout = Duration::from_millis(ms);
             }
@@ -478,25 +480,13 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 break Mode::Render(jsonl);
             }
             Some("exec") => {
-                let mut next = args.next();
-                let jsonl = next.as_deref() == Some(std::ffi::OsStr::new("--jsonl"));
-                if jsonl {
-                    next = args.next();
-                }
-                if next.as_deref() == Some(std::ffi::OsStr::new("--")) {
-                    next = args.next();
-                }
-                let prompt = utf8(next, "exec requires a prompt")?;
-                if prompt.trim().is_empty() || prompt.len() > 65_536 {
-                    return Err("exec prompt must be non-empty and at most 64 KiB".into());
-                }
-                let mut rest: Vec<_> = args.collect();
-                if rest.first().is_some_and(|a| a == "--") {
-                    rest.remove(0);
-                }
-                stream::validate_args(&rest)?;
+                let (prompt, rest, jsonl) = stream::parse_exec_argv(args)?;
                 if !timeout_set {
-                    timeout = Duration::from_secs(300);
+                    timeout = if stream::args_request_local(&rest) {
+                        Duration::from_secs(900)
+                    } else {
+                        Duration::from_secs(300)
+                    };
                 }
                 break Mode::Exec {
                     prompt,
@@ -2686,12 +2676,55 @@ mod tests {
         }
     }
     #[test]
+    fn exec_accepts_local_flags_before_prompt() {
+        let opts = options(&[
+            "exec",
+            "--local",
+            "--model",
+            "qwen2.5-coder:7b",
+            "--url",
+            "http://127.0.0.1:11434",
+            "list files",
+        ])
+        .unwrap();
+        match opts.mode {
+            Mode::Exec { prompt, args, jsonl } => {
+                assert_eq!(prompt, "list files");
+                assert!(!jsonl);
+                assert_eq!(
+                    args,
+                    vec![
+                        OsString::from("--local"),
+                        OsString::from("--model"),
+                        OsString::from("qwen2.5-coder:7b"),
+                        OsString::from("--url"),
+                        OsString::from("http://127.0.0.1:11434"),
+                    ]
+                );
+            }
+            other => panic!("wrong mode: {other:?}"),
+        }
+        assert_eq!(opts.timeout, Duration::from_secs(900));
+    }
+
+    #[test]
+    fn exec_keeps_cloud_default_timeout_without_local() {
+        let opts = options(&["exec", "hello world"]).unwrap();
+        assert_eq!(opts.timeout, Duration::from_secs(300));
+        assert!(options(&["--timeout-ms", "1200000", "exec", "hello"])
+            .unwrap()
+            .timeout
+            .as_millis()
+            == 1_200_000);
+    }
+
+    #[test]
     fn rejects_invalid_parameters() {
         for args in [
             vec!["tool", "read_file", "[]"],
             vec!["tool", "read_file", "{broken"],
             vec!["--timeout-ms", "0"],
-            vec!["--timeout-ms", "300001"],
+            vec!["--timeout-ms", "1800001"],
             vec!["--python"],
             vec!["index"],
             vec!["index", "exports"],

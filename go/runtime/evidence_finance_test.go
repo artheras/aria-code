@@ -40,7 +40,7 @@ func TestAPriceWithoutAFinanceResultIsUnverified(t *testing.T) {
 	e := newTurnEvidence(t.TempDir())
 	e.financeFigures = map[string]bool{"210.5": true}
 	answer := annotateClaims("AAPL is $199.", e)
-	if !strings.Contains(answer, "AAPL is $199.") || !strings.Contains(answer, claimNoteHeader) || !strings.Contains(answer, "199") {
+	if !strings.Contains(answer, "AAPL is $199.") || !strings.Contains(answer, claimNoteHeaderEN) || !strings.Contains(answer, "199") || strings.Contains(answer, claimNoteHeaderZH) {
 		t.Fatal(answer)
 	}
 }
@@ -114,5 +114,17 @@ func TestPositionQuantityIsKeptFromTheService(t *testing.T) {
 	findings := claimFindings("AAPL 持仓 12，市值 2526。", DeliveryReport{}, numbers)
 	if len(findings) != 0 {
 		t.Fatal(findings)
+	}
+}
+
+func TestHTTPStatusIsNotAFinanceClaim(t *testing.T) {
+	findings := claimFindings("The server returned HTTP 404 and ERROR 500.", DeliveryReport{}, nil)
+	if len(findings) != 0 {
+		t.Fatal(findings)
+	}
+	e := newTurnEvidence(t.TempDir())
+	answer := annotateClaims("Fixed the handler; HTTP 200 on /health.", e)
+	if answer != "Fixed the handler; HTTP 200 on /health." {
+		t.Fatal(answer)
 	}
 }
