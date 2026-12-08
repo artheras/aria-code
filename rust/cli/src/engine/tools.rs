@@ -1787,23 +1787,6 @@ pub fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
-                "name": "solve_spatial_constraints",
-                "description": "Deterministic 3D collision, reachability, planar 2-link inverse kinematics, and trajectory safety checks for physical AI.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "operation": {
-                            "type": "string",
-                            "enum": ["collision_check", "distance_matrix", "reachability_check", "inverse_kinematics_2d", "trajectory_check"]
-                        }
-                    },
-                    "required": ["operation"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "inspect_data",
                 "description": "Profile and summarize tabular/structured datasets (CSV, TSV, JSON, JSONL, XLSX) without loading raw rows into context.",
                 "parameters": {
@@ -1953,6 +1936,37 @@ pub fn tool_schemas() -> Value {
         Value::Array(items) => items,
         _ => Vec::new(),
     };
+    schemas.push(json!({
+        "type": "function",
+        "function": {
+            "name": "solve_spatial_constraints",
+            "description": "Deterministic 3D collision, reachability, planar 2-link inverse kinematics, and trajectory safety checks for physical AI.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["collision_check", "distance_matrix", "reachability_check", "inverse_kinematics_2d", "trajectory_check"]
+                    }
+                },
+                "required": ["operation"]
+            }
+        }
+    }));
+    schemas.push(json!({
+        "type": "function",
+        "function": {
+            "name": "inspect_3d_asset",
+            "description": "Inspect .gltf, .glb, .obj, or .stl 3D model files for triangle count, bounding box, dimensions, materials, and rendering recommendations.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace-relative path to 3D asset" }
+                },
+                "required": ["path"]
+            }
+        }
+    }));
     schemas.extend(super::quant_tools::tool_schemas());
     Value::Array(schemas)
 }
@@ -2575,6 +2589,15 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
         "lsp_references" => execute_lsp_tool(workspace, "references", args),
         "simulate_action" => execute_simulate_action(workspace, args),
         "solve_spatial_constraints" => aria_physical::spatial::solve_spatial_constraints(args),
+        "inspect_3d_asset" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            if rel.trim().is_empty() {
+                Err("inspect_3d_asset requires 'path' parameter".into())
+            } else {
+                resolve_read_path(workspace, rel)
+                    .and_then(|path| aria_physical::asset_3d::inspect_3d_asset_json(&path))
+            }
+        }
         "price_option" => super::quant_tools::execute_price_option(args),
         "optimize_portfolio" => super::quant_tools::execute_optimize_portfolio(args),
         "run_backtest" => super::quant_tools::execute_run_backtest(args),

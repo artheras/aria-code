@@ -1,4 +1,5 @@
 //! Simulation-only, deterministic navigation with continuous safety and bridge adapters.
+pub mod asset_3d;
 pub mod bridge;
 pub mod safety;
 pub mod spatial;
