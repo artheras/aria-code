@@ -4,7 +4,6 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use std::process::Command;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProxyConfig {
@@ -73,13 +72,12 @@ pub fn parse_system_proxy(text: &str) -> ProxyConfig {
 pub fn read_system_proxy() -> ProxyConfig {
     #[cfg(target_os = "macos")]
     {
-        if let Ok(output) = Command::new("scutil").arg("--proxy").output() {
+        if let Ok(output) = std::process::Command::new("scutil").arg("--proxy").output() {
             if output.status.success() {
                 return parse_system_proxy(&String::from_utf8_lossy(&output.stdout));
             }
         }
     }
-    let _ = Command::new("true");
     ProxyConfig::default()
 }
 

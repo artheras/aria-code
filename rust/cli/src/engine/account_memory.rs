@@ -332,8 +332,31 @@ mod tests {
         let server = std::thread::spawn(move || {
             for i in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 1024];
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header_str = String::from_utf8_lossy(&raw[..pos]);
+                        let content_len = header_str
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= pos + 4 + content_len {
+                            break;
+                        }
+                    }
+                }
                 let resp_body = if i == 0 {
                     r#"{"ok":true}"#
                 } else {
@@ -345,6 +368,8 @@ mod tests {
                     resp_body
                 );
                 stream.write_all(resp.as_bytes()).unwrap();
+                let _ = stream.flush();
+                let _ = stream.shutdown(std::net::Shutdown::Write);
             }
         });
 
