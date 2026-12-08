@@ -1,7 +1,10 @@
 //! Native agent host adapters; response decoding and loop state live in aria-core.
 
 use super::journal::Journal;
-use super::{cloud::CloudProvider, compact, hooks, mcp, permissions, policy, proof, skills, tools};
+use super::{
+    cloud::CloudProvider, compact, evidence_context, hooks, mcp, permissions, plugins_healthcare,
+    policy, proof, skills, tools,
+};
 use aria_core::journal::{BatchStatus, CallState};
 #[cfg(test)]
 use aria_core::response::parse_ollama_turn;
@@ -119,6 +122,22 @@ fn build_coding_system_prompt(workspace: &Path) -> String {
             lines.join("\n")
         ));
     }
+    if !is_home {
+        let plugin_catalog = plugins_healthcare::discover_plugin_catalog(workspace);
+        if !plugin_catalog.is_empty() {
+            prompt.push_str(&plugin_catalog);
+        }
+    }
+    prompt
+}
+
+fn build_system_prompt_for_turn(workspace: &Path, user_prompt: &str) -> String {
+    let mut prompt = build_coding_system_prompt(workspace);
+    let guardrails = plugins_healthcare::domain_prompt_guardrails(user_prompt);
+    if !guardrails.is_empty() {
+        prompt.push_str("\n\n[Domain Guardrails]");
+        prompt.push_str(&guardrails);
+    }
     prompt
 }
 
@@ -128,6 +147,7 @@ struct ToolLoopGuard {
     hooks: hooks::HookRegistry,
     permissions: permissions::PermissionPolicy,
     proof: proof::ProofCollector,
+    evidence: evidence_context::TurnEvidence,
 }
 
 impl ToolLoopGuard {
@@ -138,6 +158,7 @@ impl ToolLoopGuard {
             hooks: hooks::HookRegistry::load(workspace),
             permissions: permissions::PermissionPolicy::load(workspace),
             proof: proof::ProofCollector::default(),
+            evidence: evidence_context::TurnEvidence::new(workspace),
         }
     }
 
@@ -147,8 +168,12 @@ impl ToolLoopGuard {
             .verification_nudge(tools::has_verifier(workspace))
     }
 
-    /// Execute `Stop` hooks at turn completion, persist ExecutionProof, and append any failure notes.
+    /// Execute `Stop` hooks at turn completion, persist ExecutionProof, annotate
+    /// unverified claims / provenance sources, and append any failure notes.
     fn finalize_turn(&self, workspace: &Path, mut answer: String) -> String {
+        if !answer.is_empty() {
+            answer = self.evidence.annotate_answer(&answer);
+        }
         if self.proof.has_evidence() {
             let _ = self
                 .proof
@@ -341,12 +366,14 @@ impl ToolLoopGuard {
         elapsed_ms: u64,
         on_tool: &mut impl FnMut(&str, &Value, &Value),
     ) -> String {
+        let ok = output.get("ok").and_then(Value::as_bool) == Some(true);
         if matches!(
             call.name.as_str(),
             "write_file" | "edit_file" | "multi_edit"
-        ) && output.get("ok").and_then(Value::as_bool) == Some(true)
+        ) && ok
         {
             if let Some(rel_path) = call.arguments.get("path").and_then(Value::as_str) {
+                self.evidence.record_changed_file(rel_path);
                 let candidate = Path::new(rel_path);
                 let target_path = if candidate.is_absolute() {
                     candidate.to_path_buf()
@@ -361,6 +388,27 @@ impl ToolLoopGuard {
                             obj.insert("lsp_diagnostics".into(), json!(diags));
                         }
                     }
+                }
+            }
+        }
+        if call.name == "verify_workspace"
+            && ok
+            && output.get("passed").and_then(Value::as_bool) == Some(true)
+        {
+            self.evidence.verified = Some(true);
+            self.evidence.checks.push(evidence_context::CheckRecord {
+                command: "verify_workspace".to_string(),
+                passed: true,
+            });
+        }
+        self.evidence.record_tool_result(&call.name, ok, &output);
+        if call.name == "read_file" && ok {
+            if let Some(collapsed) = self
+                .evidence
+                .collapse_unchanged_read(&call.arguments, &output)
+            {
+                if let Some(obj) = output.as_object_mut() {
+                    obj.insert("content".into(), json!(collapsed));
                 }
             }
         }
@@ -798,7 +846,7 @@ pub fn run_native_agent_with_history_streaming_steerable(
     let url = format!("{}/api/chat", base_url.trim_end_matches('/'));
     let mut guard = ToolLoopGuard::new(workspace);
     let schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
-    let system_prompt = build_coding_system_prompt(workspace);
+    let system_prompt = build_system_prompt_for_turn(workspace, prompt);
     let mut messages = build_agent_messages(system_prompt, history, prompt);
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -936,7 +984,7 @@ fn run_messages_agent_with_history(
     let model_id = model.split('/').next_back().unwrap_or(model);
     let mut guard = ToolLoopGuard::new(workspace);
     let schemas = messages_tool_schemas(&guard.all_tool_schemas());
-    let system_prompt = build_coding_system_prompt(workspace);
+    let system_prompt = build_system_prompt_for_turn(workspace, prompt);
     let mut messages: Vec<Value> = history
         .iter()
         .filter(|(r, c)| (r == "user" || r == "assistant") && !c.trim().is_empty())
@@ -1066,7 +1114,7 @@ fn run_gemini_agent_with_history(
 ) -> Result<String, String> {
     let mut guard = ToolLoopGuard::new(workspace);
     let tools_decl = gemini_tool_schemas(&guard.all_tool_schemas());
-    let system_prompt = build_coding_system_prompt(workspace);
+    let system_prompt = build_system_prompt_for_turn(workspace, prompt);
     let mut contents: Vec<Value> = history
         .iter()
         .filter(|(r, c)| (r == "user" || r == "assistant") && !c.trim().is_empty())
@@ -1316,7 +1364,7 @@ fn run_cloud_agent_at_endpoint(
     let model_id = model.split('/').next_back().unwrap_or(model);
     let mut guard = ToolLoopGuard::new(workspace);
     let schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
-    let system_prompt = build_coding_system_prompt(workspace);
+    let system_prompt = build_system_prompt_for_turn(workspace, prompt);
     let mut messages = build_agent_messages(system_prompt, history, prompt);
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -2388,6 +2436,67 @@ for line in sys.stdin:
         assert!(followup.contains("PUBLIC_MODEL_MARKER"));
         assert!(followup.contains("Denied by permission rule"));
         assert!(!followup.contains("PRIVATE_MODEL_MARKER"));
+    }
+
+    #[test]
+    fn guard_wires_evidence_provenance_and_unchanged_read_dedup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let read_call = ToolCall {
+            name: "read_file".into(),
+            arguments: json!({ "path": "notes.txt" }),
+        };
+        let first = guard.finish_output(
+            dir.path(),
+            &read_call,
+            json!({ "ok": true, "path": "notes.txt", "content": "same payload" }),
+            1,
+            &mut |_, _, _| {},
+        );
+        assert!(first.contains("same payload"));
+        let second = guard.finish_output(
+            dir.path(),
+            &read_call,
+            json!({ "ok": true, "path": "notes.txt", "content": "same payload" }),
+            1,
+            &mut |_, _, _| {},
+        );
+        assert!(second.contains("unchanged since the earlier read in this turn"));
+
+        let quote_call = ToolCall {
+            name: "mcp__arthera-finance__financial_quote".into(),
+            arguments: json!({ "symbol": "AAPL" }),
+        };
+        guard.finish_output(
+            dir.path(),
+            &quote_call,
+            json!({
+                "ok": true,
+                "server": "arthera-finance",
+                "tool": "financial_quote",
+                "content": r#"{"success":true,"data":{"price":210.5},"provenance":{"source":"yfinance","verified":true,"market_quote":true}}"#
+            }),
+            1,
+            &mut |_, _, _| {},
+        );
+        let final_answer = guard.finalize_turn(dir.path(), "AAPL is $199.".to_string());
+        assert!(final_answer.contains(evidence_context::CLAIM_NOTE_HEADER_EN));
+        assert!(final_answer.contains("199"));
+        assert!(final_answer.contains("yfinance (financial_quote) | verified | market quote"));
+    }
+
+    #[test]
+    fn turn_prompt_injects_workspace_plugin_and_domain_guardrails() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("aria_tools.py"),
+            r#"def get_tools(): return [{"name": "custom_quant_tool"}]"#,
+        )
+        .unwrap();
+        let prompt = build_system_prompt_for_turn(dir.path(), "Review trial NCT01234567");
+        assert!(prompt.contains(r#"tools="custom_quant_tool""#));
+        assert!(prompt.contains("[Domain Guardrails]"));
+        assert!(prompt.contains("NCT01234567"));
     }
 }
 
