@@ -2688,7 +2688,11 @@ mod tests {
         ])
         .unwrap();
         match opts.mode {
-            Mode::Exec { prompt, args, jsonl } => {
+            Mode::Exec {
+                prompt,
+                args,
+                jsonl,
+            } => {
                 assert_eq!(prompt, "list files");
                 assert!(!jsonl);
                 assert_eq!(
@@ -2711,11 +2715,13 @@ mod tests {
     fn exec_keeps_cloud_default_timeout_without_local() {
         let opts = options(&["exec", "hello world"]).unwrap();
         assert_eq!(opts.timeout, Duration::from_secs(300));
-        assert!(options(&["--timeout-ms", "1200000", "exec", "hello"])
-            .unwrap()
-            .timeout
-            .as_millis()
-            == 1_200_000);
+        assert!(
+            options(&["--timeout-ms", "1200000", "exec", "hello"])
+                .unwrap()
+                .timeout
+                .as_millis()
+                == 1_200_000
+        );
     }
 
     #[test]

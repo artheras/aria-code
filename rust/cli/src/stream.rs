@@ -41,13 +41,14 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
     Ok(())
 }
 
-
 /// Parse `exec` argv into `(prompt, forwarded_flags, jsonl)`.
 ///
 /// Accepts the same option shapes as interactive chat, before or after the
 /// prompt, so headless `exec --local --model qwen… "prompt"` works the same as
 /// `aria-code --local --model qwen…`.
-pub fn parse_exec_argv(args: impl IntoIterator<Item = OsString>) -> Result<(String, Vec<OsString>, bool), String> {
+pub fn parse_exec_argv(
+    args: impl IntoIterator<Item = OsString>,
+) -> Result<(String, Vec<OsString>, bool), String> {
     let mut jsonl = false;
     let mut forwarded = Vec::new();
     let mut prompt: Option<String> = None;
@@ -77,7 +78,8 @@ pub fn parse_exec_argv(args: impl IntoIterator<Item = OsString>) -> Result<(Stri
                             let value = if let Some(value) = inline {
                                 OsString::from(value)
                             } else {
-                                iter.next().ok_or_else(|| format!("{name} requires a value"))?
+                                iter.next()
+                                    .ok_or_else(|| format!("{name} requires a value"))?
                             };
                             let value_text = value
                                 .to_str()
@@ -118,7 +120,8 @@ pub fn parse_exec_argv(args: impl IntoIterator<Item = OsString>) -> Result<(Stri
                         let value = if let Some(value) = inline {
                             OsString::from(value)
                         } else {
-                            iter.next().ok_or_else(|| format!("{name} requires a value"))?
+                            iter.next()
+                                .ok_or_else(|| format!("{name} requires a value"))?
                         };
                         let value_text = value
                             .to_str()
