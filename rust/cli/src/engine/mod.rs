@@ -2,6 +2,7 @@ pub mod agent;
 pub mod artifacts;
 pub mod audit;
 pub mod auth;
+pub mod buildtools;
 pub mod canvas;
 pub mod cloud;
 pub mod compact;
