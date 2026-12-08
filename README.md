@@ -121,6 +121,11 @@ Inside the session, switch to the tag you pulled. These three commands select th
 
 `/doctor` and `aria health` report when the default model has no credentials, and they name this local path. A fresh install does not stop on a raw Google credential error.
 
+The checks are the same on a local model:
+
+- `/review` has an independent reviewer read your uncommitted change and lists prioritised findings with file and line. `/verify` runs the project's checks first, then that review ([code review](docs/code-review.md)).
+- When a turn used a tool that returns a provenance envelope, the answer ends with a short **Sources you can check** note: the source, the as-of time, and whether the envelope says verified, stale or market quote. financial-service stamps an envelope on every result, Aria's own quant tools do when served over MCP, and the built-in quant tools such as `dcf_valuation` mark their results `source: aria-quant`, which is listed the same way. The note follows the language of the answer, so an English session gets it in English, and it never pastes the raw JSON. A claim in the answer with no matching record is still marked unverified as before.
+
 Or run a single task in an existing project:
 
 ```bash
