@@ -36,6 +36,7 @@ pub fn is_read_only_tool(name: &str, args: &Value) -> bool {
             | "simulate_action"
             | "inspect_data"
             | "code_diagnostics"
+            | "list_checkpoints"
             | "web_search"
             | "web_fetch"
             | "read_skill"

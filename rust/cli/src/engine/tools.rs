@@ -326,16 +326,23 @@ fn save_checkpoint(workspace: &Path, target: &Path, rel: &str) {
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let existed = target.exists();
-    let prev = if existed {
-        fs::read_to_string(target).ok()
-    } else {
-        None
-    };
-    stack.push(json!({
-        "path": rel,
-        "existed": existed,
-        "content": prev,
-    }));
+    let mut entry = serde_json::Map::new();
+    entry.insert("path".into(), json!(rel));
+    entry.insert("existed".into(), json!(existed));
+    if existed {
+        if let Ok(bytes) = fs::read(target) {
+            if let Ok(text) = String::from_utf8(bytes.clone()) {
+                entry.insert("content".into(), json!(text));
+            } else {
+                use base64::Engine as _;
+                entry.insert(
+                    "content_b64".into(),
+                    json!(base64::engine::general_purpose::STANDARD.encode(&bytes)),
+                );
+            }
+        }
+    }
+    stack.push(Value::Object(entry));
     if stack.len() > 32 {
         stack.drain(..stack.len() - 32);
     }
@@ -343,6 +350,43 @@ fn save_checkpoint(workspace: &Path, target: &Path, rel: &str) {
         &history_path,
         serde_json::to_string(&stack).unwrap_or_else(|_| "[]".into()),
     );
+}
+
+/// List available checkpoints in `.aria/checkpoints/history.json` (most recent first).
+pub fn list_checkpoints(workspace: &Path) -> Result<Value, String> {
+    let base = workspace
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace: {e}"))?;
+    let history_path = base.join(".aria").join("checkpoints").join("history.json");
+    let stack: Vec<Value> = fs::read_to_string(&history_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let items: Vec<Value> = stack
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(rev_idx, entry)| {
+            let existed = entry["existed"].as_bool().unwrap_or(false);
+            let kind = if !existed {
+                "new_file"
+            } else if entry["content_b64"].is_string() {
+                "binary"
+            } else {
+                "text"
+            };
+            json!({
+                "steps_back": rev_idx + 1,
+                "path": entry["path"],
+                "existed": existed,
+                "kind": kind,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "count": items.len(),
+        "checkpoints": items,
+    }))
 }
 
 /// Restore the most recent file edit/write saved in `.aria/checkpoints/history.json`.
@@ -1634,6 +1678,17 @@ pub fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "list_checkpoints",
+                "description": "List saved file checkpoints (most recent first) before rewinding.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {}
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "git_worktree",
                 "description": "List, create, or remove isolated git worktrees under `.aria/worktrees/`.",
                 "parameters": {
@@ -2471,6 +2526,7 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
             repo_map(workspace, max_files)
         }
         "restore_checkpoint" => restore_checkpoint(workspace),
+        "list_checkpoints" => list_checkpoints(workspace),
         "git_worktree" => {
             let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
             let name = args.get("name").and_then(Value::as_str);
@@ -3243,6 +3299,17 @@ mod tests {
         let restored = restore_checkpoint(dir.path()).unwrap();
         assert_eq!(restored["restored"], "crlf.txt");
         assert_eq!(fs::read(dir.path().join("crlf.txt")).unwrap(), raw_bytes);
+
+        let bin_path = dir.path().join("blob.bin");
+        fs::write(&bin_path, [0xffu8, 0x00, 0xfe, 0x01]).unwrap();
+        save_checkpoint(dir.path(), &bin_path, "blob.bin");
+        fs::write(&bin_path, b"overwritten").unwrap();
+        let listed = list_checkpoints(dir.path()).unwrap();
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["checkpoints"][0]["kind"], "binary");
+        let restored_bin = restore_checkpoint(dir.path()).unwrap();
+        assert_eq!(restored_bin["restored"], "blob.bin");
+        assert_eq!(fs::read(&bin_path).unwrap(), [0xffu8, 0x00, 0xfe, 0x01]);
 
         let mut msgs = Vec::new();
         for i in 0..12 {

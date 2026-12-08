@@ -3,6 +3,11 @@ pub mod bridge;
 pub mod safety;
 pub mod task_agent;
 
+use crate::safety::{
+    validate_guarded_velocity, validate_joint_commands, ControlMode, Geofence, JointCommand,
+    JointLimit, ObstacleCircle, Pose2D, SafetyEnvelope, SupervisorState, TelemetryBuffer,
+    TelemetryFrame, Twist2D, WatchdogState,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -14,6 +19,7 @@ pub type Cell = [u16; 2];
 const MAX_MESSAGE: usize = 65_536;
 const MAX_EVENTS: usize = 4096;
 const MAX_STEPS: u64 = 512;
+const TELEMETRY_CAPACITY: usize = 256;
 const OBSERVATION_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -45,6 +51,34 @@ pub enum Request {
     },
     Stop,
     Snapshot,
+    Estop {
+        reason: Option<String>,
+    },
+    SetMode {
+        mode: ControlMode,
+    },
+    SetGeofence {
+        geofence: Option<Geofence>,
+    },
+    SetWatchdog {
+        watchdog: Option<WatchdogState>,
+    },
+    SetJointLimits {
+        limits: Vec<JointLimit>,
+    },
+    ValidateVelocity {
+        pose: Pose2D,
+        cmd: Twist2D,
+        #[serde(default)]
+        obstacles: Vec<ObstacleCircle>,
+        env: Option<SafetyEnvelope>,
+        now_ms: u64,
+    },
+    ValidateJoints {
+        commands: Vec<JointCommand>,
+        limits: Option<Vec<JointLimit>>,
+    },
+    TelemetrySnapshot,
 }
 
 #[derive(Default, Clone, Debug, Serialize)]
@@ -73,7 +107,6 @@ struct World {
 
 /// Only a revision issued by observe and still inside its lease may act.
 /// A plan is stored in the host; a client cannot replace its path in step.
-#[derive(Default)]
 pub struct Engine {
     world: Option<World>,
     revision: u64,
@@ -83,6 +116,31 @@ pub struct Engine {
     sequence: u64,
     events: VecDeque<Value>,
     dropped_events: u64,
+    control_mode: ControlMode,
+    geofence: Option<Geofence>,
+    watchdog: Option<WatchdogState>,
+    joint_limits: Vec<JointLimit>,
+    telemetry: TelemetryBuffer,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self {
+            world: None,
+            revision: 0,
+            next_plan: 0,
+            observation: None,
+            plan: None,
+            sequence: 0,
+            events: VecDeque::new(),
+            dropped_events: 0,
+            control_mode: ControlMode::Autonomous,
+            geofence: None,
+            watchdog: None,
+            joint_limits: Vec::new(),
+            telemetry: TelemetryBuffer::new(TELEMETRY_CAPACITY),
+        }
+    }
 }
 
 fn inside(s: &Scenario, c: Cell) -> bool {
@@ -190,7 +248,9 @@ impl Engine {
             .map(|p| json!({"id": p.id, "remaining": p.remaining}));
         json!({"backend": "rust-grid-v1", "simulation_only": true, "physics_engine": false,
             "revision": self.revision, "world": world, "plan": plan,
-            "events": self.events, "dropped_events": self.dropped_events})
+            "events": self.events, "dropped_events": self.dropped_events,
+            "control_mode": self.control_mode, "geofence": self.geofence,
+            "watchdog": self.watchdog, "telemetry_frames": self.telemetry.snapshot().len()})
     }
 
     pub fn handle(&mut self, request: Request) -> Value {
@@ -206,7 +266,129 @@ impl Engine {
             Request::Obstacle { .. } => "obstacle",
             Request::Stop => "stop",
             Request::Snapshot => "snapshot",
+            Request::Estop { .. } => "estop",
+            Request::SetMode { .. } => "set_mode",
+            Request::SetGeofence { .. } => "set_geofence",
+            Request::SetWatchdog { .. } => "set_watchdog",
+            Request::SetJointLimits { .. } => "set_joint_limits",
+            Request::ValidateVelocity { .. } => "validate_velocity",
+            Request::ValidateJoints { .. } => "validate_joints",
+            Request::TelemetrySnapshot => "telemetry_snapshot",
         };
+        match request {
+            Request::Estop { reason } => {
+                self.control_mode = ControlMode::EStop;
+                if let Some(w) = self.world.as_mut() {
+                    w.stopped = true;
+                    self.plan = None;
+                    self.observation = None;
+                    self.revision += 1;
+                }
+                self.log(op, true, "estop");
+                if let Some(reason) = reason {
+                    self.events.back_mut().unwrap()["reason"] = json!(reason);
+                }
+                return json!({
+                    "ok": true,
+                    "control_mode": self.control_mode,
+                    "result": self.snapshot()
+                });
+            }
+            Request::SetMode { mode } => {
+                self.control_mode = mode;
+                if mode == ControlMode::EStop {
+                    if let Some(w) = self.world.as_mut() {
+                        w.stopped = true;
+                        self.plan = None;
+                        self.observation = None;
+                        self.revision += 1;
+                    }
+                }
+                self.log(op, true, "mode_updated");
+                return json!({
+                    "ok": true,
+                    "control_mode": self.control_mode
+                });
+            }
+            Request::SetGeofence { geofence } => {
+                self.geofence = geofence;
+                self.log(op, true, "geofence_updated");
+                return json!({
+                    "ok": true,
+                    "geofence": self.geofence
+                });
+            }
+            Request::SetWatchdog { watchdog } => {
+                self.watchdog = watchdog;
+                self.log(op, true, "watchdog_updated");
+                return json!({
+                    "ok": true,
+                    "watchdog": self.watchdog
+                });
+            }
+            Request::SetJointLimits { limits } => {
+                self.joint_limits = limits;
+                self.log(op, true, "joint_limits_updated");
+                return json!({
+                    "ok": true,
+                    "joint_limits_count": self.joint_limits.len()
+                });
+            }
+            Request::ValidateVelocity {
+                pose,
+                cmd,
+                obstacles,
+                env,
+                now_ms,
+            } => {
+                let supervisor = SupervisorState {
+                    mode: self.control_mode,
+                    geofence: self.geofence,
+                    watchdog: self.watchdog,
+                    now_ms,
+                };
+                let verdict = validate_guarded_velocity(
+                    pose,
+                    cmd,
+                    &obstacles,
+                    env.unwrap_or_default(),
+                    supervisor,
+                );
+                self.telemetry.push(TelemetryFrame {
+                    timestamp_ms: now_ms,
+                    pose,
+                    twist: verdict.clamped_twist,
+                    mode: self.control_mode,
+                    min_clearance_m: verdict.min_obstacle_clearance_m,
+                    allowed: verdict.allowed,
+                    reason: verdict.reason.clone(),
+                });
+                self.log(op, verdict.allowed, "velocity_validated");
+                return json!({
+                    "ok": true,
+                    "control_mode": self.control_mode,
+                    "verdict": verdict
+                });
+            }
+            Request::ValidateJoints { commands, limits } => {
+                let active_limits = limits.as_deref().unwrap_or(&self.joint_limits);
+                let verdict = validate_joint_commands(&commands, active_limits, self.control_mode);
+                self.log(op, verdict.allowed, "joints_validated");
+                return json!({
+                    "ok": true,
+                    "control_mode": self.control_mode,
+                    "verdict": verdict
+                });
+            }
+            Request::TelemetrySnapshot => {
+                return json!({
+                    "ok": true,
+                    "control_mode": self.control_mode,
+                    "frames": self.telemetry.snapshot()
+                });
+            }
+            _ => {}
+        }
         if let Request::Init { scenario } = request {
             if let Err(code) = validate(&scenario) {
                 return self.fail(op, code);
@@ -321,7 +503,15 @@ impl Engine {
                 p.revision = self.revision;
                 self.log(op, true, "moved");
             }
-            Request::Init { .. } => unreachable!(),
+            Request::Init { .. }
+            | Request::Estop { .. }
+            | Request::SetMode { .. }
+            | Request::SetGeofence { .. }
+            | Request::SetWatchdog { .. }
+            | Request::SetJointLimits { .. }
+            | Request::ValidateVelocity { .. }
+            | Request::ValidateJoints { .. }
+            | Request::TelemetrySnapshot => unreachable!(),
         }
         json!({"ok": true, "result": self.snapshot()})
     }
@@ -342,7 +532,14 @@ impl Engine {
             Some("plan") => &["op", "observed_revision"],
             Some("step") => &["op", "plan_id", "observed_revision"],
             Some("obstacle") => &["op", "cell"],
-            Some("observe" | "stop" | "snapshot") => &["op"],
+            Some("observe" | "stop" | "snapshot" | "telemetry_snapshot") => &["op"],
+            Some("estop") => &["op", "reason"],
+            Some("set_mode") => &["op", "mode"],
+            Some("set_geofence") => &["op", "geofence"],
+            Some("set_watchdog") => &["op", "watchdog"],
+            Some("set_joint_limits") => &["op", "limits"],
+            Some("validate_velocity") => &["op", "pose", "cmd", "obstacles", "env", "now_ms"],
+            Some("validate_joints") => &["op", "commands", "limits"],
             _ => return self.fail("protocol", "invalid_request"),
         };
         if !parsed
@@ -387,6 +584,32 @@ pub fn jsonl(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
     Ok(())
 }
 
+fn read_request_body(req: &mut tiny_http::Request) -> Result<Vec<u8>, &'static str> {
+    let mut raw = Vec::new();
+    req.as_reader()
+        .take((MAX_MESSAGE + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|_| "Bad request")?;
+    Ok(raw)
+}
+
+fn dispatch_http_json(engine: &mut Engine, raw: &[u8]) -> (String, u16, &'static str) {
+    let result = engine.dispatch(raw);
+    let status = if result["ok"] == true { 200 } else { 422 };
+    (result.to_string(), status, "application/json")
+}
+
+fn inject_op(raw: &[u8], op: &str) -> Result<Vec<u8>, &'static str> {
+    let mut value = if raw.iter().all(u8::is_ascii_whitespace) {
+        json!({})
+    } else {
+        serde_json::from_slice::<Value>(raw).map_err(|_| "Bad request")?
+    };
+    let obj = value.as_object_mut().ok_or("Bad request")?;
+    obj.insert("op".into(), json!(op));
+    serde_json::to_vec(&value).map_err(|_| "Bad request")
+}
+
 fn serve(address: &str) -> Result<i32, String> {
     let address: SocketAddr = address
         .parse()
@@ -423,19 +646,30 @@ fn serve(address: &str) -> Result<i32, String> {
                 200,
                 "application/json",
             )
+        } else if req.method() == &tiny_http::Method::Get && req.url() == "/telemetry/snapshot" {
+            let result = engine.handle(Request::TelemetrySnapshot);
+            (result.to_string(), 200, "application/json")
         } else if req.method() == &tiny_http::Method::Post && req.url() == "/api" {
-            let mut raw = Vec::new();
-            if req
-                .as_reader()
-                .take((MAX_MESSAGE + 1) as u64)
-                .read_to_end(&mut raw)
-                .is_err()
-            {
-                ("Bad request".into(), 400, "text/plain")
-            } else {
-                let result = engine.dispatch(&raw);
-                let status = if result["ok"] == true { 200 } else { 422 };
-                (result.to_string(), status, "application/json")
+            match read_request_body(&mut req) {
+                Ok(raw) => dispatch_http_json(&mut engine, &raw),
+                Err(msg) => (msg.into(), 400, "text/plain"),
+            }
+        } else if req.method() == &tiny_http::Method::Post
+            && matches!(
+                req.url(),
+                "/estop" | "/mode" | "/velocity/validate" | "/joints/validate"
+            )
+        {
+            let op = match req.url() {
+                "/estop" => "estop",
+                "/mode" => "set_mode",
+                "/velocity/validate" => "validate_velocity",
+                "/joints/validate" => "validate_joints",
+                _ => unreachable!(),
+            };
+            match read_request_body(&mut req).and_then(|raw| inject_op(&raw, op)) {
+                Ok(wrapped) => dispatch_http_json(&mut engine, &wrapped),
+                Err(msg) => (msg.into(), 400, "text/plain"),
             }
         } else {
             ("Not found".into(), 404, "text/plain")
@@ -700,5 +934,59 @@ mod tests {
         let lines = String::from_utf8(output).unwrap();
         assert_eq!(lines.lines().count(), 1);
         assert!(lines.contains("message_too_large"));
+    }
+
+    #[test]
+    fn supervisory_velocity_joints_and_telemetry_endpoints() {
+        let mut e = Engine::default();
+        assert_eq!(
+            e.dispatch(br#"{"op":"set_geofence","geofence":{"min_x":-2.0,"max_x":2.0,"min_y":-2.0,"max_y":2.0}}"#)["ok"],
+            true
+        );
+        assert_eq!(
+            e.dispatch(
+                br#"{"op":"set_watchdog","watchdog":{"last_telemetry_ms":1000,"timeout_ms":200}}"#
+            )["ok"],
+            true
+        );
+
+        let ok_vel = e.dispatch(
+            br#"{"op":"validate_velocity","pose":{"x":0.0,"y":0.0,"yaw_rad":0.0},"cmd":{"linear_mps":1.0,"angular_rps":0.0},"now_ms":1100}"#,
+        );
+        assert_eq!(ok_vel["ok"], true);
+        assert_eq!(ok_vel["verdict"]["allowed"], true);
+
+        let stale_vel = e.dispatch(
+            br#"{"op":"validate_velocity","pose":{"x":0.0,"y":0.0,"yaw_rad":0.0},"cmd":{"linear_mps":1.0,"angular_rps":0.0},"now_ms":1500}"#,
+        );
+        assert_eq!(stale_vel["verdict"]["allowed"], false);
+
+        assert_eq!(
+            e.dispatch(br#"{"op":"set_joint_limits","limits":[{"name":"shoulder","min_rad":-1.0,"max_rad":1.0,"max_vel_rps":2.0,"max_effort_nm":5.0}]}"#)["ok"],
+            true
+        );
+        let joints_ok = e.dispatch(
+            br#"{"op":"validate_joints","commands":[{"name":"shoulder","position_rad":2.5,"velocity_rps":1.0,"effort_nm":1.0}]}"#,
+        );
+        assert_eq!(joints_ok["verdict"]["allowed"], true);
+        assert_eq!(joints_ok["verdict"]["clamped"][0]["position_rad"], 1.0);
+
+        let wrapped = inject_op(br#"{"reason":"operator_halt"}"#, "estop").unwrap();
+        let estop_res = e.dispatch(&wrapped);
+        assert_eq!(estop_res["ok"], true);
+        assert_eq!(estop_res["control_mode"], "e_stop");
+
+        let joints_blocked = e.dispatch(
+            br#"{"op":"validate_joints","commands":[{"name":"shoulder","position_rad":0.2,"velocity_rps":1.0,"effort_nm":1.0}]}"#,
+        );
+        assert_eq!(joints_blocked["verdict"]["allowed"], false);
+
+        let snap = e.dispatch(br#"{"op":"telemetry_snapshot"}"#);
+        assert_eq!(snap["ok"], true);
+        assert_eq!(snap["frames"].as_array().unwrap().len(), 2);
+
+        let mode_res = e.dispatch(br#"{"op":"set_mode","mode":"teleop"}"#);
+        assert_eq!(mode_res["ok"], true);
+        assert_eq!(mode_res["control_mode"], "teleop");
     }
 }
