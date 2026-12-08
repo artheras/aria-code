@@ -35,6 +35,12 @@ fi
 
 asset="aria-code-$platform-$arch"
 install_dir=${ARIA_CODE_INSTALL_DIR:-"$HOME/.local/bin"}
+# mv treats directories (including links to directories) as containers, not
+# targets to replace. Check both entrypoints before downloading or switching
+# either one so a partial install cannot be reported as a success.
+for command_path in "$install_dir/aria-code" "$install_dir/aria"; do
+  [ ! -d "$command_path" ] || fail "cannot install $command_path: it is a directory"
+done
 # Releases ship a PyInstaller --onedir build: the executable plus the
 # libraries beside it. Install immutable directories and switch one symlink;
 # a failed replacement must leave the previous version runnable.

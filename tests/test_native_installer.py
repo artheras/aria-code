@@ -171,6 +171,22 @@ class NativeInstallerTest(unittest.TestCase):
                 self.assertFalse(self.command.with_name("aria").exists())
                 self.assertFalse((self.root / ".local/share/aria-code").exists())
 
+    def assert_directory_collision_blocks_install(self, name: str) -> None:
+        path = self.command.with_name(name)
+        path.mkdir(parents=True)
+        result = self.run_installer(self.publish_onedir())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"cannot install {path}: it is a directory", result.stderr)
+        self.assertEqual(list(path.iterdir()), [])
+        other = self.command.with_name("aria" if name == "aria-code" else "aria-code")
+        self.assertFalse(other.exists())
+
+    def test_rejects_directory_at_main_command_path(self) -> None:
+        self.assert_directory_collision_blocks_install("aria-code")
+
+    def test_rejects_directory_at_alias_path_before_activating(self) -> None:
+        self.assert_directory_collision_blocks_install("aria")
+
     def test_a_release_without_this_platform_says_so(self) -> None:
         other = self.release / "aria-code-linux-x64.tar.gz"
         other.write_bytes(b"x")
