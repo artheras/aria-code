@@ -25,8 +25,11 @@ def find_native_binary() -> Optional[str]:
     """Locate ``aria-native`` in env, packaged ``_bin/``, repo target, or ``PATH``."""
     configured = os.environ.get("ARIA_NATIVE_BINARY", "").strip()
     if configured:
-        cand = Path(configured)
-        return str(cand) if _is_executable(cand) else None
+        try:
+            cand = Path(configured).expanduser().absolute()
+            return str(cand) if _is_executable(cand) else None
+        except (OSError, RuntimeError, ValueError):
+            return None
 
     here = Path(__file__).resolve()
     pkg_root = here.parents[2]  # src/aria_code
@@ -85,14 +88,27 @@ def main() -> None:
 
     binary = find_native_binary()
     if binary is None:
+        configured = os.environ.get("ARIA_NATIVE_BINARY", "").strip()
+        if configured:
+            raise SystemExit(
+                f"aria-code: ARIA_NATIVE_BINARY={configured!r} is not an executable file. "
+                "Set it to the native executable's path or unset it to use the installed runtime."
+            )
         raise SystemExit(
             "aria-native binary not found. Install the native release or set ARIA_NATIVE_BINARY."
         )
 
     args = [binary, *argv]
-    if os.name != "nt":
-        os.execv(binary, args)
-    raise SystemExit(subprocess.run(args, check=False).returncode)
+    try:
+        if os.name != "nt":
+            os.execv(binary, args)
+        status = subprocess.run(args, check=False).returncode
+    except OSError as exc:
+        raise SystemExit(
+            f"aria-code: could not start {binary!r}: {exc.strerror}. "
+            "Check that the binary matches your operating system and CPU or reinstall it."
+        ) from None
+    raise SystemExit(status)
 
 
 __all__ = ["find_native_binary", "main"]

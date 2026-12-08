@@ -169,6 +169,8 @@ Install extras only for features you use; see [pyproject.toml](pyproject.toml) f
 
 For the current command-line flags, run `aria-code --help`. For help inside the interactive CLI, run `/help`. These are preferable to a copied command inventory that can drift from the product.
 
+If the Python launcher reports an invalid `ARIA_NATIVE_BINARY`, point the variable at the executable file (not its directory), or unset it to let Aria discover the installed runtime. The override accepts absolute paths, paths relative to the current directory, and paths starting with `~/`. A bad explicit override does not silently launch a different binary.
+
 ## Contributing and license
 
 Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Aria Code is open source under the [Apache License, Version 2.0](LICENSE).
