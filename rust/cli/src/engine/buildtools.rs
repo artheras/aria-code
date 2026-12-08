@@ -557,9 +557,9 @@ pub fn verify_onedir(directory: &Path) -> Result<String, String> {
         .map_err(|e| format!("cannot resolve {}: {e}", directory.display()))?;
     let frontend = root.join(exe_name("aria-code-bin"));
     let worker = root.join(exe_name("aria-code-worker"));
-    let mut helper = contents_dir(&root).join(exe_name("aria-native"));
+    let base_helper = contents_dir(&root).join(exe_name("aria-native"));
     let engine = root.join(exe_name("aria-runtime"));
-    for path in [&frontend, &worker, &helper, &engine] {
+    for path in [&frontend, &worker, &base_helper, &engine] {
         if !path.is_file() {
             return Err(format!("expected a regular file: {}", path.display()));
         }
@@ -605,7 +605,7 @@ pub fn verify_onedir(directory: &Path) -> Result<String, String> {
     }
 
     #[cfg(unix)]
-    {
+    let helper = {
         let aliases = temp.path().join("bin");
         fs::create_dir_all(&aliases).map_err(|e| e.to_string())?;
         for name in ["aria", "aria-code"] {
@@ -621,9 +621,11 @@ pub fn verify_onedir(directory: &Path) -> Result<String, String> {
             }
         }
         let native_alias = aliases.join("aria-native");
-        std::os::unix::fs::symlink(&helper, &native_alias).map_err(|e| e.to_string())?;
-        helper = native_alias;
-    }
+        std::os::unix::fs::symlink(&base_helper, &native_alias).map_err(|e| e.to_string())?;
+        native_alias
+    };
+    #[cfg(not(unix))]
+    let helper = base_helper;
 
     const MARKER: &str = "bundled runtime file access";
     fs::write(temp.path().join("note.txt"), MARKER).map_err(|e| e.to_string())?;

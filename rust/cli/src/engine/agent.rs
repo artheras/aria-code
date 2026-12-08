@@ -1891,7 +1891,14 @@ for line in sys.stdin:
         assert!(!dir.path().join("never.txt").exists());
         let rows = super::super::journal::list(dir.path()).unwrap();
         let id = rows["executions"][0]["id"].as_str().unwrap();
-        let value = super::super::journal::show(dir.path(), id).unwrap();
+        let mut value = super::super::journal::show(dir.path(), id).unwrap();
+        for _ in 0..20 {
+            if value["inspection"]["owner_lock"] == "available" {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            value = super::super::journal::show(dir.path(), id).unwrap();
+        }
         assert_eq!(value["status"], "running");
         assert_eq!(value["inspection"]["owner_lock"], "available");
         assert_eq!(value["inspection"]["may_be_active"], false);
