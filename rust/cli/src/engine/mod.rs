@@ -39,6 +39,7 @@ pub mod ollama_models;
 pub mod pack;
 pub mod permissions;
 pub mod plan;
+pub mod plugins_healthcare;
 pub mod policy;
 pub mod privacy;
 pub mod processes;
