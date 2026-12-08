@@ -6,7 +6,8 @@
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use std::collections::BTreeSet;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -14,6 +15,13 @@ use tar::{Archive, Builder, EntryType};
 
 pub const ARCHIVE_BYTE_LIMIT: u64 = 8 << 30;
 pub const ARCHIVE_FILE_LIMIT: usize = 100_000;
+pub const PLATFORM_KEYS: &[&str] = &[
+    "darwin-arm64",
+    "darwin-x64",
+    "linux-x64",
+    "linux-arm64",
+    "win32-x64",
+];
 
 fn normalize_archive_rel(path: &Path) -> Result<PathBuf, String> {
     let mut clean = PathBuf::new();
@@ -82,6 +90,67 @@ pub fn pack_tar_gz(source: &Path, output_dir: &Path) -> Result<PathBuf, String> 
 
 /// Extract a `.tar.gz` archive into `dest_dir` using atomic staging and safety limits.
 pub fn unpack_tar_gz(archive: &Path, dest_dir: &Path) -> Result<(), String> {
+    unpack_tar_gz_opts(archive, dest_dir, false).map(|_| ())
+}
+
+fn copy_dir_deref(
+    src: &Path,
+    dst: &Path,
+    root: &Path,
+    files: &mut usize,
+    bytes: &mut u64,
+    active: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let real = src.canonicalize().map_err(|e| e.to_string())?;
+    if !within(root, &real) {
+        return Err(format!("symlink target escapes root: {}", src.display()));
+    }
+    if !active.insert(real.clone()) {
+        return Err(format!("symlink cycle detected at {}", src.display()));
+    }
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    for entry in fs::read_dir(&real).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let child_src = entry.path();
+        let child_dst = dst.join(entry.file_name());
+        let meta = fs::symlink_metadata(&child_src).map_err(|e| e.to_string())?;
+        *files += 1;
+        if *files > ARCHIVE_FILE_LIMIT {
+            return Err(format!("dereference exceeds {ARCHIVE_FILE_LIMIT} entries"));
+        }
+        let resolved = child_src.canonicalize().map_err(|e| e.to_string())?;
+        if !within(root, &resolved) {
+            return Err(format!(
+                "symlink target escapes root: {}",
+                child_src.display()
+            ));
+        }
+        if resolved.is_dir() {
+            copy_dir_deref(&resolved, &child_dst, root, files, bytes, active)?;
+        } else {
+            let size = fs::metadata(&resolved).map_err(|e| e.to_string())?.len();
+            *bytes = bytes.checked_add(size).ok_or("archive size overflow")?;
+            if *bytes > ARCHIVE_BYTE_LIMIT {
+                return Err("dereference exceeds 8 GiB limit".into());
+            }
+            if let Some(p) = child_dst.parent() {
+                fs::create_dir_all(p).map_err(|e| e.to_string())?;
+            }
+            if meta.file_type().is_symlink() || child_dst != resolved {
+                fs::copy(&resolved, &child_dst).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    active.remove(&real);
+    Ok(())
+}
+
+/// Extract a `.tar.gz` archive into `dest_dir`, returning the single root entry path inside `dest_dir`.
+pub fn unpack_tar_gz_opts(
+    archive: &Path,
+    dest_dir: &Path,
+    dereference: bool,
+) -> Result<PathBuf, String> {
     let dest_parent = dest_dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -177,14 +246,48 @@ pub fn unpack_tar_gz(archive: &Path, dest_dir: &Path) -> Result<(), String> {
     // Validate all symlinks resolve strictly within the staged tree (no dangling/external escape).
     let stage_root = stage.path().canonicalize().map_err(|e| e.to_string())?;
     for (rel, _) in &symlinks {
-        let resolved = stage_root
-            .join(rel)
+        let link_path = stage_root.join(rel);
+        let resolved = link_path
             .canonicalize()
             .map_err(|_| format!("dangling or unreadable symlink: {}", rel.display()))?;
         if !within(&stage_root, &resolved) {
             return Err(format!("symlink escapes archive root: {}", rel.display()));
         }
+        if dereference {
+            let _ = fs::remove_file(&link_path);
+            if resolved.is_dir() {
+                let mut active = BTreeSet::new();
+                copy_dir_deref(
+                    &resolved,
+                    &link_path,
+                    &stage_root,
+                    &mut file_count,
+                    &mut byte_count,
+                    &mut active,
+                )?;
+            } else {
+                let size = fs::metadata(&resolved).map_err(|e| e.to_string())?.len();
+                byte_count = byte_count
+                    .checked_add(size)
+                    .ok_or("archive size overflow")?;
+                if byte_count > ARCHIVE_BYTE_LIMIT {
+                    return Err("dereference exceeds 8 GiB limit".into());
+                }
+                fs::copy(&resolved, &link_path).map_err(|e| e.to_string())?;
+            }
+        }
     }
+
+    let mut top_entries = Vec::new();
+    for entry in fs::read_dir(stage.path()).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        top_entries.push(entry.file_name());
+    }
+    let root_name = if top_entries.len() == 1 {
+        Some(top_entries[0].clone())
+    } else {
+        None
+    };
 
     // Atomically swap into dest_dir.
     if dest_dir.exists() {
@@ -192,7 +295,174 @@ pub fn unpack_tar_gz(archive: &Path, dest_dir: &Path) -> Result<(), String> {
     }
     let persisted = stage.keep();
     fs::rename(&persisted, dest_dir).map_err(|e| e.to_string())?;
-    Ok(())
+    Ok(match root_name {
+        Some(name) => dest_dir.join(name),
+        None => dest_dir.to_path_buf(),
+    })
+}
+
+fn build_single_platform_package(
+    key: &str,
+    version: &str,
+    archive: &Path,
+    output_dir: &Path,
+    mcp: bool,
+) -> Result<PathBuf, String> {
+    let (platform, arch) = key
+        .split_once('-')
+        .ok_or_else(|| format!("invalid platform key: {key}"))?;
+    let (suffix, name, kind) = if mcp {
+        (format!("mcp-{key}"), "aria-code-mcp-bin", "MCP server")
+    } else {
+        (key.to_owned(), "aria-code-bin", "CLI")
+    };
+    let pkg = output_dir.join(format!("aria-code-{suffix}"));
+    let bin_dir = pkg.join("bin");
+    fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+    let app = unpack_tar_gz_opts(archive, &bin_dir, true)?;
+    let app_base = app.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if app_base != name {
+        return Err(format!("archive root {app_base}; expected {name}"));
+    }
+    let exe = if platform == "win32" {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let target = app.join(&exe);
+    if !target.is_file() {
+        return Err(format!("expected executable file: {}", target.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::metadata(&target)
+            .map_err(|e| e.to_string())?
+            .permissions();
+        fs::set_permissions(&target, fs::Permissions::from_mode(perms.mode() | 0o111))
+            .map_err(|e| e.to_string())?;
+    }
+    let meta = json!({
+        "name": format!("@artheras/aria-code-{suffix}"),
+        "version": version,
+        "description": format!("aria-code {kind} binary for {key}"),
+        "license": "Apache-2.0",
+        "os": [platform],
+        "cpu": [arch],
+        "files": ["bin/"],
+    });
+    let mut formatted = serde_json::to_string_pretty(&meta).map_err(|e| e.to_string())?;
+    formatted.push('\n');
+    fs::write(pkg.join("package.json"), formatted).map_err(|e| e.to_string())?;
+    Ok(pkg)
+}
+
+/// Build `@artheras/aria-code-*` npm platform packages from matching CLI and MCP archive maps.
+pub fn build_platform_packages(
+    version: &str,
+    cli: &BTreeMap<String, PathBuf>,
+    mcp: &BTreeMap<String, PathBuf>,
+    output_dir: &Path,
+) -> Result<usize, String> {
+    if version.trim().is_empty() || cli.is_empty() || cli.len() != mcp.len() {
+        return Err("version and matching nonempty CLI/MCP platform sets are required".into());
+    }
+    for key in cli.keys() {
+        if !PLATFORM_KEYS.contains(&key.as_str()) {
+            return Err(format!("unknown platform key: {key}"));
+        }
+        if !mcp.contains_key(key) {
+            return Err("CLI and MCP platform sets must match".into());
+        }
+    }
+    fs::create_dir_all(output_dir).map_err(|e| e.to_string())?;
+    let staging = tempfile::Builder::new()
+        .prefix(".aria-packages-")
+        .tempdir_in(output_dir)
+        .map_err(|e| e.to_string())?;
+    let mut prepared = Vec::new();
+    for key in cli.keys() {
+        prepared.push(build_single_platform_package(
+            key,
+            version,
+            &cli[key],
+            staging.path(),
+            false,
+        )?);
+        prepared.push(build_single_platform_package(
+            key,
+            version,
+            &mcp[key],
+            staging.path(),
+            true,
+        )?);
+    }
+    for pkg in &prepared {
+        let name = pkg.file_name().ok_or("invalid staged package name")?;
+        let dest = output_dir.join(name);
+        if dest.exists() {
+            fs::remove_dir_all(&dest).map_err(|e| e.to_string())?;
+        }
+        fs::rename(pkg, &dest).map_err(|e| e.to_string())?;
+    }
+    Ok(prepared.len())
+}
+
+pub fn run_buildtools_cli(args: &[String]) -> Result<String, String> {
+    match args {
+        [sub, src, out] if sub == "pack" => {
+            let path = pack_tar_gz(Path::new(src), Path::new(out))?;
+            Ok(path.display().to_string())
+        }
+        [sub, flag, archive, dest] if sub == "unpack" && flag == "--dereference" => {
+            let root = unpack_tar_gz_opts(Path::new(archive), Path::new(dest), true)?;
+            Ok(root.display().to_string())
+        }
+        [sub, archive, dest] if sub == "unpack" => {
+            let root = unpack_tar_gz_opts(Path::new(archive), Path::new(dest), false)?;
+            Ok(root.display().to_string())
+        }
+        [sub, rest @ ..] if sub == "packages" => {
+            let mut version = String::new();
+            let mut out = PathBuf::new();
+            let mut cli = BTreeMap::new();
+            let mut mcp = BTreeMap::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--version" if i + 1 < rest.len() => {
+                        version = rest[i + 1].clone();
+                        i += 2;
+                    }
+                    "--out" if i + 1 < rest.len() => {
+                        out = PathBuf::from(&rest[i + 1]);
+                        i += 2;
+                    }
+                    "--binary" if i + 1 < rest.len() => {
+                        let (k, v) = rest[i + 1]
+                            .split_once('=')
+                            .ok_or("expected platform=archive for --binary")?;
+                        cli.insert(k.to_owned(), PathBuf::from(v));
+                        i += 2;
+                    }
+                    "--mcp" if i + 1 < rest.len() => {
+                        let (k, v) = rest[i + 1]
+                            .split_once('=')
+                            .ok_or("expected platform=archive for --mcp")?;
+                        mcp.insert(k.to_owned(), PathBuf::from(v));
+                        i += 2;
+                    }
+                    other => return Err(format!("unexpected packages argument: {other}")),
+                }
+            }
+            if out.as_os_str().is_empty() {
+                return Err("packages requires --out DIR".into());
+            }
+            let count = build_platform_packages(&version, &cli, &mcp, &out)?;
+            Ok(format!("Built {count} platform package(s) in {}", out.display()))
+        }
+        _ => Err("Usage: buildtools <pack SOURCE OUT | unpack [--dereference] ARCHIVE DEST | packages --version V --out DIR --binary P=A --mcp P=A>".into()),
+    }
 }
 
 /// Resolve the PyInstaller `_internal` contents directory or fallback to `onedir`.
@@ -234,5 +504,49 @@ mod tests {
 
         assert!(normalize_archive_rel(Path::new("../escape")).is_err());
         assert!(normalize_archive_rel(Path::new("/etc/passwd")).is_err());
+    }
+
+    #[test]
+    fn builds_npm_platform_packages_and_dereferences_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli_src = dir.path().join("aria-code-bin");
+        let mcp_src = dir.path().join("aria-code-mcp-bin");
+        fs::create_dir_all(&cli_src).unwrap();
+        fs::create_dir_all(&mcp_src).unwrap();
+        fs::write(cli_src.join("aria-code-bin"), b"cli").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("aria-code-bin", cli_src.join("aria")).unwrap();
+        fs::write(mcp_src.join("aria-code-mcp-bin"), b"mcp").unwrap();
+
+        let archives = dir.path().join("archives");
+        let cli_tar = pack_tar_gz(&cli_src, &archives).unwrap();
+        let mcp_tar = pack_tar_gz(&mcp_src, &archives).unwrap();
+
+        let out = dir.path().join("platforms");
+        let msg = run_buildtools_cli(&[
+            "packages".into(),
+            "--version".into(),
+            "0.5.0".into(),
+            "--out".into(),
+            out.display().to_string(),
+            "--binary".into(),
+            format!("darwin-arm64={}", cli_tar.display()),
+            "--mcp".into(),
+            format!("darwin-arm64={}", mcp_tar.display()),
+        ])
+        .unwrap();
+        assert!(msg.contains("Built 2 platform package(s)"));
+        let pkg_json: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(out.join("aria-code-darwin-arm64/package.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pkg_json["name"], "@artheras/aria-code-darwin-arm64");
+        #[cfg(unix)]
+        assert!(
+            !fs::symlink_metadata(out.join("aria-code-darwin-arm64/bin/aria-code-bin/aria"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 }

@@ -177,6 +177,7 @@ enum Mode {
     Help,
     Completions(String),
     Physical(Vec<String>),
+    Buildtools(Vec<String>),
     Version,
     Index(IndexKind),
     Risk,
@@ -338,6 +339,15 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 break Mode::Physical(rest);
+            }
+            Some("buildtools") => {
+                let rest = args
+                    .map(|s| {
+                        s.into_string()
+                            .map_err(|_| "Buildtools arguments must be UTF-8".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                break Mode::Buildtools(rest);
             }
             Some("index") => {
                 let kind =
@@ -1403,6 +1413,11 @@ fn run(options: Options) -> Result<i32, String> {
             Ok(0)
         }
         Mode::Physical(args) => aria_physical::entry(&args),
+        Mode::Buildtools(args) => {
+            let msg = engine::buildtools::run_buildtools_cli(&args)?;
+            println!("{msg}");
+            Ok(0)
+        }
         Mode::Index(kind) => {
             let mut raw = String::new();
             std::io::stdin()
