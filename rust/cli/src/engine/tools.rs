@@ -2476,6 +2476,25 @@ fn execute_subagent_tool(
 
 pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: bool) -> Value {
     let started = std::time::Instant::now();
+    match super::tool_policy::persistent_tool_policy_with_params(
+        &workspace.join(".aria"),
+        name,
+        Some(args),
+    ) {
+        Ok(super::tool_policy::PolicyVerdict::Deny) => {
+            return json!({ "ok": false, "error": format!("Tool `{name}` denied by tool_policy.json") });
+        }
+        Ok(super::tool_policy::PolicyVerdict::Ask) if !allow_write => {
+            return json!({
+                "ok": false,
+                "error": format!("Tool `{name}` requires approval by tool_policy.json")
+            });
+        }
+        Err(err) => {
+            return json!({ "ok": false, "error": err });
+        }
+        _ => {}
+    }
     let result = match name {
         "list_files" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
@@ -3540,5 +3559,25 @@ mod tests {
         );
         assert_eq!(res["ok"], true);
         assert_eq!(res["data"]["reachable"], true);
+    }
+
+    #[test]
+    fn execute_tool_enforces_workspace_tool_policy_json() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".aria")).unwrap();
+        fs::write(dir.path().join("secret.txt"), "top-secret").unwrap();
+        fs::write(
+            dir.path().join(".aria/tool_policy.json"),
+            json!({ "denied": ["read_file(secret.txt)"] }).to_string(),
+        )
+        .unwrap();
+        let denied = execute_tool(
+            dir.path(),
+            "read_file",
+            &json!({"path": "secret.txt"}),
+            true,
+        );
+        assert_eq!(denied["ok"], false);
+        assert!(denied["error"].as_str().unwrap().contains("denied"));
     }
 }
