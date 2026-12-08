@@ -1426,7 +1426,7 @@ pub fn project_scan(workspace: &Path) -> Result<Value, String> {
 }
 
 pub fn tool_schemas() -> Value {
-    json!([
+    let base = json!([
         {
             "type": "function",
             "function": {
@@ -1948,7 +1948,13 @@ pub fn tool_schemas() -> Value {
                 }
             }
         }
-    ])
+    ]);
+    let mut schemas = match base {
+        Value::Array(items) => items,
+        _ => Vec::new(),
+    };
+    schemas.extend(super::quant_tools::tool_schemas());
+    Value::Array(schemas)
 }
 
 fn global_process_manager() -> &'static std::sync::Mutex<super::processes::ProcessManager> {
@@ -2569,6 +2575,13 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
         "lsp_references" => execute_lsp_tool(workspace, "references", args),
         "simulate_action" => execute_simulate_action(workspace, args),
         "solve_spatial_constraints" => aria_physical::spatial::solve_spatial_constraints(args),
+        "price_option" => super::quant_tools::execute_price_option(args),
+        "optimize_portfolio" => super::quant_tools::execute_optimize_portfolio(args),
+        "run_backtest" => super::quant_tools::execute_run_backtest(args),
+        "dcf_valuation" => super::quant_tools::execute_dcf_valuation(args),
+        "risk_metrics" => super::quant_tools::execute_risk_metrics(args),
+        "wacc_valuation" => super::quant_tools::execute_wacc_valuation(args),
+        "peer_comps" => super::quant_tools::execute_peer_comps(args),
         "inspect_data" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
             let max_rows = args

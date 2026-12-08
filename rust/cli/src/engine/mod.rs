@@ -29,6 +29,7 @@ pub mod privacy;
 pub mod processes;
 pub mod proof;
 pub mod proxy;
+pub mod quant_tools;
 pub mod report;
 pub mod review;
 pub mod roi;
