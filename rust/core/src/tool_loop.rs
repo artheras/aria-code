@@ -34,6 +34,7 @@ pub fn is_read_only_tool(name: &str, args: &Value) -> bool {
             | "lsp_definition"
             | "lsp_references"
             | "simulate_action"
+            | "solve_spatial_constraints"
             | "inspect_data"
             | "code_diagnostics"
             | "list_checkpoints"

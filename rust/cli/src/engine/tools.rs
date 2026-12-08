@@ -1787,6 +1787,23 @@ pub fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "solve_spatial_constraints",
+                "description": "Deterministic 3D collision, reachability, planar 2-link inverse kinematics, and trajectory safety checks for physical AI.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "enum": ["collision_check", "distance_matrix", "reachability_check", "inverse_kinematics_2d", "trajectory_check"]
+                        }
+                    },
+                    "required": ["operation"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "inspect_data",
                 "description": "Profile and summarize tabular/structured datasets (CSV, TSV, JSON, JSONL, XLSX) without loading raw rows into context.",
                 "parameters": {
@@ -2316,6 +2333,15 @@ fn execute_simulate_action(workspace: &Path, args: &Value) -> Result<Value, Stri
         return Err("simulate_action requires `path` or non-empty `paths`".into());
     }
     let impact = aria_graph::project::compute_project_impact(workspace, &targets)?;
+    let fanout_count = impact.direct.len() + impact.indirect.len();
+    let entries = super::world_model::load_world_transitions(&workspace.join(".aria"), 200);
+    let stats = super::world_model::summarize_world_transitions(&entries);
+    let code_stats = stats.get("code");
+    let predicted_risk = super::world_model::predict_risk_tier(&targets, fanout_count, code_stats);
+    let (empirical_success_rate, historical_samples) = code_stats
+        .filter(|cs| cs.total > 0)
+        .map(|cs| (cs.success_rate, cs.total))
+        .unwrap_or((1.0, 0));
     Ok(json!({
         "targets": impact.targets,
         "unresolved": impact.unresolved,
@@ -2325,6 +2351,10 @@ fn execute_simulate_action(workspace: &Path, args: &Value) -> Result<Value, Stri
         "services": impact.services,
         "breadth": impact.breadth,
         "report_line": impact.report_line,
+        "fanout_count": fanout_count,
+        "predicted_risk": predicted_risk,
+        "empirical_success_rate": empirical_success_rate,
+        "historical_samples": historical_samples,
     }))
 }
 
@@ -2425,6 +2455,7 @@ fn execute_subagent_tool(
 }
 
 pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: bool) -> Value {
+    let started = std::time::Instant::now();
     let result = match name {
         "list_files" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or(".");
@@ -2537,6 +2568,7 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
         "lsp_definition" => execute_lsp_tool(workspace, "definition", args),
         "lsp_references" => execute_lsp_tool(workspace, "references", args),
         "simulate_action" => execute_simulate_action(workspace, args),
+        "solve_spatial_constraints" => aria_physical::spatial::solve_spatial_constraints(args),
         "inspect_data" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
             let max_rows = args
@@ -2579,6 +2611,29 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
         }
         other => Err(format!("Unknown native tool: {other}")),
     };
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if super::world_model::world_trajectories_enabled() {
+        let (ok, exit_code, err_str) = match &result {
+            Ok(data) => (
+                true,
+                data.get("exit_code").and_then(Value::as_i64),
+                String::new(),
+            ),
+            Err(err) => (false, None, err.clone()),
+        };
+        super::world_model::record_world_transition(
+            &workspace.join(".aria"),
+            workspace,
+            name,
+            args.clone(),
+            super::world_model::TransitionOutcome {
+                ok,
+                exit_code,
+                error_summary: &err_str,
+                elapsed_ms,
+            },
+        );
+    }
     match result {
         Ok(data) => json!({ "ok": true, "data": data }),
         Err(err) => json!({ "ok": false, "error": err }),
@@ -3389,6 +3444,8 @@ mod tests {
         let tests = data["tests"].as_array().unwrap();
         assert!(direct.iter().any(|v| v.as_str() == Some("app.py")));
         assert!(tests.iter().any(|v| v.as_str() == Some("test_app.py")));
+        assert!(data["predicted_risk"].is_string());
+        assert!(data["fanout_count"].is_u64());
     }
 
     #[test]
@@ -3430,5 +3487,22 @@ mod tests {
             let tests = res["data"]["affected_tests"].as_array().unwrap();
             assert!(tests.iter().any(|v| v.as_str() == Some("test_lib.py")));
         }
+    }
+
+    #[test]
+    fn solve_spatial_constraints_tool_runs_via_execute_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let res = execute_tool(
+            dir.path(),
+            "solve_spatial_constraints",
+            &json!({
+                "operation": "inverse_kinematics_2d",
+                "target": [0.5, 0.0],
+                "link_lengths": [0.4, 0.4]
+            }),
+            false,
+        );
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["data"]["reachable"], true);
     }
 }

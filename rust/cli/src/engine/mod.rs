@@ -38,3 +38,4 @@ pub mod sql_readonly;
 pub mod subagent;
 pub mod tools;
 pub mod workflow;
+pub mod world_model;
