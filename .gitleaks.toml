@@ -130,6 +130,16 @@ condition = "AND"
 paths = ['''(^|/)go/runtime/world_model_test\.go$''']
 regexes = ['''sk-secret123456''']
 
+[[allowlists]]
+description = "Synthetic secret-masking test fixtures in Rust trajectory unit tests (commit 2fe17219)."
+condition = "AND"
+paths = ['''(^|/)rust/cli/src/engine/trajectory\.rs$''']
+regexes = [
+    '''ghp_1234567890abcdef''',
+    '''sk-1234567890''',
+    '''abcDEF123456''',
+]
+
 
 
 
