@@ -17,7 +17,7 @@ func TestProcessManagerLifecycle(t *testing.T) {
 	mgr := &processManager{procs: map[string]*bgProcess{}}
 	cmd := "cat"
 	if runtime.GOOS == "windows" {
-		cmd = "findstr .*"
+		cmd = `powershell -NoProfile -Command "while ($null -ne ($l = [Console]::In.ReadLine())) { [Console]::Out.WriteLine($l); [Console]::Out.Flush() }"`
 	}
 	res, _, appErr := executeProcessTool(context.Background(), mgr, sc, config{}, map[string]any{
 		"action":  "start",
@@ -30,6 +30,7 @@ func TestProcessManagerLifecycle(t *testing.T) {
 	if id == "" {
 		t.Fatal("missing process id")
 	}
+	t.Cleanup(func() { _, _ = mgr.stop(id) })
 
 	listRes, _, _ := executeProcessTool(context.Background(), mgr, sc, config{}, map[string]any{"action": "list"}, nil)
 	if !listRes.Success {
@@ -45,7 +46,7 @@ func TestProcessManagerLifecycle(t *testing.T) {
 		t.Fatalf("write failed: %+v", writeRes)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	seen := false
 	for time.Now().Before(deadline) {
 		readRes, _, _ := executeProcessTool(context.Background(), mgr, sc, config{}, map[string]any{
