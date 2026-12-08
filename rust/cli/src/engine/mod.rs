@@ -1,8 +1,10 @@
+pub mod acceptance_revision;
 pub mod account_memory;
 pub mod agent;
 pub mod artifacts;
 pub mod audit;
 pub mod auth;
+pub mod auto_verify;
 pub mod brief;
 pub mod buildtools;
 pub mod canvas;
@@ -26,6 +28,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod mcp_serve;
 pub mod memory;
+pub mod network;
 pub mod oauth_callback;
 pub mod office_read;
 pub mod office_write;
