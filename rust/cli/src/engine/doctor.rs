@@ -659,12 +659,60 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
         }
     });
 
+    // 5c. Local relay bridge script availability
+    checks.push(check_relay_bridge(workspace));
+
     // 6. Optional live network probe
     if check_network {
         checks.push(probe_local_ollama());
+        checks.push(probe_physical_service());
     }
 
     DoctorReport { checks }
+}
+
+fn check_relay_bridge(workspace: &Path) -> DoctorCheck {
+    let script = workspace.join("scripts").join("relay_bridge.py");
+    if script.is_file() {
+        DoctorCheck {
+            name: "relay_bridge".into(),
+            status: CheckStatus::Ok,
+            detail: format!("found {}", script.display()),
+            suggestion: String::new(),
+        }
+    } else {
+        DoctorCheck {
+            name: "relay_bridge".into(),
+            status: CheckStatus::Warn,
+            detail: "scripts/relay_bridge.py not found in workspace".into(),
+            suggestion: "Run from repo root or restore scripts/relay_bridge.py for Arthera iOS/API device bridging".into(),
+        }
+    }
+}
+
+fn probe_physical_service() -> DoctorCheck {
+    let url = std::env::var("ARIA_PHYSICAL_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8765/health".to_owned());
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_millis(600)))
+        .build()
+        .new_agent();
+    match agent.get(&url).call() {
+        Ok(resp) if resp.status().as_u16() == 200 => DoctorCheck {
+            name: "physical_service".into(),
+            status: CheckStatus::Ok,
+            detail: format!("aria-physical reachable at {url}"),
+            suggestion: String::new(),
+        },
+        _ => DoctorCheck {
+            name: "physical_service".into(),
+            status: CheckStatus::Warn,
+            detail: format!("aria-physical not running at {url}"),
+            suggestion: "Start with `aria-native physical serve --listen 127.0.0.1:8765` when using Physical AI supervision".into(),
+        },
+    }
 }
 
 pub fn format_doctor_report(report: &DoctorReport, zh: bool) -> String {
@@ -746,6 +794,15 @@ mod tests {
         assert!(report.checks.iter().any(|c| c.name == "workspace"));
         assert!(report.checks.iter().any(|c| c.name == "go_runtime"));
         assert!(report.checks.iter().any(|c| c.name == "ecosystem_mcp"));
+        assert!(report.checks.iter().any(|c| c.name == "relay_bridge"));
+
+        let present_ws = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(present_ws.path().join("scripts")).unwrap();
+        fs::write(present_ws.path().join("scripts/relay_bridge.py"), b"# stub").unwrap();
+        assert_eq!(
+            check_relay_bridge(present_ws.path()).status,
+            CheckStatus::Ok
+        );
 
         let (json_out, status) = handle_doctor_command(dir.path(), "--json", false);
         let route_blocks = report
