@@ -192,7 +192,10 @@ fn promotes_bare_json_tool_calls_from_ollama_content() {
         &json!({"message":{"content":"{\"name\":\"read_file\",\"arguments\":{\"path\":\"数据.rs\"}}"}}).to_string(),
     )
     .unwrap();
-    assert!(text.is_empty(), "promoted content should be cleared: {text}");
+    assert!(
+        text.is_empty(),
+        "promoted content should be cleared: {text}"
+    );
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].name, "read_file");
     assert_eq!(calls[0].arguments, json!({"path":"数据.rs"}));
