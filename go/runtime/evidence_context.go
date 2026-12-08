@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	contextBudget   = 32 << 10
-	contextPathCap  = 64
+	contextBudget     = 32 << 10
+	contextPathCap    = 64
 	claimNoteHeaderZH = "未核实：以下说法没有对应的记录。"
 	claimNoteHeaderEN = "Unverified: the following claims have no matching record."
 	claimNoteHeader   = claimNoteHeaderZH
@@ -282,4 +282,3 @@ func annotateClaims(answer string, evidence *turnEvidence) string {
 	}
 	return b.String()
 }
-
