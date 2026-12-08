@@ -40,5 +40,6 @@ pub mod sql_readonly;
 pub mod subagent;
 pub mod tools;
 pub mod trajectory;
+pub mod turn_recovery;
 pub mod workflow;
 pub mod world_model;
