@@ -68,6 +68,7 @@ var fileDefinitions = []definition{
 	{"git_log", "Inspect recent git commit history (read-only).", map[string]any{"path": textParam("Optional relative path filter"), "limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum commits to return (default 10)"}}, nil, false},
 	{"spawn_subagent", "Delegate a fresh-context subtask. researcher (default) is read-only. reviewer runs the code-review rubric on the workspace or on a saved task id and returns structured findings. implementer edits only inside a new git worktree, records a /task id, and returns the diff including new files plus a review. Cancelling that task does not cancel the parent turn.", map[string]any{"task": textParam("Specific task, including the files or behavior to inspect, review, or change"), "role": textParam("researcher, reviewer, or implementer. Defaults to researcher."), "target": textParam("For reviewer: a directory inside the workspace, or a task id from an implementer."), "max_rounds": map[string]any{"type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum tool rounds (default 10; implementer may use up to 20)"}}, []string{"task"}, false},
 	{"simulate_action", "Pre-flight world-model simulation: predict cross-file blast radius, affected tests, risk tier, and verification checks for candidate file paths BEFORE making edits.", map[string]any{"path": textParam("Single candidate file path"), "paths": map[string]any{"type": "array", "description": "List of candidate file paths to simulate", "items": textParam("File path")}}, nil, false},
+	{"process", "Manage background processes (dev servers, watchers, long-running builds). Actions: start, list, read, write, stop.", map[string]any{"action": textParam("Action: start, list, read, write, or stop"), "id": textParam("Process ID (for read, write, stop)"), "command": textParam("Shell command (for start)"), "cwd": textParam("Working directory within an approved writable root (for start)"), "input": textParam("Stdin text (for write)")}, []string{"action"}, true},
 }
 
 func nativeTools() []*genai.Tool {
@@ -478,6 +479,14 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 				}
 				approval = reason
 				result = commandTool(ctx, spec)
+			case call.Name == "process":
+				reads = map[string]toolResult{}
+				res, reason, err := executeProcessTool(ctx, defaultProcessManager, s, c, call.Args, hooks.approve)
+				if err != nil {
+					return partialContents(), answer.String(), err
+				}
+				approval = reason
+				result = res
 			case d.mutate:
 				// A mutation invalidates all batch read evidence, even if denied.
 				reads = map[string]toolResult{}

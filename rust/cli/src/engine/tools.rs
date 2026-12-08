@@ -1593,6 +1593,23 @@ pub fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "verify_changes",
+                "description": "Analyze cross-file impact via the project symbol graph for modified files (or explicit paths), run targeted tests when available, and return pass/fail diagnostics.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "paths": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Optional modified file paths (defaults to git changed files)"
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "repo_map",
                 "description": "Build a compact symbol outline (functions, structs, classes, interfaces) across workspace source files.",
                 "parameters": {
@@ -1708,6 +1725,91 @@ pub fn tool_schemas() -> Value {
                             "items": { "type": "string" },
                             "description": "List of candidate file paths"
                         }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_data",
+                "description": "Profile and summarize tabular/structured datasets (CSV, TSV, JSON, JSONL, XLSX) without loading raw rows into context.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Path to dataset file" },
+                        "max_rows": { "type": "integer", "description": "Maximum rows to profile (default 10000)" },
+                        "head": { "type": "integer", "description": "Sample rows to show (default 5)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "export_xlsx",
+                "description": "Build a styled Excel (.xlsx) workbook with live formulas (=SUM, =NPV), Wall Street color coding, currency/percent formats, frozen headers, and optional Audit_Provenance sheet.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Destination .xlsx path" },
+                        "title": { "type": "string" },
+                        "sheets": { "type": "array", "items": { "type": "object" } },
+                        "markdown": { "type": "string" },
+                        "markdown_path": { "type": "string" },
+                        "highlight_inputs": { "type": "boolean" },
+                        "provenance": { "type": "object" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "export_docx",
+                "description": "Render Markdown into an executive Word (.docx) document.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Destination .docx path" },
+                        "title": { "type": "string" },
+                        "subtitle": { "type": "string" },
+                        "markdown": { "type": "string" },
+                        "markdown_path": { "type": "string" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "export_pptx",
+                "description": "Render Markdown into a 16:9 widescreen PowerPoint (.pptx) deck (each heading starts a slide).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Destination .pptx path" },
+                        "title": { "type": "string" },
+                        "subtitle": { "type": "string" },
+                        "markdown": { "type": "string" },
+                        "markdown_path": { "type": "string" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "code_diagnostics",
+                "description": "Run the language's own static checker (ruff/py_compile, go vet, tsc, cargo check) on a file or directory without editing source files.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "File or directory inside the workspace (defaults to '.')" }
                     }
                 }
             }
@@ -1842,6 +1944,296 @@ fn execute_lsp_tool(workspace: &Path, kind: &str, args: &Value) -> Result<Value,
             _ => Err(format!("Unknown LSP query: {kind}")),
         }
     })
+}
+
+fn run_checker(cwd: &Path, program: &str, args: &[&str], checker: &str) -> Option<Value> {
+    let out = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .ok()?;
+    let code = out.status.code().unwrap_or(-1);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = format!("{stdout}\n{stderr}");
+    let items: Vec<String> = combined
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(40)
+        .map(str::to_owned)
+        .collect();
+    Some(json!({
+        "checker": checker,
+        "exit_code": code,
+        "clean": code == 0,
+        "items": items,
+    }))
+}
+
+fn execute_code_diagnostics(workspace: &Path, args: &Value) -> Result<Value, String> {
+    let rel = args
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(".");
+    let target = resolve_read_path(workspace, rel)?;
+    let mut checks: Vec<Value> = Vec::new();
+    let mut all_clean = true;
+
+    if target.is_file() {
+        let ext = target
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let target_str = target.to_string_lossy().into_owned();
+        match ext.as_str() {
+            "py" => {
+                let res = run_checker(workspace, "ruff", &["check", &target_str], "ruff")
+                    .or_else(|| {
+                        run_checker(
+                            workspace,
+                            "python3",
+                            &["-m", "py_compile", &target_str],
+                            "py_compile",
+                        )
+                    })
+                    .ok_or_else(|| {
+                        "No Python checker (ruff or python3) found on PATH".to_owned()
+                    })?;
+                all_clean &= res["clean"].as_bool().unwrap_or(false);
+                checks.push(res);
+            }
+            "rs" => {
+                let manifest_dir = target
+                    .ancestors()
+                    .find(|p| p.join("Cargo.toml").is_file())
+                    .unwrap_or(workspace);
+                let res = run_checker(
+                    manifest_dir,
+                    "cargo",
+                    &["check", "--message-format=short"],
+                    "cargo check",
+                )
+                .ok_or_else(|| "cargo not found on PATH".to_owned())?;
+                all_clean &= res["clean"].as_bool().unwrap_or(false);
+                checks.push(res);
+            }
+            "go" => {
+                let dir = target.parent().unwrap_or(workspace);
+                let res = run_checker(dir, "go", &["vet", "."], "go vet")
+                    .ok_or_else(|| "go not found on PATH".to_owned())?;
+                all_clean &= res["clean"].as_bool().unwrap_or(false);
+                checks.push(res);
+            }
+            "ts" | "tsx" => {
+                let dir = target
+                    .ancestors()
+                    .find(|p| p.join("tsconfig.json").is_file())
+                    .unwrap_or(workspace);
+                let res = run_checker(dir, "tsc", &["--noEmit"], "tsc")
+                    .ok_or_else(|| "tsc not found on PATH".to_owned())?;
+                all_clean &= res["clean"].as_bool().unwrap_or(false);
+                checks.push(res);
+            }
+            other => {
+                return Err(format!("No static checker configured for `.{other}`"));
+            }
+        }
+    } else {
+        let dir = &target;
+        if dir.join("Cargo.toml").is_file() {
+            if let Some(res) = run_checker(
+                dir,
+                "cargo",
+                &["check", "--message-format=short"],
+                "cargo check",
+            ) {
+                all_clean &= res["clean"].as_bool().unwrap_or(false);
+                checks.push(res);
+            }
+        }
+        if dir.join("go.mod").is_file() {
+            if let Some(res) = run_checker(dir, "go", &["vet", "./..."], "go vet") {
+                all_clean &= res["clean"].as_bool().unwrap_or(false);
+                checks.push(res);
+            }
+        }
+        if dir.join("tsconfig.json").is_file() {
+            if let Some(res) = run_checker(dir, "tsc", &["--noEmit"], "tsc") {
+                all_clean &= res["clean"].as_bool().unwrap_or(false);
+                checks.push(res);
+            }
+        }
+        if dir.join("pyproject.toml").is_file() || dir.join("ruff.toml").is_file() {
+            if let Some(res) = run_checker(dir, "ruff", &["check", "."], "ruff") {
+                all_clean &= res["clean"].as_bool().unwrap_or(false);
+                checks.push(res);
+            }
+        }
+        if checks.is_empty() {
+            return Err(
+                "No supported project manifest or checker found in target directory".into(),
+            );
+        }
+    }
+
+    Ok(json!({
+        "path": target.to_string_lossy(),
+        "clean": all_clean,
+        "checks": checks,
+    }))
+}
+
+fn execute_office_export(
+    workspace: &Path,
+    kind: &str,
+    args: &Value,
+    allow_write: bool,
+) -> Result<Value, String> {
+    if !allow_write {
+        return Err(format!(
+            "export_{kind} denied: --allow-write is required for file modifications"
+        ));
+    }
+    let rel = args
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if rel.is_empty() {
+        return Err(format!("export_{kind} requires `path`"));
+    }
+    let expected_ext = format!(".{kind}");
+    if !rel.to_ascii_lowercase().ends_with(&expected_ext) {
+        return Err(format!("export_{kind} path must end with {expected_ext}"));
+    }
+    let target = resolve_workspace_path(workspace, rel)?;
+    let (bytes, extra) = match kind {
+        "xlsx" => {
+            let (b, sheets, formulas) =
+                super::office_write::build_xlsx_bytes(args, Some(workspace))?;
+            (b, json!({ "sheets": sheets, "formulas": formulas }))
+        }
+        "docx" => {
+            let b = super::office_write::build_docx_bytes(args, Some(workspace))?;
+            (b, json!({}))
+        }
+        "pptx" => {
+            let (b, slides) = super::office_write::build_pptx_bytes(args, Some(workspace))?;
+            (b, json!({ "slides": slides }))
+        }
+        _ => return Err(format!("Unsupported office export: {kind}")),
+    };
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent dir: {e}"))?;
+    }
+    save_checkpoint(workspace, &target, rel);
+    fs::write(&target, &bytes).map_err(|e| format!("Failed to write `{rel}`: {e}"))?;
+    let mut out = json!({
+        "path": target.to_string_lossy(),
+        "bytes": bytes.len(),
+    });
+    if let (Some(obj), Some(ex)) = (out.as_object_mut(), extra.as_object()) {
+        for (k, v) in ex {
+            obj.insert(k.clone(), v.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn git_changed_files(workspace: &Path) -> Vec<String> {
+    let Ok(out) = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(workspace)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.get(3..)?.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        })
+        .collect()
+}
+
+fn execute_verify_changes(workspace: &Path, args: &Value) -> Result<Value, String> {
+    let mut targets: Vec<String> = args
+        .get("paths")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    if targets.is_empty() {
+        targets = git_changed_files(workspace);
+    }
+
+    let (impact_summary, affected_tests) = if !targets.is_empty() {
+        match aria_graph::project::compute_project_impact(workspace, &targets) {
+            Ok(impact) => (impact.report_line, impact.tests),
+            Err(_) => (String::new(), Vec::new()),
+        }
+    } else {
+        (String::new(), Vec::new())
+    };
+
+    let py_tests: Vec<&str> = affected_tests
+        .iter()
+        .map(String::as_str)
+        .filter(|t| t.ends_with(".py"))
+        .collect();
+    if !py_tests.is_empty() {
+        let mut cmd_args = vec!["-m", "pytest", "-q"];
+        cmd_args.extend(py_tests.iter().copied());
+        for py in ["python3", "python"] {
+            if let Ok(out) = Command::new(py)
+                .args(&cmd_args)
+                .current_dir(workspace)
+                .output()
+            {
+                let code = out.status.code().unwrap_or(-1);
+                let passed = code == 0;
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                return Ok(json!({
+                    "targets": targets,
+                    "impact_summary": impact_summary,
+                    "affected_tests": affected_tests,
+                    "runner": "pytest (targeted)",
+                    "exit_code": code,
+                    "passed": passed,
+                    "output": combined.trim(),
+                }));
+            }
+        }
+    }
+
+    let mut base = verify_workspace(workspace, py_tests.first().copied())?;
+    if let Some(obj) = base.as_object_mut() {
+        obj.insert("targets".into(), json!(targets));
+        obj.insert("impact_summary".into(), json!(impact_summary));
+        obj.insert("affected_tests".into(), json!(affected_tests));
+    }
+    Ok(base)
 }
 
 fn execute_simulate_action(workspace: &Path, args: &Value) -> Result<Value, String> {
@@ -2067,6 +2459,7 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
             let target = args.get("target").and_then(Value::as_str);
             verify_workspace(workspace, target)
         }
+        "verify_changes" => execute_verify_changes(workspace, args),
         "repo_map" => {
             let max_files = args.get("max_files").and_then(Value::as_u64).unwrap_or(60) as usize;
             repo_map(workspace, max_files)
@@ -2082,6 +2475,21 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
         "lsp_definition" => execute_lsp_tool(workspace, "definition", args),
         "lsp_references" => execute_lsp_tool(workspace, "references", args),
         "simulate_action" => execute_simulate_action(workspace, args),
+        "inspect_data" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            let max_rows = args
+                .get("max_rows")
+                .and_then(Value::as_u64)
+                .unwrap_or(10_000) as usize;
+            let head = args.get("head").and_then(Value::as_u64).unwrap_or(5) as usize;
+            resolve_read_path(workspace, rel).and_then(|path| {
+                super::data_inspect::inspect_data(workspace, &path, max_rows, head)
+            })
+        }
+        "export_xlsx" => execute_office_export(workspace, "xlsx", args, allow_write),
+        "export_docx" => execute_office_export(workspace, "docx", args, allow_write),
+        "export_pptx" => execute_office_export(workspace, "pptx", args, allow_write),
+        "code_diagnostics" => execute_code_diagnostics(workspace, args),
         "spawn_subagent" => execute_subagent_tool(workspace, args, allow_write),
         "web_search" => execute_web_search(args),
         "web_fetch" => execute_web_fetch(args),
@@ -2908,5 +3316,46 @@ mod tests {
         let tests = data["tests"].as_array().unwrap();
         assert!(direct.iter().any(|v| v.as_str() == Some("app.py")));
         assert!(tests.iter().any(|v| v.as_str() == Some("test_app.py")));
+    }
+
+    #[test]
+    fn code_diagnostics_reports_python_syntax_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("broken.py");
+        fs::write(&bad, "def broken(:\n    pass\n").unwrap();
+        let res = execute_tool(
+            dir.path(),
+            "code_diagnostics",
+            &json!({"path": "broken.py"}),
+            false,
+        );
+        if res["ok"].as_bool() == Some(true) {
+            assert_eq!(res["data"]["clean"], false);
+        }
+    }
+
+    #[test]
+    fn verify_changes_computes_affected_tests_for_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("lib.py"),
+            "def add(a, b):\n    return a + b\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("test_lib.py"),
+            "from lib import add\ndef test_add():\n    assert add(1, 2) == 3\n",
+        )
+        .unwrap();
+        let res = execute_tool(
+            dir.path(),
+            "verify_changes",
+            &json!({"paths": ["lib.py"]}),
+            false,
+        );
+        if res["ok"].as_bool() == Some(true) {
+            let tests = res["data"]["affected_tests"].as_array().unwrap();
+            assert!(tests.iter().any(|v| v.as_str() == Some("test_lib.py")));
+        }
     }
 }

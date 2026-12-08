@@ -5,7 +5,13 @@ use serde_json::Value;
 pub fn tool_mutates(name: &str, args: &Value) -> bool {
     matches!(
         name,
-        "write_file" | "edit_file" | "multi_edit" | "restore_checkpoint"
+        "write_file"
+            | "edit_file"
+            | "multi_edit"
+            | "restore_checkpoint"
+            | "export_xlsx"
+            | "export_docx"
+            | "export_pptx"
     ) || (name == "git_worktree"
         && args.get("action").and_then(Value::as_str).unwrap_or("list") != "list")
 }
@@ -28,6 +34,8 @@ pub fn is_read_only_tool(name: &str, args: &Value) -> bool {
             | "lsp_definition"
             | "lsp_references"
             | "simulate_action"
+            | "inspect_data"
+            | "code_diagnostics"
             | "web_search"
             | "web_fetch"
             | "read_skill"
@@ -113,7 +121,7 @@ impl ToolLoopState {
             self.verified = false;
             self.nudge_sent = false;
         }
-        if call.name == "verify_workspace" {
+        if call.name == "verify_workspace" || call.name == "verify_changes" {
             self.verified = verification_succeeded(output);
             // A failed check cannot consume the reminder for the next repair.
             if !self.verified {
