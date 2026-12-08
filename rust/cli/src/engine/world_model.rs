@@ -171,10 +171,13 @@ pub fn record_world_transition(
         domain: classify_transition_domain(tool_name).to_owned(),
         state_summary: json!({ "workspace_name": ws_name }),
         action_tool: tool_name.to_owned(),
-        action_args,
+        action_args: super::trajectory::full_params(&action_args),
         outcome_ok: outcome.ok,
         reward_score: compute_transition_reward(tool_name, outcome.ok, outcome.exit_code),
-        error_summary: outcome.error_summary.chars().take(500).collect(),
+        error_summary: super::trajectory::mask_text(outcome.error_summary)
+            .chars()
+            .take(500)
+            .collect(),
         elapsed_ms: outcome.elapsed_ms,
     };
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
