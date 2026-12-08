@@ -180,6 +180,7 @@ enum Mode {
     Completions(String),
     Physical(Vec<String>),
     Buildtools(Vec<String>),
+    Training(Vec<String>),
     Version,
     Index(IndexKind),
     Risk,
@@ -350,6 +351,15 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 break Mode::Buildtools(rest);
+            }
+            Some("training") => {
+                let rest = args
+                    .map(|s| {
+                        s.into_string()
+                            .map_err(|_| "Training arguments must be UTF-8".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                break Mode::Training(rest);
             }
             Some("index") => {
                 let kind =
@@ -1405,6 +1415,11 @@ fn run(options: Options) -> Result<i32, String> {
         Mode::Physical(args) => aria_physical::entry(&args),
         Mode::Buildtools(args) => {
             let msg = engine::buildtools::run_buildtools_cli(&args)?;
+            println!("{msg}");
+            Ok(0)
+        }
+        Mode::Training(args) => {
+            let msg = engine::world_model::run_training_cli(&options.workspace, &args)?;
             println!("{msg}");
             Ok(0)
         }

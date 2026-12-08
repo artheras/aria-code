@@ -85,7 +85,6 @@ pub struct WorldDomainStats {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)]
 pub struct WorldDpoPair {
     pub domain: String,
     pub chosen_tool: String,
@@ -94,6 +93,24 @@ pub struct WorldDpoPair {
     pub rejected_args: Value,
     pub rejected_err: String,
     pub reward_margin: f64,
+}
+
+impl WorldDpoPair {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "domain": self.domain,
+            "chosen": {
+                "tool": self.chosen_tool,
+                "arguments": self.chosen_args,
+            },
+            "rejected": {
+                "tool": self.rejected_tool,
+                "arguments": self.rejected_args,
+                "error": self.rejected_err,
+            },
+            "reward_margin": self.reward_margin,
+        })
+    }
 }
 
 pub fn world_trajectories_enabled() -> bool {
@@ -116,7 +133,8 @@ pub fn classify_transition_domain(tool_name: &str) -> &'static str {
         "edit_file" | "multi_edit" | "write_file" | "verify_changes" | "simulate_action"
         | "run_command" | "git_status" | "git_diff" => "code",
         "solve_spatial_constraints" | "inspect_3d_asset" => "physical",
-        "price_option" | "optimize_portfolio" | "run_backtest" => "quant",
+        "price_option" | "optimize_portfolio" | "run_backtest" | "dcf_valuation"
+        | "risk_metrics" | "wacc_valuation" | "peer_comps" => "quant",
         _ => "general",
     }
 }
@@ -131,7 +149,15 @@ pub fn compute_transition_reward(tool_name: &str, outcome_ok: bool, exit_code: O
     match tool_name {
         "verify_changes" => 1.0,
         "edit_file" | "multi_edit" | "write_file" => 0.6,
-        "solve_spatial_constraints" | "run_backtest" | "optimize_portfolio" | "price_option" => 0.5,
+        "solve_spatial_constraints"
+        | "inspect_3d_asset"
+        | "run_backtest"
+        | "optimize_portfolio"
+        | "price_option"
+        | "dcf_valuation"
+        | "risk_metrics"
+        | "wacc_valuation"
+        | "peer_comps" => 0.5,
         _ => 0.2,
     }
 }
@@ -237,7 +263,6 @@ pub fn summarize_world_transitions(
     out
 }
 
-#[allow(dead_code)]
 pub fn export_world_dpo_pairs(entries: &[WorldTransition]) -> Vec<WorldDpoPair> {
     let mut pairs = Vec::new();
     let mut last_failed: BTreeMap<String, WorldTransition> = BTreeMap::new();
@@ -299,6 +324,138 @@ pub fn predict_risk_tier(
     }
 
     risk
+}
+
+/// Export verified SFT (`sft.jsonl`) and preference (`dpo.jsonl`) datasets from collected transitions.
+pub fn export_training_datasets(
+    state_root: &Path,
+    domain_filter: Option<&str>,
+    out_dir: &Path,
+    limit: usize,
+) -> Result<Value, String> {
+    let entries = load_world_transitions(state_root, limit);
+    let filtered: Vec<WorldTransition> = entries
+        .into_iter()
+        .filter(|e| {
+            domain_filter
+                .map(|d| d.eq_ignore_ascii_case(&e.domain))
+                .unwrap_or(true)
+        })
+        .collect();
+    let dpo_pairs = export_world_dpo_pairs(&filtered);
+
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let sft_path = out_dir.join("sft.jsonl");
+    let dpo_path = out_dir.join("dpo.jsonl");
+
+    let mut sft_count = 0usize;
+    {
+        let mut sft_file = fs::File::create(&sft_path).map_err(|e| e.to_string())?;
+        for item in &filtered {
+            if item.outcome_ok && item.reward_score > 0.0 {
+                let row = json!({
+                    "domain": item.domain,
+                    "state_summary": item.state_summary,
+                    "tool": item.action_tool,
+                    "arguments": item.action_args,
+                    "reward": item.reward_score,
+                    "timestamp": item.timestamp,
+                });
+                writeln!(sft_file, "{row}").map_err(|e| e.to_string())?;
+                sft_count += 1;
+            }
+        }
+    }
+    {
+        let mut dpo_file = fs::File::create(&dpo_path).map_err(|e| e.to_string())?;
+        for pair in &dpo_pairs {
+            writeln!(dpo_file, "{}", pair.to_json()).map_err(|e| e.to_string())?;
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "domain": domain_filter,
+        "transitions_scanned": filtered.len(),
+        "sft_examples": sft_count,
+        "dpo_pairs": dpo_pairs.len(),
+        "sft_path": sft_path.display().to_string(),
+        "dpo_path": dpo_path.display().to_string(),
+    }))
+}
+
+pub fn run_training_cli(workspace: &Path, args: &[String]) -> Result<String, String> {
+    let state_root = workspace.join(".aria");
+    match args {
+        [sub, rest @ ..] if sub == "stats" => {
+            let want_json = rest.iter().any(|a| a == "--json");
+            let entries = load_world_transitions(&state_root, 0);
+            let stats = summarize_world_transitions(&entries);
+            let dpo = export_world_dpo_pairs(&entries);
+            if want_json {
+                let domains: BTreeMap<String, Value> = stats
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.clone(),
+                            json!({
+                                "total": v.total,
+                                "succeeded": v.succeeded,
+                                "failed": v.failed,
+                                "success_rate": v.success_rate,
+                                "avg_reward": v.avg_reward,
+                            }),
+                        )
+                    })
+                    .collect();
+                serde_json::to_string_pretty(&json!({
+                    "total_transitions": entries.len(),
+                    "dpo_pairs_ready": dpo.len(),
+                    "domains": domains,
+                }))
+                .map_err(|e| e.to_string())
+            } else {
+                Ok(format!(
+                    "Transitions: {} | DPO pairs ready: {} | Domains: {}",
+                    entries.len(),
+                    dpo.len(),
+                    stats.len()
+                ))
+            }
+        }
+        [sub, rest @ ..] if sub == "export" => {
+            let mut domain: Option<String> = None;
+            let mut out_dir = state_root.join("training_export");
+            let mut limit = 0usize;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--domain" if i + 1 < rest.len() => {
+                        domain = Some(rest[i + 1].clone());
+                        i += 2;
+                    }
+                    "--out" if i + 1 < rest.len() => {
+                        out_dir = PathBuf::from(&rest[i + 1]);
+                        i += 2;
+                    }
+                    "--limit" if i + 1 < rest.len() => {
+                        limit = rest[i + 1]
+                            .parse::<usize>()
+                            .map_err(|_| "invalid --limit integer")?;
+                        i += 2;
+                    }
+                    other => return Err(format!("unexpected training export arg: {other}")),
+                }
+            }
+            let summary =
+                export_training_datasets(&state_root, domain.as_deref(), &out_dir, limit)?;
+            serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())
+        }
+        _ => Err(
+            "Usage: training <stats [--json] | export [--domain DOMAIN] [--out DIR] [--limit N]>"
+                .into(),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -365,5 +522,61 @@ mod tests {
         assert_eq!(predict_risk_tier(&["Cargo.toml".into()], 0, None), "medium");
         assert_eq!(predict_risk_tier(&["a.rs".into()], 10, None), "high");
         assert_eq!(predict_risk_tier(&["a.rs".into()], 1, None), "low");
+    }
+
+    #[test]
+    fn exports_sft_and_dpo_jsonl_filtered_by_domain() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        let state = ws.join(".aria");
+        record_world_transition(
+            &state,
+            ws,
+            "price_option",
+            json!({"s": 0.0}),
+            TransitionOutcome {
+                ok: false,
+                exit_code: None,
+                error_summary: "s must be positive",
+                elapsed_ms: 4,
+            },
+        );
+        record_world_transition(
+            &state,
+            ws,
+            "price_option",
+            json!({"s": 100.0, "k": 100.0, "t": 1.0}),
+            TransitionOutcome {
+                ok: true,
+                exit_code: None,
+                error_summary: "",
+                elapsed_ms: 8,
+            },
+        );
+        record_world_transition(
+            &state,
+            ws,
+            "solve_spatial_constraints",
+            json!({"operation": "reachability_check"}),
+            TransitionOutcome {
+                ok: true,
+                exit_code: None,
+                error_summary: "",
+                elapsed_ms: 6,
+            },
+        );
+
+        let out = dir.path().join("export_quant");
+        let res = export_training_datasets(&state, Some("quant"), &out, 0).unwrap();
+        assert_eq!(res["transitions_scanned"], 2);
+        assert_eq!(res["sft_examples"], 1);
+        assert_eq!(res["dpo_pairs"], 1);
+        assert!(out.join("sft.jsonl").is_file());
+        assert!(out.join("dpo.jsonl").is_file());
+
+        let stats_out = run_training_cli(ws, &["stats".into(), "--json".into()]).unwrap();
+        let parsed: Value = serde_json::from_str(&stats_out).unwrap();
+        assert_eq!(parsed["total_transitions"], 3);
+        assert_eq!(parsed["dpo_pairs_ready"], 1);
     }
 }
