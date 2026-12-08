@@ -1178,14 +1178,31 @@ pub fn verify_workspace(workspace: &Path, target: Option<&str>) -> Result<Value,
         .current_dir(&base)
         .output()
         .map_err(|e| format!("Failed to run `{program}`: {e}"))?;
-    Ok(json!({
+    let passed = output.status.success();
+    let stdout = truncate_utf8(&output.stdout, 8192);
+    let stderr = truncate_utf8(&output.stderr, 8192);
+    let mut result = json!({
         "runner": runner,
         "command": format!("{program} {}", args.join(" ")),
         "exit_code": output.status.code().unwrap_or(-1),
-        "passed": output.status.success(),
-        "stdout": truncate_utf8(&output.stdout, 8192),
-        "stderr": truncate_utf8(&output.stderr, 8192),
-    }))
+        "passed": passed,
+        "stdout": stdout,
+        "stderr": stderr,
+    });
+    if !passed {
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let diagnostics = super::auto_verify::extract_failure_diagnostics(&combined);
+        if !diagnostics.is_empty() {
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("diagnostics".into(), json!(diagnostics));
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn extract_top_symbols(content: &str) -> Vec<String> {

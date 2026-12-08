@@ -2,8 +2,8 @@
 
 use super::journal::Journal;
 use super::{
-    cloud::CloudProvider, compact, evidence_context, hooks, mcp, permissions, plugins_healthcare,
-    policy, proof, skills, tools,
+    cloud::CloudProvider, compact, diagnostic_trace, evidence_context, hooks, mcp, permissions,
+    plugins_healthcare, policy, proof, skills, tools,
 };
 use aria_core::journal::{BatchStatus, CallState};
 #[cfg(test)]
@@ -148,17 +148,44 @@ struct ToolLoopGuard {
     permissions: permissions::PermissionPolicy,
     proof: proof::ProofCollector,
     evidence: evidence_context::TurnEvidence,
+    trace: diagnostic_trace::DiagnosticTraceStore,
 }
 
 impl ToolLoopGuard {
     fn new(workspace: &Path) -> Self {
+        let mcp = mcp::McpRegistry::load_from_workspace(workspace);
+        let mut allowed_tools: std::collections::HashSet<String> = tools::tool_schemas()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                s.get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+        for s in mcp.tool_schemas() {
+            if let Some(name) = s
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+            {
+                allowed_tools.insert(name.to_string());
+            }
+        }
         Self {
             state: ToolLoopState::default(),
-            mcp: mcp::McpRegistry::load_from_workspace(workspace),
+            mcp,
             hooks: hooks::HookRegistry::load(workspace),
             permissions: permissions::PermissionPolicy::load(workspace),
             proof: proof::ProofCollector::default(),
             evidence: evidence_context::TurnEvidence::new(workspace),
+            trace: diagnostic_trace::DiagnosticTraceStore::new(
+                workspace.join(".aria"),
+                "native-turn",
+                allowed_tools,
+            ),
         }
     }
 
@@ -422,6 +449,10 @@ impl ToolLoopGuard {
             }
         }
         on_tool(&call.name, &call.arguments, &output);
+        self.trace.record(
+            "tool.completed",
+            &json!({ "tool": call.name, "success": ok }),
+        );
         self.proof
             .record_tool_event(workspace, &call.name, &call.arguments, &output);
         if self.state.record_result(call, &output) {
@@ -2483,6 +2514,9 @@ for line in sys.stdin:
         assert!(final_answer.contains(evidence_context::CLAIM_NOTE_HEADER_EN));
         assert!(final_answer.contains("199"));
         assert!(final_answer.contains("yfinance (financial_quote) | verified | market quote"));
+        assert_eq!(guard.trace.trace.len(), 3);
+        assert_eq!(guard.trace.trace[0].tool, "read_file");
+        assert!(guard.trace.trace[2].tool.is_empty());
     }
 
     #[test]
