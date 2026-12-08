@@ -213,6 +213,8 @@ func (s *server) doctorCommand(ctx context.Context) (string, error) {
 	if s.scope.readOnly {
 		add(true, "Permissions", "read-only session")
 	}
+	add(true, "Check a change", "/review: independent review of the uncommitted change · /verify: checks, then review")
+	add(true, "Check numbers", "answers that used a tool with a provenance envelope end with 'Sources you can check'")
 	var b strings.Builder
 	b.WriteString("Doctor")
 	problems := 0

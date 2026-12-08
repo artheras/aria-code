@@ -746,6 +746,11 @@ pub fn format_doctor_report(report: &DoctorReport, zh: bool) -> String {
         }
     }
     lines.push(if zh {
+        "\n> 💡 **可核对**：`/review` 让独立审查者审查未提交的改动，`/verify` 先运行检查再审查；用到带 provenance 信封的工具（如 financial-service）时，回答末尾会附上“可核对的来源”。".to_owned()
+    } else {
+        "\n> 💡 **Numbers you can check**: `/review` has an independent reviewer read the uncommitted change, and `/verify` runs the checks first, then the review. When a turn used a tool that returns a provenance envelope (for example financial-service), the answer ends with a \"Sources you can check\" note.".to_owned()
+    });
+    lines.push(if zh {
         "\n> 💡 **跨平台抗上下文腐化**：运行 `aria-native proxy` 可为 Claude Code / Cline / Cursor 提供透明压缩与防重复污染网关；运行 `aria-native mcp-serve --allow-write` 可暴露 `save_context_handoff` / `get_clean_handoff` 跨平台清零交接工具。".to_owned()
     } else {
         "\n> 💡 **Cross-platform Context Hygiene**: Run `aria-native proxy` to guard Claude Code / Cline / OpenAI clients against context rot, or `aria-native mcp-serve --allow-write` to expose `save_context_handoff` / `get_clean_handoff` over MCP.".to_owned()

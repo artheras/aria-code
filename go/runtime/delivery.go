@@ -661,6 +661,8 @@ type turnEvidence struct {
 	readDigest map[string]string
 	// Numbers returned by financial-service during this turn.
 	financeFigures map[string]bool
+	// Provenance envelopes returned by tools during this turn, in order.
+	provenance []provenanceStamp
 }
 
 func newTurnEvidence(root string) *turnEvidence {
@@ -711,6 +713,7 @@ func (e *turnEvidence) finished(tool string, params map[string]any, result toolR
 	if success {
 		e.rememberFinance(tool, result)
 		e.noteVerify(tool, result)
+		e.rememberProvenance(tool, result)
 	}
 }
 

@@ -438,6 +438,9 @@ func (s *server) runTurn(ctx context.Context, turn, text string) {
 	}
 	if answer != "" {
 		answer = sanitizeModelAnswer(answer)
+		// After the sanitizer, which joins lines around CJK punctuation: the
+		// sources note is built from this turn's provenance envelopes.
+		answer = annotateProvenance(answer, evidence)
 		if s.historyReset {
 			s.historyNotice = capText(answer, 1000)
 		}
