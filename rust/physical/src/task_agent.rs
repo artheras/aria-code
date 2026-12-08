@@ -166,6 +166,7 @@ pub struct TaskAgent {
     create_keys: BTreeMap<String, (String, String)>,
     threads: Vec<JoinHandle<()>>,
     next_id: u64,
+    safety_engine: Engine,
 }
 fn fail(reason: &str) -> Value {
     json!({"ok":false,"error":reason,"simulation_only":true})
@@ -177,6 +178,33 @@ fn valid_key(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 128
 }
 impl TaskAgent {
+    pub fn dispatch_safety(&mut self, raw: &[u8]) -> Value {
+        if raw.len() > MAX_MESSAGE {
+            return fail("message_too_large");
+        }
+        let parsed: Value = match serde_json::from_slice(raw) {
+            Ok(v) => v,
+            Err(_) => return fail("invalid_request"),
+        };
+        let op = parsed.get("op").and_then(Value::as_str);
+        if !matches!(
+            op,
+            Some(
+                "estop"
+                    | "set_mode"
+                    | "set_geofence"
+                    | "set_watchdog"
+                    | "set_joint_limits"
+                    | "validate_velocity"
+                    | "validate_joints"
+                    | "telemetry_snapshot"
+            )
+        ) {
+            return fail("invalid_request");
+        }
+        self.safety_engine.dispatch(raw)
+    }
+
     pub fn dispatch(&mut self, raw: &[u8]) -> Value {
         if raw.len() > MAX_MESSAGE {
             return fail("message_too_large");
@@ -433,13 +461,40 @@ fn mcp_dispatch(agent: &mut TaskAgent, raw: &[u8], initialized: &mut bool) -> Op
         "ping" => json!({}),
         _ if !*initialized => return Some(error(-32002, "Initialize first")),
         "tools/list" => {
-            json!({"tools":[{"name":"aria.warehouse.task","description":"Delegate a bounded warehouse navigation simulation task. Create from a user goal and known/demo map, start once, wait/status until terminal, and verify the actual result. The Rust task agent observes, plans, moves, replans after obstacles and stops on limits. No hardware or model inference in this executor.","inputSchema":serde_json::from_str::<Value>(SCHEMA).unwrap(),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}]})
+            let safety_schema = json!({
+                "type": "object",
+                "required": ["op"],
+                "properties": {
+                    "op": {
+                        "type": "string",
+                        "enum": [
+                            "estop",
+                            "set_mode",
+                            "set_geofence",
+                            "set_watchdog",
+                            "set_joint_limits",
+                            "validate_velocity",
+                            "validate_joints",
+                            "telemetry_snapshot"
+                        ]
+                    }
+                }
+            });
+            json!({"tools":[
+                {"name":"aria.warehouse.task","description":"Delegate a bounded warehouse navigation simulation task. Create from a user goal and known/demo map, start once, wait/status until terminal, and verify the actual result. The Rust task agent observes, plans, moves, replans after obstacles and stops on limits. No hardware or model inference in this executor.","inputSchema":serde_json::from_str::<Value>(SCHEMA).unwrap(),"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
+                {"name":"aria.physical.safety","description":"Supervisory safety gate and telemetry recorder for continuous velocity, articulated joint limits, E-Stop, geofence, watchdog, and telemetry snapshot inspection.","inputSchema":safety_schema,"annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}}
+            ]})
         }
         "tools/call" => {
-            if req["params"]["name"] != "aria.warehouse.task" {
-                return Some(error(-32601, "Unknown tool"));
-            }
-            let result = agent.dispatch(req["params"]["arguments"].to_string().as_bytes());
+            let result = match req["params"]["name"].as_str() {
+                Some("aria.warehouse.task") => {
+                    agent.dispatch(req["params"]["arguments"].to_string().as_bytes())
+                }
+                Some("aria.physical.safety") => {
+                    agent.dispatch_safety(req["params"]["arguments"].to_string().as_bytes())
+                }
+                _ => return Some(error(-32601, "Unknown tool")),
+            };
             json!({"content":[{"type":"text","text":result.to_string()}],"isError":result["ok"]!=true})
         }
         _ => return Some(error(-32601, "Method not found")),
@@ -639,7 +694,27 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tools["result"]["tools"][0]["name"], "aria.warehouse.task");
+        assert_eq!(tools["result"]["tools"][1]["name"], "aria.physical.safety");
         assert!(mcp_dispatch(&mut agent,br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"aria.warehouse.task","arguments":{"action":"health"}}}"#,&mut initialized).is_none());
         assert!(agent.tasks.is_empty());
+
+        let vel_call = mcp_dispatch(
+            &mut agent,
+            br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"aria.physical.safety","arguments":{"op":"validate_velocity","pose":{"x":0.0,"y":0.0,"yaw_rad":0.0},"cmd":{"linear_mps":1.0,"angular_rps":0.0},"now_ms":100}}}"#,
+            &mut initialized,
+        )
+        .unwrap();
+        assert_eq!(vel_call["result"]["isError"], false);
+
+        let snap_call = mcp_dispatch(
+            &mut agent,
+            br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"aria.physical.safety","arguments":{"op":"telemetry_snapshot"}}}"#,
+            &mut initialized,
+        )
+        .unwrap();
+        let snap_body: Value =
+            serde_json::from_str(snap_call["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(snap_body["frames"].as_array().unwrap().len(), 1);
     }
 }

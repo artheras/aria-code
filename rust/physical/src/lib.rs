@@ -610,19 +610,14 @@ fn inject_op(raw: &[u8], op: &str) -> Result<Vec<u8>, &'static str> {
     serde_json::to_vec(&value).map_err(|_| "Bad request")
 }
 
-fn serve(address: &str) -> Result<i32, String> {
-    let address: SocketAddr = address
-        .parse()
-        .map_err(|_| "Use a numeric loopback IP and port")?;
-    if !address.ip().is_loopback() {
-        return Err("Simulation server binds only to loopback".into());
-    }
-    let server = tiny_http::Server::http(address).map_err(|e| e.to_string())?;
-    let actual = server.server_addr().to_ip().ok_or("No TCP listener")?;
+fn serve_n(
+    server: tiny_http::Server,
+    actual: SocketAddr,
+    max_requests: Option<usize>,
+) -> Result<i32, String> {
     let origin = format!("http://{actual}");
-    eprintln!("Aria logical simulation: {origin} (no hardware connection)");
     let mut engine = Engine::default();
-    for mut req in server.incoming_requests() {
+    for (handled, mut req) in server.incoming_requests().enumerate() {
         let trusted_host = req
             .headers()
             .iter()
@@ -682,8 +677,24 @@ fn serve(address: &str) -> Result<i32, String> {
                 tiny_http::Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap(),
             );
         let _ = req.respond(response);
+        if max_requests.is_some_and(|limit| handled + 1 >= limit) {
+            break;
+        }
     }
     Ok(0)
+}
+
+fn serve(address: &str) -> Result<i32, String> {
+    let address: SocketAddr = address
+        .parse()
+        .map_err(|_| "Use a numeric loopback IP and port")?;
+    if !address.ip().is_loopback() {
+        return Err("Simulation server binds only to loopback".into());
+    }
+    let server = tiny_http::Server::http(address).map_err(|e| e.to_string())?;
+    let actual = server.server_addr().to_ip().ok_or("No TCP listener")?;
+    eprintln!("Aria logical simulation: http://{actual} (no hardware connection)");
+    serve_n(server, actual, None)
 }
 
 pub fn entry(args: &[String]) -> Result<i32, String> {
@@ -988,5 +999,41 @@ mod tests {
         let mode_res = e.dispatch(br#"{"op":"set_mode","mode":"teleop"}"#);
         assert_eq!(mode_res["ok"], true);
         assert_eq!(mode_res["control_mode"], "teleop");
+    }
+
+    #[test]
+    fn http_server_routes_and_host_guard_end_to_end() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = server.server_addr().to_ip().unwrap();
+        let handle = std::thread::spawn(move || serve_n(server, addr, Some(6)).unwrap());
+
+        let send = |method: &str, path: &str, host: &str, body: Option<&str>| -> String {
+            let mut stream = std::net::TcpStream::connect(addr).unwrap();
+            let payload = body.unwrap_or("");
+            let req = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            resp
+        };
+
+        let host = addr.to_string();
+        assert!(send("GET", "/health", &host, None).starts_with("HTTP/1.1 200"));
+        assert!(send("POST", "/mode", &host, Some(r#"{"mode":"teleop"}"#)).contains("\"teleop\""));
+        assert!(send(
+            "POST",
+            "/velocity/validate",
+            &host,
+            Some(r#"{"pose":{"x":0.0,"y":0.0,"yaw_rad":0.0},"cmd":{"linear_mps":1.0,"angular_rps":0.0},"now_ms":100}"#),
+        )
+        .contains("\"allowed\":true"));
+        assert!(send("POST", "/estop", &host, Some(r#"{"reason":"test"}"#)).contains("\"e_stop\""));
+        assert!(send("GET", "/telemetry/snapshot", &host, None).contains("\"timestamp_ms\":100"));
+        assert!(send("GET", "/health", "evil.example", None).starts_with("HTTP/1.1 403"));
+
+        assert_eq!(handle.join().unwrap(), 0);
     }
 }
