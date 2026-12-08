@@ -3,16 +3,27 @@ use crate::ToolCall;
 use serde_json::{json, Value};
 
 /// Extract assistant text and native tool calls from an Ollama `/api/chat` response.
+///
+/// Some local models (notably qwen2.5-coder on Ollama) put tool calls as bare
+/// JSON in `message.content` instead of structured `message.tool_calls`
+/// (ollama/ollama#12174). When `tool_calls` is empty, well-shaped JSON in
+/// content is promoted so a stock `ollama_url` works without a sidecar.
 #[allow(dead_code)]
 pub fn parse_ollama_turn(body: &str) -> Result<(String, Vec<ToolCall>), String> {
     let val: Value = serde_json::from_str(body).map_err(|e| format!("Invalid Ollama JSON: {e}"))?;
     let msg = val.get("message").ok_or("Missing message in response")?;
-    let content = msg
+    let mut content = msg
         .get("content")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let calls = extract_ollama_tool_calls(msg);
+    let mut calls = extract_ollama_tool_calls(msg);
+    if calls.is_empty() {
+        if let Some(promoted) = promote_tool_calls_from_content(&content) {
+            calls = promoted;
+            content.clear();
+        }
+    }
     Ok((content, calls))
 }
 
@@ -24,12 +35,186 @@ fn extract_ollama_tool_calls(msg: &Value) -> Vec<ToolCall> {
                 .filter_map(|item| {
                     let func = item.get("function")?;
                     let name = func.get("name")?.as_str()?.to_owned();
-                    let arguments = func.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                    let arguments = match func.get("arguments") {
+                        Some(Value::String(raw)) => {
+                            serde_json::from_str(raw).unwrap_or_else(|_| json!({}))
+                        }
+                        Some(other) => other.clone(),
+                        None => json!({}),
+                    };
                     Some(ToolCall { name, arguments })
                 })
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Promote bare / XML / fenced tool-call JSON from assistant content.
+pub fn promote_tool_calls_from_content(content: &str) -> Option<Vec<ToolCall>> {
+    let text = content.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut candidates: Vec<String> = Vec::new();
+    let xml = regex_xml_tool_calls(text);
+    if !xml.is_empty() {
+        candidates = xml;
+    } else {
+        let fences = regex_fenced_blocks(text);
+        if !fences.is_empty() {
+            candidates = fences;
+        } else {
+            candidates.push(text.to_owned());
+        }
+    }
+    let mut calls = Vec::new();
+    for candidate in candidates {
+        for value in json_values(&candidate) {
+            push_tool_calls(&value, &mut calls);
+        }
+    }
+    if calls.is_empty() {
+        None
+    } else {
+        Some(calls)
+    }
+}
+
+fn regex_xml_tool_calls(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<tool_call>") {
+        let after = &rest[start + "<tool_call>".len()..];
+        let Some(end) = after.find("</tool_call>") else {
+            break;
+        };
+        out.push(after[..end].trim().to_owned());
+        rest = &after[end + "</tool_call>".len()..];
+    }
+    out
+}
+
+fn regex_fenced_blocks(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("```") {
+        let after = &rest[start + 3..];
+        let after = after
+            .strip_prefix("json")
+            .unwrap_or(after)
+            .trim_start_matches('\r');
+        let after = after.strip_prefix('\n').unwrap_or(after);
+        let Some(end) = after.find("```") else {
+            break;
+        };
+        let block = after[..end].trim();
+        if !block.is_empty() {
+            out.push(block.to_owned());
+        }
+        rest = &after[end + 3..];
+    }
+    out
+}
+
+fn json_values(text: &str) -> Vec<Value> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'{' || bytes[i] == b'[' {
+            if let Some(end) = json_end(bytes, i) {
+                if let Ok(value) = serde_json::from_slice::<Value>(&bytes[i..end]) {
+                    out.push(value);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn json_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut stack: Vec<u8> = Vec::new();
+    let mut in_string = false;
+    let mut escape = false;
+    for (offset, &b) in bytes[start..].iter().enumerate() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => stack.push(b'}'),
+            b'[' => stack.push(b']'),
+            b'}' | b']' => {
+                if stack.last().copied() != Some(b) {
+                    return None;
+                }
+                stack.pop();
+                if stack.is_empty() {
+                    return Some(start + offset + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn push_tool_calls(value: &Value, out: &mut Vec<ToolCall>) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                push_tool_calls(item, out);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(call) = parse_tool_call_object(map) {
+                out.push(call);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_tool_call_object(map: &serde_json::Map<String, Value>) -> Option<ToolCall> {
+    if let Some(Value::Object(nested)) = map.get("function") {
+        return parse_tool_call_object(nested);
+    }
+    let name = map
+        .get("name")
+        .and_then(Value::as_str)
+        .or_else(|| map.get("function").and_then(Value::as_str))?
+        .trim();
+    if name.is_empty() {
+        return None;
+    }
+    let raw_args = map.get("arguments").or_else(|| map.get("parameters"))?;
+    let arguments = match raw_args {
+        Value::Null => json!({}),
+        Value::Object(_) => raw_args.clone(),
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed == "null" {
+                json!({})
+            } else {
+                serde_json::from_str(trimmed).unwrap_or_else(|_| json!({ "_raw": raw }))
+            }
+        }
+        _ => return None,
+    };
+    Some(ToolCall {
+        name: name.to_owned(),
+        arguments,
+    })
 }
 
 /// Parse one NDJSON line from a streaming Ollama `/api/chat` response into `(delta, tool_calls, done)`.
