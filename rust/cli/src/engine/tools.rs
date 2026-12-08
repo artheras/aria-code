@@ -1818,14 +1818,16 @@ pub fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "spawn_subagent",
-                "description": "Delegate a bounded coding or research subtask to a native subagent (optionally inside an isolated git worktree).",
+                "description": "Delegate a bounded coding or research subtask to a native subagent (optionally inside an isolated git worktree or routed to a specific provider such as grok/xai, gemini, openai, anthropic, deepseek, or ollama).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "role": { "type": "string", "enum": ["research", "coder", "reviewer"] },
                         "prompt": { "type": "string" },
                         "max_rounds": { "type": "integer" },
-                        "isolated_worktree": { "type": "boolean" }
+                        "isolated_worktree": { "type": "boolean" },
+                        "provider": { "type": "string", "description": "Optional provider override (e.g. grok, xai, gemini, openai, anthropic, deepseek, ollama)" },
+                        "model": { "type": "string", "description": "Optional model override for the selected provider" }
                     },
                     "required": ["prompt"]
                 }
@@ -2304,17 +2306,17 @@ fn execute_subagent_tool(
         isolated_worktree,
     };
     let timeout = std::time::Duration::from_secs(60);
-    let provider_id = args
+    let explicit_provider = args
         .get("provider")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            std::env::var("ARIA_PROVIDER")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        });
+        .map(str::to_owned);
+    let provider_id = explicit_provider.clone().or_else(|| {
+        std::env::var("ARIA_PROVIDER")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    });
     if let Some(pid) = provider_id.as_deref() {
         if let Some(cloud_provider) = super::cloud::CloudProvider::from_id(pid) {
             if let Some(api_key) = cloud_provider.resolve_api_key() {
@@ -2325,11 +2327,15 @@ fn execute_subagent_tool(
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
                     .or_else(|| {
-                        std::env::var("ARIA_MODEL")
-                            .ok()
-                            .filter(|s| !s.trim().is_empty())
+                        if explicit_provider.is_some() {
+                            None
+                        } else {
+                            std::env::var("ARIA_MODEL")
+                                .ok()
+                                .filter(|s| !s.trim().is_empty())
+                        }
                     })
-                    .unwrap_or_else(|| "gemini-2.5-flash".to_owned());
+                    .unwrap_or_else(|| cloud_provider.default_model().to_owned());
                 let out = super::subagent::run_cloud_subagent(
                     cloud_provider,
                     &api_key,

@@ -94,6 +94,17 @@ impl CloudProvider {
         }
     }
 
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::Arthera | Self::Gemini => "gemini-2.5-flash",
+            Self::OpenAI => "gpt-4o-mini",
+            Self::Anthropic => "claude-sonnet-4-20250514",
+            Self::DeepSeek => "deepseek-chat",
+            Self::OpenRouter => "openai/gpt-4o-mini",
+            Self::Xai => "grok-3-mini",
+        }
+    }
+
     pub fn resolve_base_url(self) -> String {
         self.base_url_env()
             .iter()
@@ -398,5 +409,6 @@ mod tests {
             CloudProvider::Xai.endpoint_with_base("https://api.x.ai", "grok-4", "k"),
             "https://api.x.ai/v1/chat/completions"
         );
+        assert_eq!(CloudProvider::Xai.default_model(), "grok-3-mini");
     }
 }

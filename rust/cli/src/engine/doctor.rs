@@ -266,22 +266,26 @@ pub fn assess_default_route(
 
 fn check_providers() -> DoctorCheck {
     let keys = [
+        ("Arthera", "ARIA_API_KEY"),
+        ("Arthera", "ARTHERA_API_KEY"),
         ("Anthropic", "ANTHROPIC_API_KEY"),
         ("OpenAI", "OPENAI_API_KEY"),
         ("Gemini", "GEMINI_API_KEY"),
         ("Google", "GOOGLE_API_KEY"),
         ("DeepSeek", "DEEPSEEK_API_KEY"),
         ("OpenRouter", "OPENROUTER_API_KEY"),
+        ("xAI / Grok", "XAI_API_KEY"),
     ];
-    let mut configured: Vec<&str> = keys
-        .iter()
-        .filter_map(|(label, env_key)| {
-            std::env::var(env_key)
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .map(|_| *label)
-        })
-        .collect();
+    let mut configured: Vec<&str> = Vec::new();
+    for (label, env_key) in keys {
+        if std::env::var(env_key)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+            && !configured.contains(&label)
+        {
+            configured.push(label);
+        }
+    }
     if std::env::var("OLLAMA_HOST")
         .ok()
         .is_some_and(|v| !v.trim().is_empty())
@@ -294,13 +298,42 @@ fn check_providers() -> DoctorCheck {
             status: CheckStatus::Warn,
             detail: "no LLM provider API key detected in environment".into(),
             suggestion:
-                "Set GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY or configure Ollama".into(),
+                "Set GEMINI_API_KEY / ANTHROPIC_API_KEY / OPENAI_API_KEY / XAI_API_KEY or configure Ollama".into(),
         }
     } else {
         DoctorCheck {
             name: "providers".into(),
             status: CheckStatus::Ok,
             detail: format!("configured via env: {}", configured.join(", ")),
+            suggestion: String::new(),
+        }
+    }
+}
+
+fn check_lsp_servers() -> DoctorCheck {
+    let candidates = [
+        "rust-analyzer",
+        "pyright-langserver",
+        "typescript-language-server",
+        "gopls",
+    ];
+    let available: Vec<&str> = candidates
+        .iter()
+        .copied()
+        .filter(|bin| which_version(bin, "--version").is_some())
+        .collect();
+    if available.is_empty() {
+        DoctorCheck {
+            name: "lsp_servers".into(),
+            status: CheckStatus::Warn,
+            detail: "no native LSP servers detected on PATH".into(),
+            suggestion: "Install rust-analyzer, pyright, typescript-language-server, or gopls for live hover/definition/diagnostics".into(),
+        }
+    } else {
+        DoctorCheck {
+            name: "lsp_servers".into(),
+            status: CheckStatus::Ok,
+            detail: format!("available: {}", available.join(", ")),
             suggestion: String::new(),
         }
     }
@@ -563,6 +596,7 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
         },
     });
     checks.push(check_go_runtime(workspace));
+    checks.push(check_lsp_servers());
 
     // 4. Providers, the default route, and MCP config
     checks.push(check_providers());
