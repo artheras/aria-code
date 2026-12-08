@@ -272,6 +272,15 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 				calls = append(calls, part.FunctionCall)
 			}
 		}
+		// Ollama qwen2.5-coder often puts tool calls in message.content as bare
+		// JSON. Promote those into real calls before treating the turn as done.
+		if len(calls) == 0 {
+			if promoted := promoteTextToolCalls(content, tools); len(promoted) > 0 {
+				calls = promoted
+				answer.Reset()
+				hooks.emit("turn.status", map[string]any{"state": "text_tool_calls", "message": "Promoted tool calls written as text"})
+			}
+		}
 		if len(calls) == 0 {
 			if strings.TrimSpace(answer.String()) == "" {
 				return contents, "", errors.New("model returned no visible response")

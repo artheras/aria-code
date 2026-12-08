@@ -185,3 +185,28 @@ fn output_clipping_keeps_unicode_and_discloses_omission() {
     assert!(clipped.chars().count() < large.to_string().chars().count());
     assert!(serde_json::from_str::<Value>(&clip_tool_output(&small, 100)).is_ok());
 }
+
+#[test]
+fn promotes_bare_json_tool_calls_from_ollama_content() {
+    let (text, calls) = parse_ollama_turn(
+        &json!({"message":{"content":"{\"name\":\"read_file\",\"arguments\":{\"path\":\"数据.rs\"}}"}}).to_string(),
+    )
+    .unwrap();
+    assert!(text.is_empty(), "promoted content should be cleared: {text}");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "read_file");
+    assert_eq!(calls[0].arguments, json!({"path":"数据.rs"}));
+
+    let (kept, none) = parse_ollama_turn(
+        &json!({"message":{"content":"Just prose.","tool_calls":[]}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(kept, "Just prose.");
+    assert!(none.is_empty());
+
+    let promoted = promote_tool_calls_from_content(
+        "<tool_call>{\"name\":\"list_files\",\"arguments\":{}}</tool_call>",
+    )
+    .unwrap();
+    assert_eq!(promoted[0].name, "list_files");
+}
