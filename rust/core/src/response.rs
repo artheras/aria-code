@@ -102,7 +102,7 @@ fn regex_fenced_blocks(text: &str) -> Vec<String> {
         let after = after
             .strip_prefix("json")
             .unwrap_or(after)
-            .trim_start_matches(|c| c == '\r');
+            .trim_start_matches('\r');
         let after = after.strip_prefix('\n').unwrap_or(after);
         let Some(end) = after.find("```") else {
             break;
