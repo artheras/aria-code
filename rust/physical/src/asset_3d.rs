@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,19 +42,29 @@ fn update_bounds(min: &mut [f64; 3], max: &mut [f64; 3], x: f64, y: f64, z: f64)
 
 /// Inspect a 3D model file (`.gltf`, `.glb`, `.obj`, `.stl`) and return bounded structural metadata.
 pub fn inspect_3d_asset(path: &Path) -> Result<Asset3DInfo, String> {
-    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
-    let size = meta.len();
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| format!(".{}", e.to_ascii_lowercase()))
         .unwrap_or_default();
 
-    let mut info = match ext.as_str() {
-        ".obj" => inspect_obj(path, size)?,
-        ".stl" => inspect_stl(path, size)?,
-        ".gltf" => inspect_gltf(path, size)?,
-        ".glb" => inspect_glb(path, size)?,
+    if !fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
+        return Err("path is not a regular file".into());
+    }
+    let file = File::open(path).map_err(|e| format!("failed to inspect 3D asset: {e}"))?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("path is not a regular file".into());
+    }
+    inspect_asset(&ext, meta.len(), file)
+}
+
+fn inspect_asset(ext: &str, size: u64, input: impl Read + Seek) -> Result<Asset3DInfo, String> {
+    let mut info = match ext {
+        ".obj" => inspect_obj(input, size)?,
+        ".stl" => inspect_stl(input, size)?,
+        ".gltf" => inspect_gltf(input, size)?,
+        ".glb" => inspect_glb(input, size)?,
         _ => {
             return Err(format!(
                 "unsupported 3D asset format '{ext}'; supported: .gltf, .glb, .obj, .stl"
@@ -67,6 +77,19 @@ pub fn inspect_3d_asset(path: &Path) -> Result<Asset3DInfo, String> {
         info.center[i] = round3((info.bounding_box_max[i] + info.bounding_box_min[i]) / 2.0);
         info.bounding_box_min[i] = round3(info.bounding_box_min[i]);
         info.bounding_box_max[i] = round3(info.bounding_box_max[i]);
+    }
+
+    if [
+        &info.bounding_box_min,
+        &info.bounding_box_max,
+        &info.dimensions,
+        &info.center,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|v| !v.is_finite())
+    {
+        return Err("failed to inspect 3D asset: non-finite bounds".into());
     }
 
     let max_dim = info.dimensions[0]
@@ -120,8 +143,7 @@ fn new_info(format: &str, size: u64) -> Asset3DInfo {
     }
 }
 
-fn inspect_obj(path: &Path, size: u64) -> Result<Asset3DInfo, String> {
-    let file = File::open(path).map_err(|e| format!("failed to inspect 3D asset: {e}"))?;
+fn inspect_obj(file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
     let mut info = new_info(".obj", size);
     let mut materials = BTreeSet::new();
     let mut has_vertices = false;
@@ -168,8 +190,7 @@ fn inspect_obj(path: &Path, size: u64) -> Result<Asset3DInfo, String> {
     Ok(info)
 }
 
-fn inspect_stl(path: &Path, size: u64) -> Result<Asset3DInfo, String> {
-    let mut file = File::open(path).map_err(|e| format!("failed to inspect 3D asset: {e}"))?;
+fn inspect_stl(mut file: impl Read + Seek, size: u64) -> Result<Asset3DInfo, String> {
     let mut info = new_info(".stl", size);
 
     let mut header = [0u8; 84];
@@ -244,13 +265,14 @@ fn inspect_stl(path: &Path, size: u64) -> Result<Asset3DInfo, String> {
     Ok(info)
 }
 
-fn inspect_gltf(path: &Path, size: u64) -> Result<Asset3DInfo, String> {
-    let data = fs::read(path).map_err(|e| format!("failed to inspect 3D asset: {e}"))?;
+fn inspect_gltf(mut file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)
+        .map_err(|e| format!("failed to inspect 3D asset: {e}"))?;
     parse_gltf_json(&data, ".gltf", size)
 }
 
-fn inspect_glb(path: &Path, size: u64) -> Result<Asset3DInfo, String> {
-    let mut file = File::open(path).map_err(|e| format!("failed to inspect 3D asset: {e}"))?;
+fn inspect_glb(mut file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
     let mut header = [0u8; 12];
     file.read_exact(&mut header)
         .map_err(|e| format!("failed to inspect 3D asset: {e}"))?;
@@ -268,6 +290,9 @@ fn inspect_glb(path: &Path, size: u64) -> Result<Asset3DInfo, String> {
     }
     if chunk_len > 32 * 1024 * 1024 {
         return Err("failed to inspect 3D asset: GLB JSON chunk exceeds 32MB limit".into());
+    }
+    if chunk_len as u64 > size.saturating_sub(20) {
+        return Err("failed to inspect 3D asset: truncated GLB JSON chunk".into());
     }
     let mut json_data = vec![0u8; chunk_len];
     file.read_exact(&mut json_data)
@@ -345,12 +370,23 @@ fn parse_gltf_json(data: &[u8], format: &str, size: u64) -> Result<Asset3DInfo, 
         for prim in &mesh.primitives {
             if let Some(idx) = prim.indices {
                 if let Some(acc) = root.accessors.get(idx) {
-                    info.triangle_count += acc.count / 3;
+                    info.triangle_count = info
+                        .triangle_count
+                        .checked_add(acc.count / 3)
+                        .ok_or("failed to inspect 3D asset: triangle count is too large")?;
+                    continue;
                 }
-            } else if let Some(&pos_idx) = prim.attributes.get("POSITION") {
+            }
+            if let Some(&pos_idx) = prim.attributes.get("POSITION") {
                 if let Some(acc) = root.accessors.get(pos_idx) {
-                    info.vertex_count += acc.count;
-                    info.triangle_count += acc.count / 3;
+                    info.vertex_count = info
+                        .vertex_count
+                        .checked_add(acc.count)
+                        .ok_or("failed to inspect 3D asset: vertex count is too large")?;
+                    info.triangle_count = info
+                        .triangle_count
+                        .checked_add(acc.count / 3)
+                        .ok_or("failed to inspect 3D asset: triangle count is too large")?;
                 }
             }
         }
@@ -363,6 +399,42 @@ fn parse_gltf_json(data: &[u8], format: &str, size: u64) -> Result<Asset3DInfo, 
     Ok(info)
 }
 
+// This protocol accepts the bytes provided by the host, not a path or URI.
+const MAX_HOST_ASSET_BYTES: u64 = 64 * 1024 * 1024;
+
+pub fn inspect_host_asset(
+    format: &str,
+    input: impl Read,
+    mut output: impl Write,
+) -> Result<(), String> {
+    let reply = (|| {
+        if !matches!(format, ".obj" | ".stl" | ".gltf" | ".glb") {
+            return Err("unsupported 3D asset format".to_owned());
+        }
+        let mut data = Vec::new();
+        input
+            .take(MAX_HOST_ASSET_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| "could not read 3D asset bytes".to_owned())?;
+        if data.len() as u64 > MAX_HOST_ASSET_BYTES {
+            return Err("3D asset exceeds 64 MiB".into());
+        }
+        let info = inspect_asset(format, data.len() as u64, Cursor::new(data))?;
+        let mut value = serde_json::to_value(info).map_err(|e| e.to_string())?;
+        // Preserve the existing Go tool wire contract when there are no recommendations.
+        if value.get("recommendations").is_none() {
+            value["recommendations"] = Value::Null;
+        }
+        Ok(value)
+    })();
+    let envelope = match reply {
+        Ok(result) => serde_json::json!({"ok": true, "result": result}),
+        Err(error) => serde_json::json!({"ok": false, "error": error}),
+    };
+    serde_json::to_writer(&mut output, &envelope).map_err(|e| e.to_string())?;
+    writeln!(output).map_err(|e| e.to_string())
+}
+
 pub fn inspect_3d_asset_json(path: &Path) -> Result<Value, String> {
     let info = inspect_3d_asset(path)?;
     serde_json::to_value(info).map_err(|e| e.to_string())
@@ -371,7 +443,6 @@ pub fn inspect_3d_asset_json(path: &Path) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
     fn inspects_obj_and_ascii_stl_and_gltf() {

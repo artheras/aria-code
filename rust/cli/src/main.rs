@@ -2579,6 +2579,19 @@ fn main() {
         println!("aria-code {}", env!("ARIA_PRODUCT_VERSION"));
         return;
     }
+    if let [flag, format] = args.as_slice() {
+        if flag == "--host-asset-inspect-v1" {
+            if let Err(error) = aria_physical::asset_3d::inspect_host_asset(
+                format.to_str().unwrap_or_default(),
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+            ) {
+                eprintln!("aria-native: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    }
     let options = if args == [OsString::from("--host-model-route-v1")] {
         parse(vec!["model-select".into()])
     } else if args == [OsString::from("--host-spatial-solve-v1")] {
