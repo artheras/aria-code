@@ -149,15 +149,6 @@ func TestNativeQuantBridgeContract(t *testing.T) {
 		t.Fatalf("expected bridged price 10.4506, got %v", greeks["price"])
 	}
 
-	portRes := optimizePortfolioTool(context.Background(), map[string]any{
-		"assets":     []any{"A", "B"},
-		"returns":    []any{0.08, 0.12},
-		"cov_matrix": []any{[]any{0.04, 0.01}, []any{0.01, 0.09}},
-	})
-	if !portRes.Success || portRes.Data["source"] != "aria-quant" {
-		t.Fatalf("expected optimizePortfolioTool aria-quant bridge, got %#v", portRes)
-	}
-
 	btRes := runBacktestTool(context.Background(), map[string]any{
 		"bars": []any{
 			map[string]any{"date": "2026-01-01", "close": 100.0, "signal": 1.0},
@@ -166,13 +157,6 @@ func TestNativeQuantBridgeContract(t *testing.T) {
 	})
 	if !btRes.Success || btRes.Data["source"] != "aria-quant" {
 		t.Fatalf("expected runBacktestTool aria-quant bridge, got %#v", btRes)
-	}
-
-	rmRes := riskMetricsTool(context.Background(), map[string]any{
-		"returns": []any{0.01, -0.02, 0.015, -0.005, 0.02},
-	})
-	if !rmRes.Success || rmRes.Data["source"] != "aria-quant" {
-		t.Fatalf("expected riskMetricsTool aria-quant bridge, got %#v", rmRes)
 	}
 
 }
@@ -221,6 +205,61 @@ func TestValuationAgentToolsUseRustContract(t *testing.T) {
 			want["source"] = "aria-quant"
 			if got := tc.run(ctx, tc.input); !got.Success || !reflect.DeepEqual(got.Data, want) {
 				t.Fatalf("agent valuation %#v does not match direct result %#v", got, want)
+			}
+			if got := tc.run(ctx, tc.bad); got.Success || got.Error != tc.err {
+				t.Fatalf("expected %q, got %#v", tc.err, got)
+			}
+		})
+	}
+}
+
+func TestPortfolioAndRiskAgentToolsUseRustContract(t *testing.T) {
+	if findQuantBinary() == "" {
+		t.Skip("aria-quant is not built")
+	}
+	ctx := context.Background()
+	series := []any{0.01, -0.02, 0.015, -0.005, 0.02}
+	portfolioInput := map[string]any{
+		"assets":     []any{"A", "B"},
+		"returns":    []any{0.08, 0.12},
+		"cov_matrix": []any{[]any{0.04, 0.01}, []any{0.01, 0.09}},
+	}
+	tests := []struct {
+		method string
+		run    func(context.Context, map[string]any) toolResult
+		input  map[string]any
+		direct map[string]any
+		bad    map[string]any
+		err    string
+	}{
+		{
+			"portfolio", optimizePortfolioTool, portfolioInput, portfolioInput,
+			map[string]any{"assets": []any{"A"}, "returns": []any{0.08}, "cov_matrix": []any{[]any{nil}}},
+			"cov_matrix[0][0] must be numeric",
+		},
+		{
+			"risk-metrics", riskMetricsTool,
+			map[string]any{"returns": series},
+			map[string]any{"series": series, "is_returns": true, "periods_per_year": 252, "risk_free_rate": 0.02},
+			map[string]any{"returns": []any{0.01, "0.02"}},
+			"series[1] must be numeric",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.method, func(t *testing.T) {
+			want, err := runNativeQuantTool(ctx, tc.method, tc.direct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want["source"] = "aria-quant"
+			if tc.method == "portfolio" {
+				for _, key := range []string{"risk_parity", "minimum_variance"} {
+					allocation := want[key].(map[string]any)
+					allocation["weights"] = toFloatSlice(allocation["weights"])
+				}
+			}
+			if got := tc.run(ctx, tc.input); !got.Success || !reflect.DeepEqual(got.Data, want) {
+				t.Fatalf("agent result %#v does not match direct result %#v", got, want)
 			}
 			if got := tc.run(ctx, tc.bad); got.Success || got.Error != tc.err {
 				t.Fatalf("expected %q, got %#v", tc.err, got)

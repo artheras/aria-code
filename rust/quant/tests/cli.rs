@@ -94,3 +94,52 @@ fn agent_valuation_errors_are_returned_without_a_success_body() {
     assert!(error.starts_with("Invalid PeerCompsInput JSON:"));
     assert!(error.contains("symbol"));
 }
+
+#[test]
+fn agent_risk_prefers_equity_and_preserves_explicit_assumptions() {
+    use serde_json::{json, Value};
+    let equity = json!([100, 102, 99, 104, 106]);
+    let agent = invoke(
+        "agent-risk-metrics",
+        json!({"equity_curve": equity, "returns": ["ignored"], "periods_per_year": 52, "risk_free_rate": 0.035}),
+    );
+    let direct = invoke(
+        "risk-metrics",
+        json!({"series": equity, "is_returns": false, "periods_per_year": 52, "risk_free_rate": 0.035}),
+    );
+    assert!(agent.status.success() && direct.status.success());
+    let mut want: Value = serde_json::from_slice(&direct.stdout).unwrap();
+    want["source"] = json!("aria-quant");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&agent.stdout).unwrap(),
+        want
+    );
+}
+
+#[test]
+fn agent_portfolio_rejects_malformed_financial_inputs() {
+    use serde_json::json;
+    for (input, expected) in [
+        (
+            json!({"assets": ["A"], "returns": ["0.08"], "cov_matrix": [[0.04]]}),
+            "returns[0] must be numeric",
+        ),
+        (
+            json!({"assets": ["A"], "returns": [0.08], "cov_matrix": [["0.04"]]}),
+            "cov_matrix[0][0] must be numeric",
+        ),
+        (
+            json!({"assets": [null], "returns": [0.08], "cov_matrix": [[0.04]]}),
+            "assets[0] must be a non-empty string",
+        ),
+        (
+            json!({"assets": ["A"], "returns": [0.08], "cov_matrix": [[]]}),
+            "cov_matrix row 0 has invalid length, expected 1",
+        ),
+    ] {
+        let out = invoke("agent-portfolio", input);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(String::from_utf8(out.stderr).unwrap().trim(), expected);
+    }
+}
