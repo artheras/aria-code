@@ -136,9 +136,30 @@ pub fn run(
         || std::env::args_os().any(|a| a == "--python")
         || std::env::var_os("ARIA_PYTHON").is_some_and(|v| !v.is_empty());
     let has_external_runtime = std::env::var_os("ARIA_RUNTIME").is_some_and(|v| !v.is_empty());
-    let native_only = !jsonl && !with_python && !has_external_runtime;
+    let native_host = !jsonl && !with_python && !has_external_runtime;
+    let lmstudio_worker = if native_host {
+        let options = parse_native_cli_extras(args);
+        options.local
+            && crate::local_model::explicit_selection(
+                options.provider.as_deref().unwrap_or(""),
+                options.model.as_deref().unwrap_or(""),
+                false,
+            )?
+            .0 == "lmstudio"
+    } else {
+        false
+    };
+    let native_only = native_host && !lmstudio_worker;
     let mut session = if native_only {
         None
+    } else if lmstudio_worker {
+        // Use the packaged transport that already verifies OpenAI-compatible
+        // local model IDs. A missing native runtime is not a Python fallback.
+        let backend = crate::runtime::engine(python, "app", false);
+        if !crate::runtime::is_native(&backend) {
+            return Err("LM Studio in the terminal requires the bundled aria-runtime; reinstall the native Aria Code package".into());
+        }
+        Some(Session::spawn(&backend, workspace, args)?)
     } else {
         Some(Session::spawn(python, workspace, args)?)
     };
@@ -331,16 +352,18 @@ pub fn run(
             if let Some(request) = app.next_queued() {
                 dirty = true;
                 deadline = Some(Instant::now() + timeout);
-                if try_dispatch_native_turn(
-                    &mut app,
-                    &request,
-                    &native_tx,
-                    &mut native_cancel,
-                    &native_steer,
-                    &mut native_picker_models,
-                    &mut native_allow_write,
-                    timeout,
-                ) {
+                if !lmstudio_worker
+                    && try_dispatch_native_turn(
+                        &mut app,
+                        &request,
+                        &native_tx,
+                        &mut native_cancel,
+                        &native_steer,
+                        &mut native_picker_models,
+                        &mut native_allow_write,
+                        timeout,
+                    )
+                {
                     native_active = true;
                 } else if let Some(ref mut sess) = session {
                     sess.send(request)?;
@@ -429,7 +452,11 @@ pub fn run(
         }
         if let Some(ref mut sess) = session {
             if let Some(status) = sess.worker.child.try_wait().map_err(|e| e.to_string())? {
-                return Err(format!("Application runtime exited with {status}"));
+                // During a normal shutdown, the child can exit between a
+                // nonblocking read and its final session.closed event.
+                if !shutting_down || !status.success() {
+                    return Err(format!("Application runtime exited with {status}"));
+                }
             }
         }
         if let Some(text) = app.clipboard.take() {
@@ -560,16 +587,18 @@ pub fn run(
                         let _ = native_tx
                             .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
                         deadline = None;
-                    } else if try_dispatch_native_turn(
-                        &mut app,
-                        &request,
-                        &native_tx,
-                        &mut native_cancel,
-                        &native_steer,
-                        &mut native_picker_models,
-                        &mut native_allow_write,
-                        timeout,
-                    ) {
+                    } else if !lmstudio_worker
+                        && try_dispatch_native_turn(
+                            &mut app,
+                            &request,
+                            &native_tx,
+                            &mut native_cancel,
+                            &native_steer,
+                            &mut native_picker_models,
+                            &mut native_allow_write,
+                            timeout,
+                        )
+                    {
                         native_active = true;
                     } else if let Some(ref mut sess) = session {
                         sess.send(request)?;

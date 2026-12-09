@@ -160,6 +160,11 @@ func applyLocalModelRoute(cfg config, options appOptions) error {
 	}
 	cfg["local_provider"], cfg["model"] = provider, model
 	cfg["use_vertexai"], cfg["local_model_only"] = false, true
+	if provider == "lmstudio" {
+		// The model endpoint is loopback-only. Do not expose network tools
+		// just because the user's ordinary cloud session enabled them.
+		cfg["network_enabled"] = false
+	}
 	return nil
 }
 

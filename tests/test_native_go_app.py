@@ -342,3 +342,148 @@ def test_rust_app_transport_stays_compatible_with_go_protocol(tmp_path):
     assert any(event["type"] == "protocol.error" for event in events)
     assert events[-1]["type"] == "session.closed"
     assert all(event["protocol"] == 1 for event in events)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX interactive terminal")
+def test_installed_terminal_picks_lm_studio_locally_and_keeps_context(tmp_path):
+    import errno
+    import fcntl
+    import pty
+    import re
+    import select
+    import shutil
+    import struct
+    import termios
+    from pathlib import Path
+
+    paths = [os.getenv(key) for key in ("ARIA_NATIVE_BINARY", "ARIA_GO_RUNTIME_BINARY", "ARIA_QUANT_BINARY")]
+    if not all(paths):
+        pytest.skip("Build the Rust launcher, Go runtime and quant companion first")
+    first, second = "Research-Team/Original:Q4", "Research-Team/Personal:Q4"
+    calls = []
+    catalog = {"available": True}
+
+    class LocalLMStudio(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, status, kind, body):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            assert self.path == "/v1/models"
+            self.reply(200 if catalog["available"] else 503, "application/json", json.dumps({
+                "data": [{"id": first}, {"id": second}],
+            }).encode())
+
+        def do_POST(self):
+            assert self.path == "/v1/chat/completions"
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append(payload)
+            if len(calls) == 1:
+                deltas = [
+                    ({"tool_calls": [{"index": 0, "id": "local-price", "type": "function",
+                                     "function": {"name": "price_option", "arguments": '{"s":100,'}}]}, None),
+                    ({"tool_calls": [{"index": 0, "function": {"arguments": '"k":100,"t":1,"r":0.05}'}}]}, "tool_calls"),
+                ]
+            else:
+                deltas = [({"content": "PERSONAL_REPLY" if len(calls) == 2 else "ORIGINAL_REPLY"}, "stop")]
+            body = "".join("data: " + json.dumps({"choices": [{
+                "index": 0, "delta": delta, "finish_reason": reason,
+            }]}) + "\n\n" for delta, reason in deltas) + "data: [DONE]\n\n"
+            self.reply(200, "text/event-stream", body.encode())
+
+    install, state, work, empty = [tmp_path / p for p in ("installed Aria", "state", "work", "empty")]
+    for directory in (install, state, work, empty, install / "_internal"):
+        directory.mkdir()
+    launcher = install / "aria-code-bin"
+    for source, destination in zip(paths, (launcher, install / "aria-runtime", install / "_internal" / "aria-quant")):
+        shutil.copy2(Path(source).resolve(strict=True), destination)
+    config = state / "config.json"
+    defaults = {"local_provider": "google", "model": "google/example", "use_vertexai": True}
+    config.write_text(json.dumps(defaults), encoding="utf-8")
+    service = ThreadingHTTPServer(("127.0.0.1", 0), LocalLMStudio)
+    thread = threading.Thread(target=service.serve_forever, daemon=True)
+    thread.start()
+    endpoint = f"http://127.0.0.1:{service.server_port}/v1"
+    env = {
+        "HOME": str(tmp_path), "ARIA_HOME": str(state), "PATH": str(empty), "TERM": "xterm-256color",
+        "LANG": "en_US.UTF-8", "ARIA_OFFLINE": "1", "HTTP_PROXY": "http://127.0.0.1:1",
+        "HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": "",
+    }
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 34, 150, 0, 0))
+    child = subprocess.Popen([str(launcher), "--local", "--provider", "lmstudio", "--url", endpoint],
+                             stdin=slave, stdout=slave, stderr=slave, env=env, cwd=work, start_new_session=True)
+    os.close(slave)
+    ansi = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+
+    def wait_for(marker):
+        out = b""
+        end = time.monotonic() + 15
+        while time.monotonic() < end:
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    out += os.read(master, 65536)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    break
+                if marker in b"".join(ansi.sub(b"", out).split()):
+                    return
+            if child.poll() is not None:
+                break
+        pytest.fail(f"Missing {marker!r} in terminal: {ansi.sub(b'', out)[-3000:]!r}")
+
+    try:
+        wait_for(b"LMStudio")
+        os.write(master, b"Do not infer a default model\r")
+        wait_for(b"selectanexactmodelID")
+        assert not calls
+        os.write(master, b"/model\r")
+        wait_for(second.encode())
+        os.write(master, b"Personal\r")
+        wait_for(b"forthissession")
+        os.write(master, b"Compute the synthetic price and remember marker ALPHA\r")
+        wait_for(b"PERSONAL_REPLY")
+        os.write(master, f"/model {first}\r".encode())
+        wait_for(b"forthissession")
+        os.write(master, b"/model google gemini-3.8-flash\r")
+        wait_for(b"ispinned")
+        os.write(master, b"Recall the previous request\r")
+        wait_for(b"ORIGINAL_REPLY")
+        catalog["available"] = False
+        os.write(master, b"Explain the next step while the catalog is down\r")
+        wait_for(b"cannotverify")
+        os.write(master, b"\x04")
+        code = child.wait(timeout=10)
+        if code != 0:
+            tail = b""
+            while select.select([master], [], [], 0)[0]:
+                try:
+                    tail += os.read(master, 65536)
+                except OSError:
+                    break
+            pytest.fail(f"Terminal exited {code}: {ansi.sub(b'', tail)[-2500:]!r}")
+        assert [payload["model"] for payload in calls] == [second, second, first]
+        messages = calls[1]["messages"]
+        result = next(item for item in messages if item["role"] == "tool")
+        assert result["tool_call_id"] == "local-price"
+        outcome = json.loads(result["content"])
+        assert outcome["success"] and outcome["data"]["source"] == "aria-quant"
+        assert outcome["data"]["greeks"]["price"] == pytest.approx(10.4505756193)
+        assert "marker ALPHA" in json.dumps(calls[2]["messages"])
+        saved = json.loads(config.read_text(encoding="utf-8"))
+        assert {key: saved[key] for key in defaults} == defaults
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+        os.close(master)
+        service.shutdown()
+        service.server_close()
+        thread.join(timeout=5)

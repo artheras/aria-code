@@ -24,6 +24,10 @@ func (s *server) selectModel(ctx context.Context, provider, model string) (strin
 	if provider == "gcp" {
 		provider = "vertexai"
 	}
+	sessionOnly := s.cfg.boolean("local_model_only", false)
+	if sessionOnly && provider != providerName(s.cfg) {
+		return "", fmt.Errorf("--local is pinned to %s for this session; restart with --local --provider %s to change servers", providerName(s.cfg), provider)
+	}
 	if model == "" || len(model) > 512 || strings.IndexFunc(model, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
 		return "", errors.New("model ID must contain 1–512 bytes without spaces or control characters")
 	}
@@ -65,6 +69,10 @@ func (s *server) selectModel(ctx context.Context, provider, model string) (strin
 	p, err := modelProviderFor(next)
 	if err != nil {
 		return "", err
+	}
+	if sessionOnly {
+		s.cfg, s.provider = next, p
+		return fmt.Sprintf("Switched to %s (%s) for this session", model, provider), nil
 	}
 	// Save provider and model together; a partial save could route a cloud
 	// model to a local endpoint after restart. Preserve unrelated settings.
@@ -225,6 +233,9 @@ func presetSuggestedModels(name string) []string {
 }
 
 func (s *server) modelPicker(ctx context.Context, turn string) (string, error) {
+	if s.cfg.boolean("local_model_only", false) {
+		return s.pickModelFromProvider(ctx, turn, providerName(s.cfg))
+	}
 	ids := []string{"vertexai", "ollama", "google"}
 	choices := [][]string{
 		{"Google Cloud / Vertex AI", "Use configured Cloud identity, project and region"},
@@ -263,10 +274,16 @@ func (s *server) modelPicker(ctx context.Context, turn string) (string, error) {
 	if r.Choice == nil || *r.Choice < 0 || *r.Choice >= len(ids) {
 		return "Model selection cancelled", nil
 	}
-	name := ids[*r.Choice]
+	return s.pickModelFromProvider(ctx, turn, ids[*r.Choice])
+}
+
+func (s *server) pickModelFromProvider(ctx context.Context, turn, name string) (string, error) {
 	names, more, listErr := s.availableModels(ctx, name)
+	if listErr != nil && s.cfg.boolean("local_model_only", false) {
+		return "", listErr
+	}
 	usedFallback := false
-	if len(names) == 0 && name != "ollama" {
+	if len(names) == 0 && name != "ollama" && !s.cfg.boolean("local_model_only", false) {
 		if fallback := presetSuggestedModels(name); len(fallback) > 0 {
 			names = fallback
 			usedFallback = true
@@ -293,7 +310,7 @@ func (s *server) modelPicker(ctx context.Context, turn string) (string, error) {
 	} else if more {
 		pickerTitle += " — first 100 shown"
 	}
-	choices = nil
+	var choices [][]string
 	var groups []string
 	modelGroup := "Available / 可用模型"
 	if usedFallback {
@@ -314,7 +331,7 @@ func (s *server) modelPicker(ctx context.Context, turn string) (string, error) {
 	}
 	choices = append(choices, []string{"Enter model ID / 输入模型名称", "Use an exact ID if discovery is unavailable"}, []string{"Cancel / 取消", "Keep the current model"})
 	groups = append(groups, "Actions / 其他操作", "Actions / 其他操作")
-	r, err = s.dialogRequest(ctx, "input.requested", turn, map[string]any{"title": pickerTitle, "context": contextText, "choices": choices, "groups": groups, "selected": selected, "picker": true})
+	r, err := s.dialogRequest(ctx, "input.requested", turn, map[string]any{"title": pickerTitle, "context": contextText, "choices": choices, "groups": groups, "selected": selected, "picker": true})
 	if err != nil {
 		return "", err
 	}
