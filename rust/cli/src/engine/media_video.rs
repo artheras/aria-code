@@ -163,13 +163,26 @@ pub fn resolve_media_path(
     state_root: Option<&Path>,
     must_exist: bool,
 ) -> Result<PathBuf, String> {
+    let home = env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    resolve_media_path_with_home(raw, workspace, home.as_deref(), state_root, must_exist)
+}
+
+fn resolve_media_path_with_home(
+    raw: &str,
+    workspace: &Path,
+    home: Option<&Path>,
+    state_root: Option<&Path>,
+    must_exist: bool,
+) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("a path is required".to_string());
     }
     let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
-            PathBuf::from(home).join(rest)
+        if let Some(home) = home {
+            home.join(rest)
         } else {
             PathBuf::from(trimmed)
         }
@@ -196,8 +209,8 @@ pub fn resolve_media_path(
     };
 
     let mut bases = vec![workspace.to_path_buf()];
-    if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
-        bases.push(PathBuf::from(home));
+    if let Some(home) = home {
+        bases.push(home.to_path_buf());
     }
     if let Some(state) = state_root {
         bases.push(state.to_path_buf());
@@ -242,17 +255,44 @@ mod tests {
     }
 
     #[test]
-    fn validates_trim_and_confines_paths() {
+    fn validates_trim_range_and_preserves_no_overwrite() {
         assert!(ffmpeg_trim_args(Path::new("in.mp4"), Path::new("out.mp4"), 2.0, 1.0).is_err());
         let args = ffmpeg_trim_args(Path::new("in.mp4"), Path::new("out.mp4"), 1.0, 5.0).unwrap();
         assert!(args.contains(&"-n".to_string()));
+    }
 
-        let ws = tempdir().unwrap();
-        let outside = tempdir().unwrap();
-        let outside_file = outside.path().join("secret.mp4");
-        std::fs::write(&outside_file, b"x").unwrap();
-        let err =
-            resolve_media_path(outside_file.to_str().unwrap(), ws.path(), None, true).unwrap_err();
+    #[test]
+    fn confines_paths_to_the_explicit_roots() {
+        // A runner's temporary directory can itself be inside the user's home.
+        // Use isolated sibling roots instead of mutating the process environment.
+        let fixture = tempdir().unwrap();
+        let workspace = fixture.path().join("workspace");
+        let home = fixture.path().join("home");
+        let state = fixture.path().join("state");
+        let outside = fixture.path().join("outside");
+        for dir in [&workspace, &home, &state, &outside] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("sample.mp4"), b"x").unwrap();
+        }
+
+        let resolve = |raw: &str| {
+            resolve_media_path_with_home(raw, &workspace, Some(&home), Some(&state), true)
+        };
+        assert_eq!(
+            resolve("sample.mp4").unwrap(),
+            workspace.join("sample.mp4").canonicalize().unwrap()
+        );
+        assert_eq!(
+            resolve("~/sample.mp4").unwrap(),
+            home.join("sample.mp4").canonicalize().unwrap()
+        );
+        let state_file = state.join("sample.mp4");
+        assert_eq!(
+            resolve(state_file.to_str().unwrap()).unwrap(),
+            state_file.canonicalize().unwrap()
+        );
+        let outside_file = outside.join("sample.mp4");
+        let err = resolve(outside_file.to_str().unwrap()).unwrap_err();
         assert!(err.contains("inside the server's working directory"));
     }
 }
