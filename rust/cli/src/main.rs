@@ -2579,6 +2579,15 @@ fn main() {
         println!("aria-code {}", env!("ARIA_PRODUCT_VERSION"));
         return;
     }
+    if args == [OsString::from("--host-tabular-tool-v1")] {
+        if let Err(error) =
+            engine::tabular_tool::run_host(std::io::stdin().lock(), std::io::stdout().lock())
+        {
+            eprintln!("aria-native: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let [flag, format] = args.as_slice() {
         if flag == "--host-asset-inspect-v1" {
             if let Err(error) = aria_physical::asset_3d::inspect_host_asset(

@@ -28,7 +28,7 @@ SKU-1005,Apparel,WH-South,80,25.99,2026-10-12
 		t.Fatal(err)
 	}
 
-	res := inspectDataTool(context.Background(), sc, map[string]any{
+	res := tabularDataTool(context.Background(), sc, "inspect_data", map[string]any{
 		"path": csvPath,
 		"head": float64(3),
 	})
@@ -57,7 +57,7 @@ SKU-1005,Apparel,WH-South,80,25.99,2026-10-12
 		t.Fatal(err)
 	}
 
-	resJsonl := inspectDataTool(context.Background(), sc, map[string]any{
+	resJsonl := tabularDataTool(context.Background(), sc, "inspect_data", map[string]any{
 		"path": jsonlPath,
 		"head": float64(2),
 	})
@@ -72,7 +72,7 @@ SKU-1005,Apparel,WH-South,80,25.99,2026-10-12
 	// 3. Invalid file format
 	badPath := filepath.Join(tmpDir, "unknown.xyz")
 	_ = os.WriteFile(badPath, []byte("xyz"), 0o644)
-	resBad := inspectDataTool(context.Background(), sc, map[string]any{"path": badPath})
+	resBad := tabularDataTool(context.Background(), sc, "inspect_data", map[string]any{"path": badPath})
 	if resBad.Success || !strings.Contains(resBad.Error, "unsupported") {
 		t.Fatalf("expected unsupported format error, got %v", resBad)
 	}
@@ -98,7 +98,7 @@ South,Mouse,100.0,12
 	}
 
 	// 1. Group by region, sum sales
-	res := aggregateDataTool(context.Background(), sc, map[string]any{
+	res := tabularDataTool(context.Background(), sc, "aggregate_data", map[string]any{
 		"path":     csvPath,
 		"group_by": "region",
 		"metric":   "sales",
@@ -117,7 +117,7 @@ South,Mouse,100.0,12
 	}
 
 	// 2. Group by region, count rows
-	resCount := aggregateDataTool(context.Background(), sc, map[string]any{
+	resCount := tabularDataTool(context.Background(), sc, "aggregate_data", map[string]any{
 		"path":     csvPath,
 		"group_by": "region",
 		"function": "count",
@@ -125,7 +125,31 @@ South,Mouse,100.0,12
 	if !resCount.Success {
 		t.Fatalf("aggregateDataTool count failed: %s", resCount.Error)
 	}
-	if resCount.Data["groups_count"].(int) != 3 {
+	if resCount.Data["groups_count"] != float64(3) {
 		t.Fatalf("expected 3 distinct regions, got %v", resCount.Data["groups_count"])
+	}
+}
+
+func TestTabularToolRejectsOutsideScopeBeforeCallingHelper(t *testing.T) {
+	workspace := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.csv")
+	if err := os.WriteFile(outside, []byte("desk,amount\nResearch,12\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sc, err := newScope(workspace, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc.readOnly = true
+	t.Setenv("ARIA_NATIVE_BINARY", filepath.Join(workspace, "not-installed"))
+	r := tabularDataTool(context.Background(), sc, "inspect_data", map[string]any{"path": outside})
+	if r.Success || !strings.Contains(r.Error, "outside the selected roots") {
+		t.Fatal(r)
+	}
+	if err := os.Symlink(outside, filepath.Join(workspace, "escaped.csv")); err == nil {
+		r = tabularDataTool(context.Background(), sc, "inspect_data", map[string]any{"path": "escaped.csv"})
+		if r.Success || !strings.Contains(r.Error, "outside the selected roots") {
+			t.Fatal(r)
+		}
 	}
 }

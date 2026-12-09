@@ -103,11 +103,11 @@ func TestXlsxWriteAndReadRoundTrip(t *testing.T) {
 		t.Fatalf("extracted xlsx text missing Audit_Provenance: %s", textStr)
 	}
 
-	prof := inspectDataTool(ctx, sc, map[string]any{"path": "dcf_model.xlsx", "sheet": "DCF Summary"})
+	prof := tabularDataTool(ctx, sc, "inspect_data", map[string]any{"path": "dcf_model.xlsx", "sheet": "DCF Summary"})
 	if !prof.Success {
 		t.Fatalf("inspectDataTool xlsx failed: %s", prof.Error)
 	}
-	if prof.Data["formula_count"] != 4 {
+	if prof.Data["formula_count"] != float64(4) {
 		t.Fatalf("expected formula_count=4 in DCF Summary, got %v", prof.Data["formula_count"])
 	}
 }
