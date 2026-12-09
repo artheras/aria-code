@@ -149,6 +149,7 @@ struct ToolLoopGuard {
     permissions: permissions::PermissionPolicy,
     proof: proof::ProofCollector,
     evidence: evidence_context::TurnEvidence,
+    local_model_only: bool,
     trace: diagnostic_trace::DiagnosticTraceStore,
 }
 
@@ -182,6 +183,7 @@ impl ToolLoopGuard {
             permissions: permissions::PermissionPolicy::load(workspace),
             proof: proof::ProofCollector::default(),
             evidence: evidence_context::TurnEvidence::new(workspace),
+            local_model_only: false,
             trace: diagnostic_trace::DiagnosticTraceStore::new(
                 workspace.join(".aria"),
                 "native-turn",
@@ -233,7 +235,13 @@ impl ToolLoopGuard {
 
     fn tool_schemas_for_mode(&self, allow_write: bool, is_home: bool) -> Value {
         if allow_write {
-            return self.all_tool_schemas();
+            let mut schemas = self.all_tool_schemas();
+            if self.local_model_only {
+                if let Some(entries) = schemas.as_array_mut() {
+                    entries.retain(|schema| schema["function"]["name"] != "spawn_subagent");
+                }
+            }
+            return schemas;
         }
         let mut arr: Vec<Value> = tools::tool_schemas()
             .as_array()
@@ -287,6 +295,12 @@ impl ToolLoopGuard {
     }
 
     fn preflight(&self, workspace: &Path, call: &ToolCall) -> Option<Value> {
+        if self.local_model_only && call.name == "spawn_subagent" {
+            // The generic tool can choose a separate model provider or endpoint.
+            return Some(
+                json!({"ok": false, "error": "spawn_subagent is unavailable in native --local sessions"}),
+            );
+        }
         let read_only = is_read_only_tool(&call.name, &call.arguments)
             || self.mcp.is_tool_read_only(&call.name);
         if let permissions::PermissionDecision::Deny(reason) =
@@ -738,6 +752,9 @@ fn stream_ollama_agent_turn_cancelable(
         .content_type("application/json")
         .send(payload.to_string())
         .map_err(|e| format!("Ollama agent request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Ollama agent returned HTTP {}", resp.status()));
+    }
     let reader = BufReader::new(resp.body_mut().as_reader());
     let mut content = String::new();
     let mut calls = Vec::new();
@@ -848,6 +865,7 @@ pub fn run_native_agent_with_history_streaming_cancelable(
         history,
         prompt,
         allow_write,
+        false,
         max_rounds,
         timeout,
         should_cancel,
@@ -867,6 +885,7 @@ pub fn run_native_agent_with_history_streaming_steerable(
     history: &[(String, String)],
     prompt: &str,
     allow_write: bool,
+    local_model_only: bool,
     max_rounds: usize,
     timeout: Duration,
     should_cancel: impl Fn() -> bool,
@@ -877,13 +896,11 @@ pub fn run_native_agent_with_history_streaming_steerable(
 ) -> Result<String, String> {
     let url = format!("{}/api/chat", base_url.trim_end_matches('/'));
     let mut guard = ToolLoopGuard::new(workspace);
+    guard.local_model_only = local_model_only;
     let schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
     let system_prompt = build_system_prompt_for_turn(workspace, prompt);
     let mut messages = build_agent_messages(system_prompt, history, prompt);
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent();
+    let agent = super::ollama::http_agent(base_url, timeout);
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
 
@@ -1743,6 +1760,26 @@ mod tests {
         assert_eq!(c2[0].name, "read_file");
         assert_eq!(c2[0].arguments["path"], "Cargo.toml");
         assert!(done2);
+    }
+
+    #[test]
+    fn native_local_agent_cannot_offer_or_run_unpinned_subagent() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut guard = ToolLoopGuard::new(workspace.path());
+        guard.local_model_only = true;
+        let schemas = guard.tool_schemas_for_mode(true, false);
+        assert!(!schemas
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|schema| schema["function"]["name"] == "spawn_subagent"));
+        let call = ToolCall {
+            name: "spawn_subagent".into(),
+            arguments: json!({"role":"research","prompt":"test","provider":"openai"}),
+        };
+        let blocked = guard.preflight(workspace.path(), &call).unwrap();
+        assert_eq!(blocked["ok"], false);
+        assert!(blocked["error"].as_str().unwrap().contains("--local"));
     }
 
     #[test]

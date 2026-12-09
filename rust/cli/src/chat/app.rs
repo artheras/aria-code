@@ -199,6 +199,8 @@ pub struct App {
     /// Where the running turn is: inspecting, editing, verifying…
     pub phase: PhaseTrack,
     pub provider: String,
+    pub(super) native_local_only: bool,
+    pub(super) native_ollama_url: Option<String>,
     pub workspace: String,
     /// The workspace's git branch (or short commit when detached), read once
     /// when the session reports its workspace. Empty outside a repository.
