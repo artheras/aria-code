@@ -3609,6 +3609,30 @@ mod tests {
     }
 
     #[test]
+    fn agent_backtest_dispatch_keeps_fixture_output_and_provenance() {
+        if super::super::quant_tools::find_quant_binary().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let fixtures: Value = serde_json::from_str(include_str!(
+            "../../../quant/tests/fixtures/agent-backtest.json"
+        ))
+        .unwrap();
+        for fixture in fixtures.as_array().unwrap() {
+            let result = execute_tool(dir.path(), "run_backtest", &fixture["agent"], false);
+            assert_eq!(result["ok"], true, "{}: {result}", fixture["name"]);
+            let mut expected =
+                super::super::quant_tools::run_native_quant_tool("backtest", &fixture["typed"])
+                    .unwrap();
+            let expected_fields = expected.as_object_mut().unwrap();
+            let trades = expected_fields.remove("trades").unwrap();
+            expected_fields.insert("recent_trades".into(), trades);
+            expected_fields.insert("source".into(), json!("aria-quant"));
+            assert_eq!(result["data"], expected, "{}", fixture["name"]);
+        }
+    }
+
+    #[test]
     fn solve_spatial_constraints_tool_runs_via_execute_tool() {
         let dir = tempfile::tempdir().unwrap();
         let res = execute_tool(

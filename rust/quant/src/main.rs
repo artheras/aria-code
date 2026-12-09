@@ -1,3 +1,5 @@
+mod agent_backtest;
+mod agent_option;
 mod agent_portfolio;
 mod agent_valuation;
 mod file_backtest;
@@ -98,6 +100,13 @@ fn main() {
             let results: Vec<_> = batch.specs.iter().map(calculate_greeks).collect();
             println!("{}", serde_json::json!({"results": results}));
         }
+        "agent-price" => match agent_option::run(&raw_json) {
+            Ok(result) => println!("{result}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        },
         "price" => {
             let spec: OptionSpec = match serde_json::from_str(&raw_json) {
                 Ok(s) => s,
@@ -158,7 +167,7 @@ fn main() {
                 steps: usize,
             }
             fn default_steps() -> usize {
-                500
+                agent_option::DEFAULT_AMERICAN_STEPS
             }
 
             let req: AmericanRequest = match serde_json::from_str(&raw_json) {
@@ -196,6 +205,13 @@ fn main() {
             let result = agent_portfolio::portfolio_result(inp);
             println!("{}", serde_json::to_string_pretty(&result).unwrap());
         }
+        "agent-backtest" => match agent_backtest::run(&raw_json) {
+            Ok(out) => println!("{out}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
         "backtest" => {
             let req: BacktestRequest = match serde_json::from_str(&raw_json) {
                 Ok(r) => r,

@@ -77,29 +77,6 @@ func runNativeQuantTool(ctx context.Context, subcommand string, payload map[stri
 	return parsed, nil
 }
 
-func num(params map[string]any, key string) (float64, bool) {
-	val, exists := params[key]
-	if !exists {
-		return 0, false
-	}
-	return numVal(val)
-}
-
-func numVal(val any) (float64, bool) {
-	switch v := val.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	default:
-		return 0, false
-	}
-}
-
 func toFloatSlice(v any) []float64 {
 	raw, ok := v.([]any)
 	if !ok {
@@ -107,7 +84,7 @@ func toFloatSlice(v any) []float64 {
 	}
 	out := make([]float64, 0, len(raw))
 	for _, item := range raw {
-		if f, ok := numVal(item); ok {
+		if f, ok := item.(float64); ok {
 			out = append(out, f)
 		}
 	}
@@ -115,63 +92,7 @@ func toFloatSlice(v any) []float64 {
 }
 
 func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
-	s, okS := num(params, "s")
-	k, okK := num(params, "k")
-	t, okT := num(params, "t")
-	if !okS || !okK || !okT || s <= 0 || k <= 0 || t <= 0 {
-		return failed(errors.New("parameters s (spot), k (strike), and t (time to maturity > 0) are required positive numbers"))
-	}
-	r, _ := num(params, "r")
-	q, _ := num(params, "q")
-	sigma, _ := num(params, "sigma")
-	if sigma <= 0 {
-		sigma = 0.20
-	}
-	isCall, _ := params["is_call"].(bool)
-	if _, hasCall := params["is_call"]; !hasCall {
-		isCall = true
-	}
-
-	specMap := map[string]any{
-		"s":       s,
-		"k":       k,
-		"t":       t,
-		"r":       r,
-		"q":       q,
-		"sigma":   sigma,
-		"is_call": isCall,
-	}
-	greeksMap, err := runNativeQuantTool(ctx, "price", specMap)
-	if err != nil {
-		return failed(err)
-	}
-	data := map[string]any{
-		"spec":   specMap,
-		"greeks": greeksMap,
-		"source": "aria-quant",
-	}
-	if amer, _ := params["american"].(bool); amer {
-		amerMap, err := runNativeQuantTool(ctx, "american", specMap)
-		if err != nil {
-			return failed(err)
-		}
-		if ap, ok := amerMap["american_price"]; ok {
-			data["american_price"] = ap
-		}
-	}
-	if mktPrice, okMkt := num(params, "market_price"); okMkt && mktPrice > 0 {
-		ivReq := map[string]any{
-			"market_price": mktPrice, "s": s, "k": k, "t": t, "r": r, "q": q, "is_call": isCall,
-		}
-		if ivMap, err := runNativeQuantTool(ctx, "implied-vol", ivReq); err == nil {
-			if ivVal, ok := ivMap["implied_volatility"]; ok {
-				data["implied_volatility"] = ivVal
-			}
-		} else {
-			data["implied_volatility_error"] = err.Error()
-		}
-	}
-	return toolResult{Success: true, Data: data}
+	return runAgentQuantTool(ctx, "price", params)
 }
 
 func optimizePortfolioTool(ctx context.Context, params map[string]any) toolResult {
@@ -188,95 +109,12 @@ func optimizePortfolioTool(ctx context.Context, params map[string]any) toolResul
 }
 
 func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
-	barsRaw, ok := params["bars"].([]any)
-	if !ok || len(barsRaw) == 0 {
-		return failed(errors.New("parameter 'bars' must be a non-empty array of bar objects {date, close, signal, ...}"))
+	result := runAgentQuantTool(ctx, "backtest", params)
+	// Preserve the in-process integer type; the wire format is unchanged.
+	if total, ok := result.Data["total_trades"].(float64); ok {
+		result.Data["total_trades"] = int(total)
 	}
-	bars := make([]map[string]any, 0, len(barsRaw))
-	for i, item := range barsRaw {
-		m, ok := item.(map[string]any)
-		if !ok {
-			return failed(fmt.Errorf("bar at index %d must be an object", i))
-		}
-		closePrice, okClose := num(m, "close")
-		if !okClose || closePrice <= 0 {
-			return failed(fmt.Errorf("bar at index %d missing positive 'close' price", i))
-		}
-		dateStr, _ := m["date"].(string)
-		if dateStr == "" {
-			dateStr = fmt.Sprintf("bar-%d", i)
-		}
-		openPrice, _ := num(m, "open")
-		if openPrice <= 0 {
-			openPrice = closePrice
-		}
-		highPrice, _ := num(m, "high")
-		if highPrice <= 0 {
-			highPrice = closePrice
-		}
-		lowPrice, _ := num(m, "low")
-		if lowPrice <= 0 {
-			lowPrice = closePrice
-		}
-		vol, _ := num(m, "volume")
-		signal, _ := num(m, "signal")
-		bars = append(bars, map[string]any{
-			"date":   dateStr,
-			"open":   openPrice,
-			"high":   highPrice,
-			"low":    lowPrice,
-			"close":  closePrice,
-			"volume": vol,
-			"signal": signal,
-		})
-	}
-
-	cfg := map[string]any{
-		"initial_capital":  100000.0,
-		"commission_bps":   5.0,
-		"slippage_bps":     5.0,
-		"allow_short":      false,
-		"risk_free_rate":   0.02,
-		"periods_per_year": 252.0,
-	}
-	if capVal, ok := num(params, "initial_capital"); ok && capVal > 0 {
-		cfg["initial_capital"] = capVal
-	}
-	if comm, ok := num(params, "commission_bps"); ok && comm >= 0 {
-		cfg["commission_bps"] = comm
-	}
-	if slip, ok := num(params, "slippage_bps"); ok && slip >= 0 {
-		cfg["slippage_bps"] = slip
-	}
-	if allowShort, ok := params["allow_short"].(bool); ok {
-		cfg["allow_short"] = allowShort
-	}
-	if rf, ok := num(params, "risk_free_rate"); ok {
-		cfg["risk_free_rate"] = rf
-	}
-	if ppy, ok := num(params, "periods_per_year"); ok && ppy > 0 {
-		cfg["periods_per_year"] = ppy
-	}
-
-	nativeRes, err := runNativeQuantTool(ctx, "backtest", map[string]any{
-		"bars":   bars,
-		"config": cfg,
-	})
-	if err != nil {
-		return failed(err)
-	}
-	if tt, okTT := nativeRes["total_trades"].(float64); okTT {
-		nativeRes["total_trades"] = int(tt)
-	}
-	if rawTrades, okTr := nativeRes["trades"].([]any); okTr {
-		if len(rawTrades) > 50 {
-			rawTrades = rawTrades[len(rawTrades)-50:]
-		}
-		nativeRes["recent_trades"] = rawTrades
-		delete(nativeRes, "trades")
-	}
-	nativeRes["source"] = "aria-quant"
-	return toolResult{Success: true, Data: nativeRes}
+	return result
 }
 
 func dcfValuationTool(ctx context.Context, params map[string]any) toolResult {
