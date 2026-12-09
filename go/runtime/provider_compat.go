@@ -507,6 +507,10 @@ func (p *openAIProvider) Generate(ctx context.Context, contents []*genai.Content
 		if err != nil {
 			return nil, err
 		}
+	} else if p.declared != nil && p.declared.loopbackOnly {
+		if err := requireCompatibleLocalModel(ctx, p.declared, model); err != nil {
+			return nil, err
+		}
 	}
 	if p.declared == nil && !strings.Contains(model, "/") {
 		model = "google/" + model

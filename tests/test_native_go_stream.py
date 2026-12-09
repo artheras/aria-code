@@ -339,12 +339,18 @@ def test_packaged_exec_applies_rust_local_route_before_network(tmp_path):
         thread.join(timeout=5)
 
 
+@pytest.mark.parametrize(("profile", "api_path"), [
+    ("local", "/v1"),
+    ("lmstudio", "/v1"),
+    ("llamacpp", "/v1"),
+    ("vllm", "/v1"),
+])
 @pytest.mark.parametrize(("tool", "arguments", "error"), [
     ("price_option", {"s": 100, "k": 100, "t": 1, "r": 0.05}, None),
     ("run_backtest", {"bars": [{"close": 100, "signal": 1}, {"close": 110, "signal": 0}]}, None),
     ("price_option", {"s": 100, "k": 100, "t": 1, "is_call": "no"}, "is_call must be a boolean"),
 ], ids=["option", "backtest", "tool-error"])
-def test_packaged_local_quant_tool_round_trip(tmp_path, tool, arguments, error):
+def test_packaged_local_quant_tool_round_trip(tmp_path, profile, api_path, tool, arguments, error):
     # This fixture exercises the OpenAI-compatible protocol, not model quality.
     required = ("ARIA_NATIVE_BINARY", "ARIA_GO_RUNTIME_BINARY", "ARIA_QUANT_BINARY")
     if not all(os.environ.get(key) for key in required):
@@ -367,7 +373,8 @@ def test_packaged_local_quant_tool_round_trip(tmp_path, tool, arguments, error):
         "local_provider": "openai", "model": "openai/cloud", "base_url": "https://example.invalid/v1",
     }), encoding="utf-8")
 
-    model = "research/local-quant:Q4"
+    # Preserve a locally served, case-sensitive operator-chosen model ID.
+    model = "Research-Team/Local-Quant:Q4"
     call_id = "quant-case-1"
     requests = []
     completions = []
@@ -419,11 +426,21 @@ def test_packaged_local_quant_tool_round_trip(tmp_path, tool, arguments, error):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        result = subprocess.run(
-            [str(launcher), "-C", str(project), "exec", "--jsonl", "Do a local quant check.",
-             "--", "--local", "--url", f"http://127.0.0.1:{server.server_port}/v1", "--model", "local/" + model],
-            cwd=project, env=env, capture_output=True, text=True, encoding="utf-8", timeout=20,
-        )
+        def run(selected):
+            return subprocess.run(
+                [str(launcher), "-C", str(project), "exec", "--jsonl", "Do a local quant check.",
+                 "--", "--local", "--url", f"http://127.0.0.1:{server.server_port}{api_path}",
+                 "--model", f"{profile}/{selected}"],
+                cwd=project, env=env, capture_output=True, text=True, encoding="utf-8", timeout=20,
+            )
+
+        if tool == "price_option" and error is None:
+            missing = run(model.lower())
+            assert missing.returncode != 0, (missing.stdout, missing.stderr)
+            assert model in missing.stderr + missing.stdout
+            assert requests == [("GET", api_path + "/models")]
+
+        result = run(model)
     finally:
         server.shutdown()
         server.server_close()
@@ -440,8 +457,8 @@ def test_packaged_local_quant_tool_round_trip(tmp_path, tool, arguments, error):
         assert f"aria-quant ({tool}) | verified | not a market quote" in final
     else:
         assert "Sources you can check" not in final
-    assert ("GET", "/v1/models") in requests
-    assert [path for method, path in requests if method == "POST"] == ["/v1/chat/completions"] * 2
+    assert ("GET", api_path + "/models") in requests
+    assert [path for method, path in requests if method == "POST"] == [api_path + "/chat/completions"] * 2
     first, second = completions
     assert first["model"] == second["model"] == model
     assert tool in {t["function"]["name"] for t in first["tools"]}

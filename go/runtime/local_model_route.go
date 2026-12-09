@@ -28,6 +28,34 @@ func localModelProviderError(name string) error {
 	return fmt.Errorf("%q is not a local model provider; --local supports Ollama, LM Studio, llama.cpp and vLLM", name)
 }
 
+// Compatible local servers may silently serve their default model when they
+// receive an unknown ID. Only send the prompt after the local model list
+// confirms that the exact, case-sensitive ID selected by the user is served.
+func requireCompatibleLocalModel(ctx context.Context, provider *declaredProvider, requested string) error {
+	if requested == "" {
+		return fmt.Errorf("select an exact model ID from %s with --model %s/<model-id>", provider.Name, provider.ID)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	names, err := declaredModels(ctx, provider)
+	if err != nil {
+		return fmt.Errorf("cannot verify %s local models: %w; check that the local server is running and exposes /v1/models", provider.Name, err)
+	}
+	for _, name := range names {
+		if name == requested {
+			return nil
+		}
+	}
+	if len(names) > 10 {
+		names = names[:10]
+	}
+	served := strings.Join(names, ", ")
+	if served == "" {
+		served = "(none)"
+	}
+	return fmt.Errorf("%s is not serving local model %q. Served models: %s. Use its exact ID with --model %s/<model-id>", provider.Name, requested, served, provider.ID)
+}
+
 func cloudModelProviderPrefix(name string) bool {
 	if localModelProvider(name) {
 		return false

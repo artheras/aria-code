@@ -53,6 +53,14 @@ func (s *server) selectModel(ctx context.Context, provider, model string) (strin
 			return "", err
 		}
 		next["model"] = model
+	} else if next.boolean("local_model_only", false) {
+		d, err := declaredProviderFor(next)
+		if err != nil {
+			return "", err
+		}
+		if err := requireCompatibleLocalModel(ctx, d, model); err != nil {
+			return "", err
+		}
 	}
 	p, err := modelProviderFor(next)
 	if err != nil {
