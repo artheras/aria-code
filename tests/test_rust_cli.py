@@ -52,6 +52,7 @@ def test_installed_local_terminal_switches_models_without_rewriting_defaults(tmp
 
     first = "Research-Team/Original:Q4"
     second = "Research-Team/Personal:Q4"
+    catalog = {"models": [first, second], "status": 200}
     requests = queue.Queue()
     turns = queue.Queue()
 
@@ -59,9 +60,9 @@ def test_installed_local_terminal_switches_models_without_rewriting_defaults(tmp
         def log_message(self, *_):
             pass
 
-        def reply(self, payload):
+        def reply(self, payload, status=200):
             body = (json.dumps(payload) + "\n").encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -69,7 +70,8 @@ def test_installed_local_terminal_switches_models_without_rewriting_defaults(tmp
 
         def do_GET(self):
             requests.put(("GET", self.path, None))
-            self.reply({"models": [{"name": name} for name in (first, second)]})
+            status = catalog["status"]
+            self.reply({"models": [{"name": name} for name in catalog["models"]]}, status)
 
         def do_POST(self):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -133,6 +135,15 @@ def test_installed_local_terminal_switches_models_without_rewriting_defaults(tmp
         wait_for(b"forthissession")
         os.write(master, b"Explain the local context marker ALPHA\r")
         wait_for(b"PERSONAL_REPLY")
+        catalog["models"] = [first]
+        os.write(master, b"Wait, the selected model was removed\r")
+        wait_for(b"isnotinstalled")
+        assert turns.qsize() == 1
+        catalog["status"] = 503
+        os.write(master, b"Try while the local model catalog is unavailable\r")
+        wait_for(b"cannotverifyinstalledOllamamodels")
+        assert turns.qsize() == 1
+        catalog["status"] = 200
         os.write(master, f"/model ollama/{first}\r".encode())
         wait_for(b"forthissession")
         os.write(master, b"Summarize our previous turn\r")

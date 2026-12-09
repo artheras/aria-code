@@ -894,6 +894,13 @@ pub fn run_native_agent_with_history_streaming_steerable(
     mut on_tool: impl FnMut(&str, &Value, &Value),
     mut on_delta: impl FnMut(&str),
 ) -> Result<String, String> {
+    let local_origin;
+    let base_url = if local_model_only {
+        local_origin = super::ollama::loopback_origin(base_url)?;
+        &local_origin
+    } else {
+        base_url
+    };
     let url = format!("{}/api/chat", base_url.trim_end_matches('/'));
     let mut guard = ToolLoopGuard::new(workspace);
     guard.local_model_only = local_model_only;
@@ -907,6 +914,9 @@ pub fn run_native_agent_with_history_streaming_steerable(
     for _ in 0..max_rounds.clamp(1, 16) {
         if should_cancel() {
             return Err("cancelled".into());
+        }
+        if local_model_only {
+            super::ollama::require_local_model_available(base_url, model, timeout)?;
         }
         let pre_steered = drain_steer();
         if !pre_steered.is_empty() {
