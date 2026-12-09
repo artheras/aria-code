@@ -107,19 +107,6 @@ func newServer(options appOptions, out io.Writer) (*server, error) {
 	if err := applyRuntimeOptionOverrides(cfg, options); err != nil {
 		return nil, err
 	}
-	// Persist the Ollama selection, not the session's strict routing policy
-	// or discarded per-provider settings.
-	if options.local && providerName(cfg) == "ollama" {
-		for _, key := range []string{"local_provider", "model", "use_vertexai"} {
-			savedOptions[key] = cfg[key]
-		}
-		if strings.TrimSpace(options.url) != "" {
-			savedOptions["ollama_base_url"] = cfg["ollama_base_url"]
-		}
-		if err := atomicJSON(filepath.Join(options.root, "config.json"), savedOptions); err != nil {
-			return nil, err
-		}
-	}
 	// Google and the Ollama shortcut are built in; others are user-declared
 	// (provider_declared.go). Checked before any state is touched.
 	provider, err := modelProviderFor(cfg)
@@ -136,18 +123,28 @@ func newServer(options appOptions, out io.Writer) (*server, error) {
 		options.resume = cfg.text("last_session_id", "")
 	}
 	if options.resume != "" {
-		s.snap, err = loadSession(options.root, options.resume)
+		s.snap, s.contents, err = startupSession(context.Background(), options.root, options.resume)
 	} else {
 		id, e := newID()
 		err = e
 		s.snap = snapshot{ID: id, Messages: []message{}, Metadata: map[string]any{}}
+		s.contents = []*genai.Content{}
 	}
 	if err != nil {
 		return nil, err
 	}
-	s.contents, err = sessionContents(s.snap)
-	if err != nil {
-		return nil, err
+	// Persist the Ollama selection, not the session's strict routing policy
+	// or discarded per-provider settings.
+	if options.local && providerName(cfg) == "ollama" {
+		for _, key := range []string{"local_provider", "model", "use_vertexai"} {
+			savedOptions[key] = cfg[key]
+		}
+		if strings.TrimSpace(options.url) != "" {
+			savedOptions["ollama_base_url"] = cfg["ollama_base_url"]
+		}
+		if err := atomicJSON(filepath.Join(options.root, "config.json"), savedOptions); err != nil {
+			return nil, err
+		}
 	}
 	s.usage = sessionUsage(s.snap.Metadata)
 	s.provider = provider

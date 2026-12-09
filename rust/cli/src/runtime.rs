@@ -83,8 +83,12 @@ pub fn command(python: &OsStr, mode: &str) -> Command {
         // Only the actual Rust host can name the policy helper. Do not search
         // the workspace or PATH for executables that make routing decisions.
         cmd.env_remove("ARIA_HOST_MODEL_POLICY");
+        cmd.env_remove("ARIA_HOST_SESSION_RESTORE");
         if let Ok(host) = env::current_exe().and_then(|path| path.canonicalize()) {
-            cmd.env("ARIA_HOST_MODEL_POLICY", host);
+            cmd.env("ARIA_HOST_MODEL_POLICY", &host);
+            if mode == "app" {
+                cmd.env("ARIA_HOST_SESSION_RESTORE", &host);
+            }
         }
         return cmd;
     }

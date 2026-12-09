@@ -2581,6 +2581,8 @@ fn main() {
     }
     let options = if args == [OsString::from("--host-model-route-v1")] {
         parse(vec!["model-select".into()])
+    } else if args == [OsString::from("--host-session-restore-v1")] {
+        parse(vec!["session-history".into()])
     } else if formal {
         frontend::options(
             args,
