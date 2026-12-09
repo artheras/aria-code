@@ -1,0 +1,28 @@
+# Optional passive MuJoCo tabletop smoke
+
+This standalone example tests that a ball falling under gravity contacts a fixed
+tabletop and settles. It uses no actuators, sensors, controller, rendering,
+hardware link, or live inputs. It does not change Aria's runtime dependencies
+and is not run automatically by CI.
+
+From the repository root, with Python 3.12 on macOS or Linux:
+
+```sh
+python3.12 -m venv /tmp/aria-mujoco-smoke
+/tmp/aria-mujoco-smoke/bin/python -m pip install 'mujoco==3.17.0'
+/tmp/aria-mujoco-smoke/bin/python examples/passive-tabletop-smoke/smoke.py > replay.json
+```
+
+Installing the package needs package-index access; running the script itself is
+offline and headless. The script advances two independent instances of the
+same scene for 1,000 steps each, checks contact and settling, and compares the
+traces. JSON stdout includes the engine version, scene digest, first contact,
+and a sampled trace. No captures are checked in.
+
+On Linux x86-64 with Python 3.12.16 and MuJoCo 3.17.0, first contact occurred
+at 0.228 s and the ball's center settled at about 0.04963 m at 2.0 s. Two
+separate invocations also produced identical JSON on that machine. Bit-for-bit
+equality across different platforms or MuJoCo versions is not claimed.
+
+This is distinct from Aria's [static observation replay](../../docs/static-observation-replay.md),
+which does not use a physics engine.

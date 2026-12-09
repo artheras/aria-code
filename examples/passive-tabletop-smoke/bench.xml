@@ -1,0 +1,10 @@
+<mujoco model="passive_tabletop_smoke">
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="tabletop" type="box" size="0.30 0.30 0.02" pos="0 0 0" />
+    <body name="sample_ball" pos="0 0 0.30">
+      <freejoint />
+      <geom name="ball_surface" type="sphere" size="0.03" mass="0.04" />
+    </body>
+  </worldbody>
+</mujoco>

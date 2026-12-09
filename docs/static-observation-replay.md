@@ -22,3 +22,7 @@ simulated capture timestamps with the corresponding simulated replay clock:
 The 100 ms limit belongs to the fixture only. The report does not establish
 real sensor or hardware behavior. This is a timestamp replay, not a MuJoCo
 run, physical simulation, controller, or actuation check.
+
+For a separate, optional offline physics-engine check, see the
+[passive MuJoCo tabletop smoke](../examples/passive-tabletop-smoke/README.md).
+It does not change what this static timestamp replay verifies.
