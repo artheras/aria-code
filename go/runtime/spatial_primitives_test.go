@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -136,5 +138,23 @@ func TestSolveSpatialConstraintsCollisionAndReachability(t *testing.T) {
 	})
 	if !resTrajColl.Success || resTrajColl.Data["is_safe"] != false {
 		t.Fatalf("expected path to collide with obstacle directly on path: %v", resTrajColl.Data)
+	}
+}
+
+func TestSpatialToolUsesRustAndDoesNotFallback(t *testing.T) {
+	t.Setenv("ARIA_NATIVE_BINARY", filepath.Join(t.TempDir(), "not-installed"))
+	result := solveSpatialConstraintsTool(context.Background(), map[string]any{
+		"operation": "distance_matrix",
+		"objects":   []any{map[string]any{"name": "first"}, map[string]any{"name": "second"}},
+	})
+	if result.Success || !strings.Contains(result.Error, "Rust spatial engine is unavailable") {
+		t.Fatal(result)
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	result = solveSpatialConstraintsTool(cancelled, nil)
+	if result.Success || result.Error != context.Canceled.Error() {
+		t.Fatal(result)
 	}
 }
