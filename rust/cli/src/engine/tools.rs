@@ -3562,7 +3562,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_valuation_dispatch_preserves_method_and_provenance() {
+    fn agent_finance_dispatch_preserves_method_and_provenance() {
         // A standalone aria-native build is allowed to omit the companion;
         // workspace and packaged runtime tests exercise the real binary.
         if super::super::quant_tools::find_quant_binary().is_none() {
@@ -3585,6 +3585,17 @@ mod tests {
                 "peer_comps",
                 "peer-comps",
                 json!({"peers": [{"symbol": "A", "ev_ebitda": 12}], "target_ebitda": 80}),
+            ),
+            (
+                "optimize_portfolio",
+                "portfolio",
+                json!({"assets": ["A", "B"], "returns": [0.08, 0.12],
+                    "cov_matrix": [[0.04, 0.01], [0.01, 0.09]]}),
+            ),
+            (
+                "risk_metrics",
+                "risk-metrics",
+                json!({"returns": [0.01, -0.02, 0.015, -0.005, 0.02]}),
             ),
         ] {
             let result = execute_tool(dir.path(), tool, &input, false);

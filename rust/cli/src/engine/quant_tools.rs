@@ -190,62 +190,7 @@ pub fn execute_price_option(params: &Value) -> Result<Value, String> {
 }
 
 pub fn execute_optimize_portfolio(params: &Value) -> Result<Value, String> {
-    let assets_raw = params
-        .get("assets")
-        .and_then(Value::as_array)
-        .ok_or("assets, returns, and cov_matrix must be provided with matching dimensions")?;
-    let returns_raw = params
-        .get("returns")
-        .and_then(Value::as_array)
-        .ok_or("assets, returns, and cov_matrix must be provided with matching dimensions")?;
-    let cov_raw = params
-        .get("cov_matrix")
-        .and_then(Value::as_array)
-        .ok_or("assets, returns, and cov_matrix must be provided with matching dimensions")?;
-
-    let n = assets_raw.len();
-    if n == 0 || returns_raw.len() != n || cov_raw.len() != n {
-        return Err(
-            "assets, returns, and cov_matrix must be provided with matching dimensions".into(),
-        );
-    }
-
-    let assets: Vec<String> = assets_raw
-        .iter()
-        .map(|a| {
-            a.as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| a.to_string())
-        })
-        .collect();
-    let returns: Vec<f64> = returns_raw
-        .iter()
-        .map(|v| v.as_f64().unwrap_or(0.0))
-        .collect();
-    let mut cov = Vec::with_capacity(n);
-    for (i, row) in cov_raw.iter().enumerate() {
-        let row_arr = row
-            .as_array()
-            .filter(|r| r.len() == n)
-            .ok_or_else(|| format!("cov_matrix row {i} has invalid length, expected {n}"))?;
-        cov.push(
-            row_arr
-                .iter()
-                .map(|v| v.as_f64().unwrap_or(0.0))
-                .collect::<Vec<f64>>(),
-        );
-    }
-
-    let mut res = run_native_quant_tool(
-        "portfolio",
-        &json!({
-            "assets": assets,
-            "returns": returns,
-            "cov_matrix": cov,
-        }),
-    )?;
-    res["source"] = json!("aria-quant");
-    Ok(res)
+    run_quant_tool_with_method("agent-portfolio", "portfolio", params)
 }
 
 pub fn execute_run_backtest(params: &Value) -> Result<Value, String> {
@@ -326,39 +271,7 @@ pub fn execute_dcf_valuation(params: &Value) -> Result<Value, String> {
 }
 
 pub fn execute_risk_metrics(params: &Value) -> Result<Value, String> {
-    let (raw_series, is_returns) = match params
-        .get("equity_curve")
-        .and_then(Value::as_array)
-        .filter(|s| !s.is_empty())
-    {
-        Some(s) => (s, false),
-        None => {
-            let r = params
-                .get("returns")
-                .and_then(Value::as_array)
-                .filter(|s| !s.is_empty())
-                .ok_or("provide 'equity_curve' or 'returns' array")?;
-            (r, true)
-        }
-    };
-    let mut series = Vec::with_capacity(raw_series.len());
-    for (i, item) in raw_series.iter().enumerate() {
-        let v = item
-            .as_f64()
-            .ok_or_else(|| format!("series[{i}] must be numeric"))?;
-        series.push(v);
-    }
-    let mut out = run_native_quant_tool(
-        "risk-metrics",
-        &json!({
-            "series": series,
-            "is_returns": is_returns,
-            "periods_per_year": num(params, "periods_per_year").filter(|v| *v > 0.0).unwrap_or(252.0),
-            "risk_free_rate": num(params, "risk_free_rate").unwrap_or(0.02),
-        }),
-    )?;
-    out["source"] = json!("aria-quant");
-    Ok(out)
+    run_quant_tool_with_method("agent-risk-metrics", "risk-metrics", params)
 }
 
 pub fn execute_wacc_valuation(params: &Value) -> Result<Value, String> {
@@ -497,8 +410,6 @@ mod tests {
     #[test]
     fn validates_quant_inputs_deterministically() {
         assert!(execute_price_option(&json!({"s": 0.0, "k": 100.0, "t": 1.0})).is_err());
-        assert!(execute_optimize_portfolio(&json!({"assets": ["A"], "returns": []})).is_err());
         assert!(execute_run_backtest(&json!({"bars": []})).is_err());
-        assert!(execute_risk_metrics(&json!({})).is_err());
     }
 }

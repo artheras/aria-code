@@ -175,52 +175,16 @@ func priceOptionTool(ctx context.Context, params map[string]any) toolResult {
 }
 
 func optimizePortfolioTool(ctx context.Context, params map[string]any) toolResult {
-	assetsRaw, _ := params["assets"].([]any)
-	returnsRaw, _ := params["returns"].([]any)
-	covRaw, _ := params["cov_matrix"].([]any)
-
-	n := len(assetsRaw)
-	if n == 0 || len(returnsRaw) != n || len(covRaw) != n {
-		return failed(errors.New("assets, returns, and cov_matrix must be provided with matching dimensions"))
-	}
-
-	assets := make([]string, n)
-	returns := make([]float64, n)
-	cov := make([][]float64, n)
-
-	for i := 0; i < n; i++ {
-		assets[i] = fmt.Sprint(assetsRaw[i])
-		retVal, _ := numVal(returnsRaw[i])
-		returns[i] = retVal
-
-		rowRaw, okRow := covRaw[i].([]any)
-		if !okRow || len(rowRaw) != n {
-			return failed(fmt.Errorf("cov_matrix row %d has length %d, expected %d", i, len(rowRaw), n))
-		}
-		cov[i] = make([]float64, n)
-		for j := 0; j < n; j++ {
-			cVal, _ := numVal(rowRaw[j])
-			cov[i][j] = cVal
-		}
-	}
-
-	nativeRes, err := runNativeQuantTool(ctx, "portfolio", map[string]any{
-		"assets":     assets,
-		"returns":    returns,
-		"cov_matrix": cov,
-	})
-	if err != nil {
-		return failed(err)
-	}
+	result := runAgentQuantTool(ctx, "portfolio", params)
+	// Keep the legacy Go in-process result type; JSON consumers see an array.
 	for _, key := range []string{"risk_parity", "minimum_variance"} {
-		if alloc, ok := nativeRes[key].(map[string]any); ok {
-			if ws := toFloatSlice(alloc["weights"]); ws != nil {
-				alloc["weights"] = ws
+		if alloc, ok := result.Data[key].(map[string]any); ok {
+			if weights := toFloatSlice(alloc["weights"]); weights != nil {
+				alloc["weights"] = weights
 			}
 		}
 	}
-	nativeRes["source"] = "aria-quant"
-	return toolResult{Success: true, Data: nativeRes}
+	return result
 }
 
 func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
@@ -316,58 +280,23 @@ func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
 }
 
 func dcfValuationTool(ctx context.Context, params map[string]any) toolResult {
-	return runValuationAgentTool(ctx, "dcf", params)
+	return runAgentQuantTool(ctx, "dcf", params)
 }
 
 func riskMetricsTool(ctx context.Context, params map[string]any) toolResult {
-	isReturns := false
-	rawSeries, ok := params["equity_curve"].([]any)
-	if !ok || len(rawSeries) == 0 {
-		rawSeries, ok = params["returns"].([]any)
-		isReturns = true
-	}
-	if !ok || len(rawSeries) == 0 {
-		return failed(errors.New("provide 'equity_curve' or 'returns' array"))
-	}
-	series := make([]float64, 0, len(rawSeries))
-	for i, item := range rawSeries {
-		v, ok := numVal(item)
-		if !ok {
-			return failed(fmt.Errorf("series[%d] must be numeric", i))
-		}
-		series = append(series, v)
-	}
-	ppy := 252.0
-	if v, ok := num(params, "periods_per_year"); ok && v > 0 {
-		ppy = v
-	}
-	rf := 0.02
-	if v, ok := num(params, "risk_free_rate"); ok {
-		rf = v
-	}
-	out, err := runNativeQuantTool(ctx, "risk-metrics", map[string]any{
-		"series":           series,
-		"is_returns":       isReturns,
-		"periods_per_year": ppy,
-		"risk_free_rate":   rf,
-	})
-	if err != nil {
-		return failed(err)
-	}
-	out["source"] = "aria-quant"
-	return toolResult{Success: true, Data: out}
+	return runAgentQuantTool(ctx, "risk-metrics", params)
 }
 
 func waccValuationTool(ctx context.Context, params map[string]any) toolResult {
-	return runValuationAgentTool(ctx, "wacc", params)
+	return runAgentQuantTool(ctx, "wacc", params)
 }
 
 func peerCompsTool(ctx context.Context, params map[string]any) toolResult {
-	return runValuationAgentTool(ctx, "peer-comps", params)
+	return runAgentQuantTool(ctx, "peer-comps", params)
 }
 
 // The Rust agent entry point owns validation, defaults, and the result.
-func runValuationAgentTool(ctx context.Context, method string, params map[string]any) toolResult {
+func runAgentQuantTool(ctx context.Context, method string, params map[string]any) toolResult {
 	data, err := runNativeQuantTool(ctx, "agent-"+method, params)
 	if err != nil {
 		return failed(err)

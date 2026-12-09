@@ -1,13 +1,13 @@
+mod agent_portfolio;
 mod agent_valuation;
 mod file_backtest;
 
 use aria_quant::{
     calculate_greeks, calculate_risk_metrics, check_order_compliance, compute_wacc, dcf_valuation,
-    implied_volatility, optimize_min_variance, optimize_risk_parity, peer_comps_valuation,
-    portfolio_return, portfolio_volatility, price_american_crr, run_backtest, run_engine_backtest,
-    simulate_gbm_parallel, validate_point_in_time, validate_research_backtest, BacktestRequest,
-    DCFInput, EngineBacktestRequest, MonteCarloConfig, OptionSpec, PeerCompsInput, PitCheckRequest,
-    PortfolioAllocation, PortfolioInput, ResearchValidationRequest, RiskMetricsInput, RiskPolicy,
+    implied_volatility, peer_comps_valuation, price_american_crr, run_backtest,
+    run_engine_backtest, simulate_gbm_parallel, validate_point_in_time, validate_research_backtest,
+    BacktestRequest, DCFInput, EngineBacktestRequest, MonteCarloConfig, OptionSpec, PeerCompsInput,
+    PitCheckRequest, PortfolioInput, ResearchValidationRequest, RiskMetricsInput, RiskPolicy,
     WACCInput,
 };
 use std::env;
@@ -193,42 +193,7 @@ fn main() {
                     std::process::exit(1);
                 }
             };
-            let rf = inp.risk_free_rate.unwrap_or(0.02);
-            let rp_weights = optimize_risk_parity(&inp.cov_matrix);
-            let rp_ret = portfolio_return(&rp_weights, &inp.returns);
-            let rp_vol = portfolio_volatility(&rp_weights, &inp.cov_matrix);
-            let rp_sharpe = if rp_vol > 1e-8 {
-                (rp_ret - rf) / rp_vol
-            } else {
-                0.0
-            };
-
-            let mv_weights = optimize_min_variance(&inp.cov_matrix);
-            let mv_ret = portfolio_return(&mv_weights, &inp.returns);
-            let mv_vol = portfolio_volatility(&mv_weights, &inp.cov_matrix);
-            let mv_sharpe = if mv_vol > 1e-8 {
-                (mv_ret - rf) / mv_vol
-            } else {
-                0.0
-            };
-
-            let result = serde_json::json!({
-                "assets": inp.assets,
-                "risk_parity": PortfolioAllocation {
-                    method: "risk_parity".to_string(),
-                    weights: rp_weights,
-                    expected_return: rp_ret,
-                    expected_volatility: rp_vol,
-                    sharpe_ratio: rp_sharpe,
-                },
-                "minimum_variance": PortfolioAllocation {
-                    method: "minimum_variance".to_string(),
-                    weights: mv_weights,
-                    expected_return: mv_ret,
-                    expected_volatility: mv_vol,
-                    sharpe_ratio: mv_sharpe,
-                }
-            });
+            let result = agent_portfolio::portfolio_result(inp);
             println!("{}", serde_json::to_string_pretty(&result).unwrap());
         }
         "backtest" => {
@@ -297,6 +262,15 @@ fn main() {
             };
             let out = validate_point_in_time(&req);
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        }
+        "agent-portfolio" | "agent-risk-metrics" => {
+            match agent_portfolio::run(command, &raw_json) {
+                Ok(out) => println!("{out}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
         }
         "agent-dcf" | "agent-wacc" | "agent-peer-comps" => {
             match agent_valuation::run(command, &raw_json) {
