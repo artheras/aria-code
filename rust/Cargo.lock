@@ -49,6 +49,7 @@ dependencies = [
 name = "aria-graph"
 version = "0.1.0"
 dependencies = [
+ "aria-protocol",
  "rayon",
  "regex",
  "rustpython-parser",

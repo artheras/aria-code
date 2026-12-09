@@ -3,6 +3,8 @@
 use serde_json::{json, Value};
 use std::io::{BufRead, Read};
 
+pub mod delivery;
+
 pub const VERSION: u64 = 1;
 pub const MAX_RECORD_BYTES: usize = 1_048_576;
 

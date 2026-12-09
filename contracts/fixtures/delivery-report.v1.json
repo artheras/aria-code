@@ -1,0 +1,25 @@
+{
+  "protocol": 1,
+  "type": "turn.completed",
+  "turn_id": "fixture-turn",
+  "status": "ok",
+  "success": true,
+  "response": "Drafted the check.",
+  "delivery": {
+    "status": "done",
+    "changed": [{"path": "src/model.rs", "added": 3, "removed": 1, "created": false, "symbols": [], "tested_by": []}],
+    "checks": [{"command": "cargo test", "passed": true, "exit_code": 0}],
+    "not_run": [{"command": "cargo test --doc", "reason": "No doctest target"}],
+    "verified": null,
+    "review": "Not reviewed",
+    "review_lines": [],
+    "behaviour": null,
+    "risk": {"level": 1, "name": "low", "summary": "Local test"},
+    "checkpoints": ["cp-fixture"],
+    "refused": [{"tool": "write_file", "reason": "Outside the approved scope"}],
+    "stop_reason": "completed",
+    "next": "Re-run the checks after editing",
+    "impact": "",
+    "show": true
+  }
+}

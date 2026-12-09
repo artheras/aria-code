@@ -158,45 +158,14 @@ func (r DeliveryReport) Render(rewindHint, root string) string {
 	if bin == "" {
 		return strings.ToUpper(r.Status)
 	}
-	changed := make([]map[string]any, 0, len(r.Changed))
-	for _, c := range r.Changed {
-		changed = append(changed, map[string]any{
-			"path":      displayPath(c.Path, root),
-			"added":     c.Added,
-			"removed":   c.Removed,
-			"created":   c.Created,
-			"symbols":   orEmpty(c.Symbols),
-			"tested_by": orEmpty(c.TestedBy),
-		})
+	// The renderer consumes the same report shape as CLI JSONL and the
+	// desktop gateway. Presentation-only paths and hints stay in this copy.
+	payload := r.asDict()
+	for _, change := range payload["changed"].([]*changedFile) {
+		change.Path = displayPath(change.Path, root)
 	}
-	var verified any
-	if r.Verified != nil {
-		verified = *r.Verified
-	}
-	var riskLevel any
-	if r.RiskLevel != nil {
-		riskLevel = *r.RiskLevel
-	}
-	reqBody, err := json.Marshal(map[string]any{
-		"op": "render",
-		"report": map[string]any{
-			"status":       r.Status,
-			"changed":      changed,
-			"checks":       orEmptyMaps(r.Checks),
-			"not_run":      orEmptyMaps(r.NotRun),
-			"verified":     verified,
-			"review":       r.Review,
-			"review_lines": orEmpty(r.ReviewLines),
-			"behaviour":    r.Behaviour,
-			"risk_level":   riskLevel,
-			"risk_summary": r.RiskSummary,
-			"checkpoints":  orEmpty(r.Checkpoints),
-			"refused":      orEmptyMaps(r.Refused),
-			"rewind_hint":  rewindHint,
-			"next":         r.Next,
-			"impact":       r.Impact,
-		},
-	})
+	payload["rewind_hint"] = rewindHint
+	reqBody, err := json.Marshal(map[string]any{"op": "render", "report": payload})
 	if err != nil {
 		return strings.ToUpper(r.Status)
 	}

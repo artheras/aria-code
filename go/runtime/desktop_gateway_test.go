@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -424,4 +426,90 @@ func TestServerEmitForwardsToGatewaySSE(t *testing.T) {
 	if recCUGet.Code != http.StatusOK || !strings.Contains(recCUGet.Body.String(), `"Waiting for user 2FA login"`) {
 		t.Fatalf("unexpected GET /api/v2/computer-use/state response: %d %s", recCUGet.Code, recCUGet.Body.String())
 	}
+}
+
+func TestDesktopGatewayAndHeadlessShareDeliveryPayload(t *testing.T) {
+	root, workspace := t.TempDir(), t.TempDir()
+	t.Setenv("ARIA_HOME", root)
+	gw, err := startDesktopGateway(root, workspace, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stopDesktopGateway()
+
+	httpServer := httptest.NewServer(gw.httpServer.Handler)
+	defer httpServer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/api/v2/events?token="+gw.token, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := httpServer.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status: %d", res.StatusCode)
+	}
+
+	level := 1
+	report := DeliveryReport{
+		Status: "done", Review: "Not reviewed", RiskLevel: &level, RiskSummary: "Local test",
+		Changed:     []*changedFile{{Path: "src/model.rs", Added: 3, Removed: 1}},
+		Checks:      []map[string]any{{"command": "cargo test", "passed": true, "exit_code": 0}},
+		NotRun:      []map[string]any{{"command": "cargo test --doc", "reason": "No doctest target"}},
+		Refused:     []map[string]any{{"tool": "write_file", "reason": "Outside the approved scope"}},
+		Checkpoints: []string{"cp-fixture"},
+		StopReason:  "completed", Next: "Re-run the checks after editing",
+	}
+	delivery := report.asDict()
+	delivery["show"] = false
+	var cli strings.Builder
+	runtime := &server{out: &streamEvents{out: &cli, answer: "Drafted the check."}}
+	if err := runtime.emit("turn.completed", "fixture-turn", map[string]any{"status": "ok", "delivery": delivery}); err != nil {
+		t.Fatal(err)
+	}
+	var headless struct {
+		TurnID   string         `json:"turn_id"`
+		Delivery map[string]any `json:"delivery"`
+	}
+	if err := json.Unmarshal([]byte(cli.String()), &headless); err != nil {
+		t.Fatal(err)
+	}
+	if headless.Delivery["verified"] != nil || headless.Delivery["show"] != false {
+		t.Fatalf("unverified data or visibility flag lost: %#v", headless.Delivery)
+	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "delivery-report.v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Delivery map[string]any `json:"delivery"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	fixture.Delivery["show"] = false
+	if !reflect.DeepEqual(fixture.Delivery, headless.Delivery) {
+		t.Fatalf("Go wire schema drifted from the consumer fixture: %#v", headless.Delivery)
+	}
+	for scan := bufio.NewScanner(res.Body); scan.Scan(); {
+		line := scan.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var ev gatewayEvent
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == "turn.completed" {
+			if ev.Data["turn_id"] != headless.TurnID || !reflect.DeepEqual(ev.Data["delivery"], headless.Delivery) {
+				t.Fatalf("gateway report differs from CLI: %#v", ev.Data)
+			}
+			return
+		}
+	}
+	t.Fatal("missing delivery completion from the real desktop SSE endpoint")
 }

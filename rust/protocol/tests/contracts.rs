@@ -231,3 +231,53 @@ fn reader_errors_are_propagated() {
     let error = read_record(&mut io::BufReader::new(Broken)).unwrap_err();
     assert!(error.contains("Reading event: fixture"));
 }
+
+#[test]
+fn delivery_completion_preserves_evidence_and_unknown_fields() {
+    use aria_protocol::delivery::DeliveryRef;
+
+    let mut event: Value = serde_json::from_str(include_str!(
+        "../../../contracts/fixtures/delivery-report.v1.json"
+    ))
+    .unwrap();
+    event["delivery"]["future"] = json!({"id": "opaque"});
+    let delivery = DeliveryRef::from_completion(&event).unwrap();
+    assert_eq!(delivery.verified(), None);
+    assert!(delivery.visible());
+    assert_eq!(delivery.changes()[0]["path"], "src/model.rs");
+    assert_eq!(delivery.checks()[0]["passed"], true);
+    assert_eq!(delivery.not_run()[0]["reason"], "No doctest target");
+    assert_eq!(delivery.refusals()[0]["tool"], "write_file");
+    assert_eq!(delivery.risk().unwrap().name, Some("low"));
+    assert_eq!(delivery.payload()["future"]["id"], "opaque");
+
+    event["delivery"]["verified"] = json!(false);
+    assert_eq!(
+        DeliveryRef::from_completion(&event).unwrap().verified(),
+        Some(false)
+    );
+    event["delivery"]["verified"] = json!(true);
+    assert_eq!(
+        DeliveryRef::from_completion(&event).unwrap().verified(),
+        Some(true)
+    );
+    event["delivery"]["show"] = json!(false);
+    assert!(!DeliveryRef::from_completion(&event).unwrap().visible());
+    event["type"] = json!("tool.completed");
+    assert!(DeliveryRef::from_completion(&event).is_none());
+
+    let legacy = json!({"risk_level":2,"risk_summary":"Legacy renderer"});
+    assert_eq!(
+        DeliveryRef::from_payload(&legacy)
+            .unwrap()
+            .risk()
+            .unwrap()
+            .summary,
+        Some("Legacy renderer")
+    );
+    let explicit_null = json!({"risk":null,"risk_level":2});
+    assert!(DeliveryRef::from_payload(&explicit_null)
+        .unwrap()
+        .risk()
+        .is_none());
+}

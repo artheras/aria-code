@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Aria native delivery report v1",
+  "description": "Optional delivery member of a native turn.completed event. A report is evidence, not approval or the turn's exit status.",
+  "type": "object",
+  "required": ["status", "changed", "checks", "verified", "review", "review_lines", "behaviour", "risk", "checkpoints", "refused", "stop_reason", "next", "impact"],
+  "properties": {
+    "status": {"enum": ["done", "incomplete"]},
+    "changed": {"type": "array", "items": {"$ref": "#/$defs/change"}},
+    "checks": {"type": "array", "items": {"$ref": "#/$defs/check"}},
+    "not_run": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["command", "reason"],
+        "properties": {"command": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    },
+    "verified": {"type": ["boolean", "null"]},
+    "review": {"type": "string"},
+    "review_lines": {"$ref": "#/$defs/strings"},
+    "behaviour": {"type": ["object", "null"]},
+    "risk": {
+      "type": ["object", "null"],
+      "required": ["level", "name", "summary"],
+      "properties": {
+        "level": {"type": "integer", "minimum": 0, "maximum": 4},
+        "name": {"type": "string"},
+        "summary": {"type": "string"}
+      }
+    },
+    "checkpoints": {"$ref": "#/$defs/strings"},
+    "refused": {"type": "array", "items": {"type": "object"}},
+    "stop_reason": {"type": "string"},
+    "next": {"type": "string"},
+    "impact": {"type": "string"},
+    "text": {"type": "string", "description": "Optional fallback presentation supplied by the host."},
+    "show": {"type": "boolean", "description": "False suppresses display, not machine-readable evidence."}
+  },
+  "$defs": {
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "change": {
+      "type": "object",
+      "required": ["path", "added", "removed", "created", "symbols", "tested_by"],
+      "properties": {
+        "path": {"type": "string"},
+        "added": {"type": "integer", "minimum": 0},
+        "removed": {"type": "integer", "minimum": 0},
+        "created": {"type": "boolean"},
+        "symbols": {"$ref": "#/$defs/strings"},
+        "tested_by": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["command", "passed", "exit_code"],
+      "properties": {
+        "command": {"type": "string"},
+        "passed": {"type": "boolean"},
+        "exit_code": {"type": ["integer", "null"]},
+        "preexisting": {"type": "boolean"},
+        "new_failures": {"$ref": "#/$defs/strings"}
+      }
+    }
+  }
+}

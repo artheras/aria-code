@@ -1,6 +1,7 @@
 //! Symbol-level change detection for delivery reports (`aria-native index delivery-symbols`).
 
 use crate::project::graph_language_of;
+use aria_protocol::delivery::DeliveryRef;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -748,18 +749,11 @@ fn level_name(level: i64) -> &'static str {
 }
 
 pub fn render_delivery_report(report: &serde_json::Value) -> String {
-    let status = report
-        .get("status")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_uppercase();
-    let mut lines = vec![status];
-
-    let changed = report
-        .get("changed")
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let Some(delivery) = DeliveryRef::from_payload(report) else {
+        return String::new();
+    };
+    let mut lines = vec![delivery.status().unwrap_or("").to_uppercase()];
+    let changed = delivery.changes();
     if !changed.is_empty() {
         let width = changed
             .iter()
@@ -771,7 +765,8 @@ pub fn render_delivery_report(report: &serde_json::Value) -> String {
                     .count()
             })
             .max()
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .min(160); // Never pad many short names to one exceptionally long path.
         lines.push(String::new());
         lines.push("Changed".to_string());
         let mut total_added = 0i64;
@@ -781,8 +776,8 @@ pub fn render_delivery_report(report: &serde_json::Value) -> String {
             let added = c.get("added").and_then(|v| v.as_i64()).unwrap_or(0);
             let removed = c.get("removed").and_then(|v| v.as_i64()).unwrap_or(0);
             let created = c.get("created").and_then(|v| v.as_bool()).unwrap_or(false);
-            total_added += added;
-            total_removed += removed;
+            total_added = total_added.saturating_add(added);
+            total_removed = total_removed.saturating_add(removed);
             let mark = if created { "A" } else { "M" };
             let mut stats = format!("+{added}");
             if removed != 0 || !created {
@@ -820,17 +815,9 @@ pub fn render_delivery_report(report: &serde_json::Value) -> String {
         }
     }
 
-    let checks = report
-        .get("checks")
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let not_run = report
-        .get("not_run")
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let has_verified = report.get("verified").is_some_and(|v| !v.is_null());
+    let checks = delivery.checks();
+    let not_run = delivery.not_run();
+    let has_verified = delivery.verified().is_some();
 
     lines.push(String::new());
     lines.push("Verified".to_string());
@@ -903,12 +890,13 @@ pub fn render_delivery_report(report: &serde_json::Value) -> String {
         lines.push(format!("  {rev}"));
     }
 
-    if let Some(level) = report.get("risk_level").and_then(|v| v.as_i64()) {
-        let mut risk = format!("  L{level} {}", level_name(level));
-        let risk_summary = report
-            .get("risk_summary")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+    if let Some(entry) = delivery.risk() {
+        let level = entry.level;
+        let mut risk = format!(
+            "  L{level} {}",
+            entry.name.unwrap_or_else(|| level_name(level))
+        );
+        let risk_summary = entry.summary.unwrap_or("");
         if !risk_summary.is_empty() {
             risk.push_str(&format!(" · {risk_summary}"));
         }
@@ -917,11 +905,7 @@ pub fn render_delivery_report(report: &serde_json::Value) -> String {
         lines.push(risk);
     }
 
-    let refused = report
-        .get("refused")
-        .and_then(|v| v.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    let refused = delivery.refusals();
     if !refused.is_empty() {
         lines.push(String::new());
         lines.push("Contract".to_string());
@@ -1001,6 +985,19 @@ mod tests {
         assert!(diff.contains("--- a/a/b.txt\n+++ b/a/b.txt\n"));
         let (added, removed, created) = diff_stats(&diff);
         assert_eq!((added, removed, created), (1, 1, false));
+    }
+
+    #[test]
+    fn unusually_large_changes_cannot_inflate_alignment_or_overflow_totals() {
+        let out = render_delivery_report(&serde_json::json!({
+            "status": "done",
+            "changed": [
+                {"path": "a".repeat(8192), "added": i64::MAX, "removed": i64::MAX},
+                {"path": "b", "added": 1, "removed": 1}
+            ]
+        }));
+        assert!(out.len() < 9000);
+        assert!(out.contains("2 files · +9223372036854775807 / -9223372036854775807"));
     }
 
     #[test]
