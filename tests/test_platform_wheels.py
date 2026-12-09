@@ -1,4 +1,4 @@
-"""scripts/release/platform_wheels.py: platform wheels carrying the frontend and the Go engine."""
+"""scripts/release/platform_wheels.py: platform wheels carrying the frontend, runtime and quant helper."""
 from __future__ import annotations
 
 import base64
@@ -57,34 +57,36 @@ def tar_archive(path: Path, files: dict[str, bytes]) -> None:
 def release_archives(tmp: Path) -> Path:
     archives = tmp / "native"
     archives.mkdir()
-    for slug, native, runtime in [
-        ("linux-x64", elf("2.17", "2.28", "2.34"), elf()),
-        ("linux-arm64", elf("2.17", "2.39"), elf()),
-        ("macos-arm64", macho(11, 0), macho(12, 0)),
-        ("macos-x64", macho(10, 12), macho(12, 0)),
+    for slug, native, runtime, quant in [
+        ("linux-x64", elf("2.17", "2.28", "2.34"), elf(), elf("2.35")),
+        ("linux-arm64", elf("2.17", "2.39"), elf(), elf()),
+        ("macos-arm64", macho(11, 0), macho(12, 0), macho(13, 0)),
+        ("macos-x64", macho(10, 12), macho(12, 0), macho(11, 0)),
     ]:
         tar_archive(archives / f"aria-code-{slug}.tar.gz", {
             "aria-code-bin/aria-code-bin": native,
             "aria-code-bin/aria-code-worker": b"frozen python",
             "aria-code-bin/aria-runtime": runtime,
             "aria-code-bin/_internal/aria-native": native,
+            "aria-code-bin/_internal/aria-quant": quant,
         })
     with zipfile.ZipFile(archives / "aria-code-windows-x64.zip", "w") as z:
         z.writestr("aria-code-bin/aria-code-bin.exe", b"MZ frontend")
         z.writestr("aria-code-bin/aria-runtime.exe", b"MZ engine")
         z.writestr("aria-code-bin/_internal/aria-native.exe", b"MZ frontend")
+        z.writestr("aria-code-bin/_internal/aria-quant.exe", b"MZ quant")
     # The MCP server archives are not wheels' business.
     tar_archive(archives / "aria-code-mcp-linux-x64.tar.gz", {"aria-code-mcp-bin/aria-code-mcp-bin": b"x"})
     return archives
 
 
-def test_platform_wheels_carry_both_binaries_with_honest_tags(tmp_path):
+def test_platform_wheels_carry_all_three_binaries_with_honest_tags(tmp_path):
     wheels = platform_wheels.build(pure_wheel(tmp_path), release_archives(tmp_path), tmp_path / "out")
     names = sorted(w.name for w in wheels)
     assert names == sorted([
-        "aria_code-1.2.3-py3-none-manylinux_2_34_x86_64.whl",
+        "aria_code-1.2.3-py3-none-manylinux_2_35_x86_64.whl",
         "aria_code-1.2.3-py3-none-manylinux_2_39_aarch64.whl",
-        "aria_code-1.2.3-py3-none-macosx_12_0_arm64.whl",
+        "aria_code-1.2.3-py3-none-macosx_13_0_arm64.whl",
         "aria_code-1.2.3-py3-none-macosx_12_0_x86_64.whl",
         "aria_code-1.2.3-py3-none-win_amd64.whl",
     ])
@@ -93,9 +95,9 @@ def test_platform_wheels_carry_both_binaries_with_honest_tags(tmp_path):
         suffix = ".exe" if windows else ""
         with zipfile.ZipFile(wheel) as z:
             names = z.namelist()
-            assert f"aria_code/_bin/aria-native{suffix}" in names and f"aria_code/_bin/aria-runtime{suffix}" in names
             assert not any("worker" in n for n in names), "the frozen Python worker stays out of the wheel"
-            for n in (f"aria_code/_bin/aria-native{suffix}", f"aria_code/_bin/aria-runtime{suffix}"):
+            for binary in ("aria-native", "aria-runtime", "aria-quant"):
+                n = f"aria_code/_bin/{binary}{suffix}"
                 assert (z.getinfo(n).external_attr >> 16) & 0o111, "pip keeps the executable bit from the zip mode"
             meta = z.read("aria_code-1.2.3.dist-info/WHEEL").decode()
             tag = wheel.name[:-4].split("-", 2)[2]
@@ -120,7 +122,17 @@ def test_nothing_is_written_when_a_platform_is_missing_or_wrong(tmp_path):
     tar_archive(archives / "aria-code-macos-x64.tar.gz", {"aria-code-bin/aria-runtime": macho(12, 0)})
     with pytest.raises(ValueError, match="no aria-native"):
         platform_wheels.build(pure_wheel(tmp_path), archives, tmp_path / "out")
-    tar_archive(archives / "aria-code-macos-x64.tar.gz", {"aria-code-bin/aria-runtime": elf(), "aria-code-bin/_internal/aria-native": elf()})
+    native_files = {
+        "aria-code-bin/aria-runtime": macho(12, 0),
+        "aria-code-bin/_internal/aria-native": macho(12, 0),
+    }
+    tar_archive(archives / "aria-code-macos-x64.tar.gz", native_files)
+    with pytest.raises(ValueError, match="no aria-quant"):
+        platform_wheels.build(pure_wheel(tmp_path), archives, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+    tar_archive(archives / "aria-code-macos-x64.tar.gz", {
+        **native_files, "aria-code-bin/_internal/aria-quant": elf(),
+    })
     with pytest.raises(ValueError, match="Mach-O"):
         platform_wheels.build(pure_wheel(tmp_path), archives, tmp_path / "out")
     assert not (tmp_path / "out").exists()

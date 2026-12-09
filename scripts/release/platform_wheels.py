@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Platform wheels that carry the native frontend and the Go engine.
+"""Platform wheels carrying the native frontend, Go engine and Rust quant helper.
 
 A plain ``pip install aria-code`` gets the pure wheel and runs the Python
 engine. This script takes that wheel and the five native release archives
 (``aria-code-{linux-x64,linux-arm64,macos-arm64,macos-x64,windows-x64}``)
-and writes one wheel per platform with ``aria-native`` (the Rust terminal
-frontend) and ``aria-runtime`` (the Go engine) in ``aria_code/_bin/``. pip
+and writes one wheel per platform with ``aria-native``, ``aria-runtime``,
+and ``aria-quant`` in ``aria_code/_bin/``. pip
 picks the wheel for its platform; ``aria`` then starts the Rust frontend,
 which runs the Go engine beside it (``rust/cli/src/runtime.rs``).
 
@@ -38,7 +38,7 @@ PLATFORMS = {
     "macos-x64": ("macosx", "x86_64", ""),
     "windows-x64": ("win", "amd64", ".exe"),
 }
-BINARIES = ("aria-native", "aria-runtime")
+BINARIES = ("aria-native", "aria-runtime", "aria-quant")
 MAX_BINARY = 256 << 20
 GLIBC = re.compile(rb"GLIBC_2\.(\d+)(?:\.\d+)?\x00")
 
@@ -85,7 +85,7 @@ def platform_tag(slug: str, binaries: dict[str, bytes]) -> str:
 
 
 def read_binaries(archive: Path, suffix: str) -> dict[str, bytes]:
-    """aria-native and aria-runtime from a release archive, as regular files only."""
+    """Read the three native executables required by a platform wheel."""
     wanted = {name + suffix: name for name in BINARIES}
     found: dict[str, bytes] = {}
 

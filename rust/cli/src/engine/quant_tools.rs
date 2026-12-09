@@ -28,9 +28,12 @@ pub fn find_quant_binary() -> Option<PathBuf> {
     let bin_name = quant_bin_name();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join(bin_name);
-            if candidate.is_file() {
-                return Some(candidate);
+            // Wheels install alongside the frontend, while a root launcher
+            // in a frozen release finds its version-matched helper in _internal.
+            for candidate in [dir.join(bin_name), dir.join("_internal").join(bin_name)] {
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
             if let Some(target_dir) = dir.parent() {
                 let sibling = target_dir.join(bin_name);
