@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"testing"
 )
 
@@ -116,51 +116,6 @@ func TestRunBacktestTool(t *testing.T) {
 	}
 }
 
-func TestNativeQuantBridgeContract(t *testing.T) {
-	binDir := t.TempDir()
-	jsonOut := `{"price":10.4506,"delta":0.6368,"gamma":0.0188,"vega":37.52,"theta":-6.41,"rho":53.23,"vanna":0.0,"volga":0.0}`
-	var fakeQuant string
-	if runtime.GOOS == "windows" {
-		fakeQuant = filepath.Join(binDir, "aria-quant.bat")
-		script := "@echo off\r\necho " + jsonOut + "\r\n"
-		if err := os.WriteFile(fakeQuant, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		fakeQuant = filepath.Join(binDir, "aria-quant")
-		script := "#!/bin/sh\nprintf '%s\\n' '" + jsonOut + "'\n"
-		if err := os.WriteFile(fakeQuant, []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("ARIA_QUANT_BINARY", fakeQuant)
-
-	res := priceOptionTool(context.Background(), map[string]any{
-		"s": 100.0, "k": 100.0, "t": 1.0, "r": 0.05, "sigma": 0.20, "is_call": true,
-	})
-	if !res.Success {
-		t.Fatalf("priceOptionTool failed: %s", res.Error)
-	}
-	if res.Data["source"] != "aria-quant" {
-		t.Fatalf("expected aria-quant bridge source, got %#v", res.Data)
-	}
-	greeks, _ := res.Data["greeks"].(map[string]any)
-	if price, _ := greeks["price"].(float64); math.Abs(price-10.4506) > 0.001 {
-		t.Fatalf("expected bridged price 10.4506, got %v", greeks["price"])
-	}
-
-	btRes := runBacktestTool(context.Background(), map[string]any{
-		"bars": []any{
-			map[string]any{"date": "2026-01-01", "close": 100.0, "signal": 1.0},
-			map[string]any{"date": "2026-01-02", "close": 105.0, "signal": 0.0},
-		},
-	})
-	if !btRes.Success || btRes.Data["source"] != "aria-quant" {
-		t.Fatalf("expected runBacktestTool aria-quant bridge, got %#v", btRes)
-	}
-
-}
-
 func TestValuationAgentToolsUseRustContract(t *testing.T) {
 	if findQuantBinary() == "" {
 		t.Skip("aria-quant is not built")
@@ -265,5 +220,45 @@ func TestPortfolioAndRiskAgentToolsUseRustContract(t *testing.T) {
 				t.Fatalf("expected %q, got %#v", tc.err, got)
 			}
 		})
+	}
+}
+
+func TestAgentBacktestMatchesTypedQuant(t *testing.T) {
+	if findQuantBinary() == "" {
+		t.Skip("aria-quant is not built")
+	}
+	path := filepath.Join("..", "..", "rust", "quant", "tests", "fixtures", "agent-backtest.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures []struct {
+		Name  string         `json:"name"`
+		Agent map[string]any `json:"agent"`
+		Typed map[string]any `json:"typed"`
+	}
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, fixture := range fixtures {
+		t.Run(fixture.Name, func(t *testing.T) {
+			want, err := runNativeQuantTool(ctx, "backtest", fixture.Typed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want["total_trades"] = int(want["total_trades"].(float64))
+			want["recent_trades"] = want["trades"]
+			delete(want, "trades")
+			want["source"] = "aria-quant"
+			got := runBacktestTool(ctx, fixture.Agent)
+			if !got.Success || !reflect.DeepEqual(got.Data, want) {
+				t.Fatalf("agent result %#v does not match typed result %#v", got, want)
+			}
+		})
+	}
+	bad := runBacktestTool(ctx, map[string]any{"bars": []any{map[string]any{"close": 0}}})
+	if bad.Success || bad.Error != "bar at index 0 missing positive 'close' price" {
+		t.Fatalf("expected positive-close error, got %#v", bad)
 	}
 }

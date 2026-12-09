@@ -62,7 +62,8 @@ pub fn find_quant_binary() -> Option<PathBuf> {
     None
 }
 
-pub fn run_native_quant_tool(subcommand: &str, payload: &Value) -> Result<Value, String> {
+#[cfg(test)]
+pub(super) fn run_native_quant_tool(subcommand: &str, payload: &Value) -> Result<Value, String> {
     run_quant_tool_with_method(subcommand, subcommand, payload)
 }
 
@@ -118,75 +119,61 @@ fn run_quant_tool_with_method(
     Ok(parsed)
 }
 
-fn num(params: &Value, key: &str) -> Option<f64> {
-    params.get(key).and_then(Value::as_f64)
+pub fn execute_price_option(params: &Value) -> Result<Value, String> {
+    let mut result = run_quant_tool_with_method("agent-price", "price", params)?;
+    // Before the migration only the nested Greeks response had provenance.
+    let provenance = result
+        .as_object_mut()
+        .and_then(|object| object.remove("provenance"));
+    let greeks = result
+        .get_mut("greeks")
+        .and_then(Value::as_object_mut)
+        .ok_or("aria-quant agent-price returned invalid Greeks")?;
+    if let Some(provenance) = provenance {
+        greeks.entry("provenance").or_insert(provenance);
+    }
+    Ok(result)
 }
 
-pub fn execute_price_option(params: &Value) -> Result<Value, String> {
-    let s = num(params, "s").unwrap_or(0.0);
-    let k = num(params, "k").unwrap_or(0.0);
-    let t = num(params, "t").unwrap_or(0.0);
-    if s <= 0.0 || k <= 0.0 || t <= 0.0 {
-        return Err(
-            "parameters s (spot), k (strike), and t (time to maturity > 0) are required positive numbers"
-                .into(),
+#[cfg(test)]
+#[test]
+fn migrated_option_contract_has_nested_provenance() {
+    if find_quant_binary().is_none() {
+        return;
+    }
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../quant/tests/fixtures/agent-option.json"
+    ))
+    .unwrap();
+    for case in cases {
+        let result = execute_price_option(&case["input"]);
+        if let Some(error) = case["error"].as_str() {
+            assert_eq!(result.unwrap_err(), error);
+            continue;
+        }
+        let result = result.unwrap();
+        assert_eq!(result["source"], "aria-quant");
+        assert_eq!(result["spec"]["is_call"], case["is_call"]);
+        assert_eq!(result["spec"]["sigma"], case["sigma"]);
+        assert!(result.get("provenance").is_none());
+        assert_eq!(
+            result["greeks"]["provenance"],
+            json!({
+                "source": "caller-supplied inputs",
+                "method": "price",
+                "as_of": null,
+                "stale": false,
+                "verified": true,
+                "market_quote": false,
+            })
         );
-    }
-    let r = num(params, "r").unwrap_or(0.0);
-    let q = num(params, "q").unwrap_or(0.0);
-    let sigma = num(params, "sigma").filter(|v| *v > 0.0).unwrap_or(0.20);
-    let is_call = params
-        .get("is_call")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-
-    let spec = json!({
-        "s": s,
-        "k": k,
-        "t": t,
-        "r": r,
-        "q": q,
-        "sigma": sigma,
-        "is_call": is_call,
-    });
-    let greeks = run_native_quant_tool("price", &spec)?;
-    let mut data = json!({
-        "spec": spec,
-        "greeks": greeks,
-        "source": "aria-quant",
-    });
-    if params
-        .get("american")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        let amer = run_native_quant_tool("american", &spec)?;
-        if let Some(ap) = amer.get("american_price") {
-            data["american_price"] = ap.clone();
+        if let Some(iv) = case["iv"].as_f64() {
+            assert!((result["implied_volatility"].as_f64().unwrap() - iv).abs() < 0.001);
+        }
+        if let Some(error) = case["iv_error"].as_str() {
+            assert_eq!(result["implied_volatility_error"], error);
         }
     }
-    if let Some(mkt_price) = num(params, "market_price").filter(|v| *v > 0.0) {
-        let iv_req = json!({
-            "market_price": mkt_price,
-            "s": s,
-            "k": k,
-            "t": t,
-            "r": r,
-            "q": q,
-            "is_call": is_call,
-        });
-        match run_native_quant_tool("implied-vol", &iv_req) {
-            Ok(iv_map) => {
-                if let Some(iv) = iv_map.get("implied_volatility") {
-                    data["implied_volatility"] = iv.clone();
-                }
-            }
-            Err(err) => {
-                data["implied_volatility_error"] = json!(err);
-            }
-        }
-    }
-    Ok(data)
 }
 
 pub fn execute_optimize_portfolio(params: &Value) -> Result<Value, String> {
@@ -194,76 +181,7 @@ pub fn execute_optimize_portfolio(params: &Value) -> Result<Value, String> {
 }
 
 pub fn execute_run_backtest(params: &Value) -> Result<Value, String> {
-    let bars_raw = params
-        .get("bars")
-        .and_then(Value::as_array)
-        .filter(|b| !b.is_empty())
-        .ok_or(
-            "parameter 'bars' must be a non-empty array of bar objects {date, close, signal, ...}",
-        )?;
-    let mut bars = Vec::with_capacity(bars_raw.len());
-    for (i, item) in bars_raw.iter().enumerate() {
-        let obj = item
-            .as_object()
-            .ok_or_else(|| format!("bar at index {i} must be an object"))?;
-        let close = obj
-            .get("close")
-            .and_then(Value::as_f64)
-            .filter(|v| *v > 0.0)
-            .ok_or_else(|| format!("bar at index {i} missing positive 'close' price"))?;
-        let date = obj
-            .get("date")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("bar-{i}"));
-        let open = obj
-            .get("open")
-            .and_then(Value::as_f64)
-            .filter(|v| *v > 0.0)
-            .unwrap_or(close);
-        let high = obj
-            .get("high")
-            .and_then(Value::as_f64)
-            .filter(|v| *v > 0.0)
-            .unwrap_or(close);
-        let low = obj
-            .get("low")
-            .and_then(Value::as_f64)
-            .filter(|v| *v > 0.0)
-            .unwrap_or(close);
-        let volume = obj.get("volume").and_then(Value::as_f64).unwrap_or(0.0);
-        let signal = obj.get("signal").and_then(Value::as_f64).unwrap_or(0.0);
-        bars.push(json!({
-            "date": date,
-            "open": open,
-            "high": high,
-            "low": low,
-            "close": close,
-            "volume": volume,
-            "signal": signal,
-        }));
-    }
-
-    let cfg = json!({
-        "initial_capital": num(params, "initial_capital").filter(|v| *v > 0.0).unwrap_or(100_000.0),
-        "commission_bps": num(params, "commission_bps").filter(|v| *v >= 0.0).unwrap_or(5.0),
-        "slippage_bps": num(params, "slippage_bps").filter(|v| *v >= 0.0).unwrap_or(5.0),
-        "allow_short": params.get("allow_short").and_then(Value::as_bool).unwrap_or(false),
-        "risk_free_rate": num(params, "risk_free_rate").unwrap_or(0.02),
-        "periods_per_year": num(params, "periods_per_year").filter(|v| *v > 0.0).unwrap_or(252.0),
-    });
-
-    let mut res = run_native_quant_tool("backtest", &json!({ "bars": bars, "config": cfg }))?;
-    if let Some(trades) = res.get("trades").and_then(Value::as_array).cloned() {
-        let start = trades.len().saturating_sub(50);
-        res["recent_trades"] = json!(trades[start..]);
-        if let Some(obj) = res.as_object_mut() {
-            obj.remove("trades");
-        }
-    }
-    res["source"] = json!("aria-quant");
-    Ok(res)
+    run_quant_tool_with_method("agent-backtest", "backtest", params)
 }
 
 pub fn execute_dcf_valuation(params: &Value) -> Result<Value, String> {
@@ -401,15 +319,4 @@ pub fn tool_schemas() -> Vec<Value> {
             }
         }),
     ]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_quant_inputs_deterministically() {
-        assert!(execute_price_option(&json!({"s": 0.0, "k": 100.0, "t": 1.0})).is_err());
-        assert!(execute_run_backtest(&json!({"bars": []})).is_err());
-    }
 }

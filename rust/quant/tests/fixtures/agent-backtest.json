@@ -1,0 +1,42 @@
+[
+  {
+    "name": "fill missing OHLC and dates",
+    "agent": {
+      "bars": [{"close": 100, "signal": 1}, {"date": "", "close": 109, "open": -7, "low": 0, "signal": 0}]
+    },
+    "typed": {
+      "bars": [
+        {"date":"bar-0", "open":100, "high":100, "low":100, "close":100, "signal":1},
+        {"date":"bar-1", "open":109, "high":109, "low":109, "close":109, "signal":0}
+      ],
+      "config": {"initial_capital":100000, "commission_bps":5, "slippage_bps":5, "allow_short":false, "risk_free_rate":0.02, "periods_per_year":252}
+    }
+  },
+  {
+    "name": "explicit zero fees and short side",
+    "agent": {
+      "bars": [{"date":"2026-01-02", "close": 100, "open":98, "high":102, "low":97, "volume":2000, "signal": -0.5}, {"date":"2026-01-05", "close": 94, "signal": 0}],
+      "initial_capital": 50000, "commission_bps":0, "slippage_bps":0, "allow_short":true, "risk_free_rate":-0.01, "periods_per_year":52
+    },
+    "typed": {
+      "bars": [
+        {"date":"2026-01-02", "open":98, "high":102, "low":97, "close":100, "volume":2000, "signal":-0.5},
+        {"date":"2026-01-05", "open":94, "high":94, "low":94, "close":94, "signal":0}
+      ],
+      "config": {"initial_capital":50000, "commission_bps":0, "slippage_bps":0, "allow_short":true, "risk_free_rate":-0.01, "periods_per_year":52}
+    }
+  },
+  {
+    "name": "fall back for invalid optional ranges",
+    "agent": {
+      "bars": [{"close": 100}, {"close": 90}],
+      "initial_capital": 0, "commission_bps":-1, "slippage_bps":-2, "periods_per_year":0
+    },
+    "typed": {
+      "bars": [
+        {"date":"bar-0", "open":100, "high":100, "low":100, "close":100, "signal":0},
+        {"date":"bar-1", "open":90, "high":90, "low":90, "close":90, "signal":0}
+      ]
+    }
+  }
+]

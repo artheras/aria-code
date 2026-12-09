@@ -1,0 +1,8 @@
+[
+  {"name":"european-call-defaults","input":{"s":100,"k":100,"t":1,"r":0.05,"sigma":0},"price":10.4506,"is_call":true,"sigma":0.20},
+  {"name":"american-put-with-dividend","input":{"s":100,"k":105,"t":0.5,"r":0.04,"q":0.015,"sigma":0.25,"is_call":false,"american":true},"is_call":false,"sigma":0.25,"american":true},
+  {"name":"recover-implied-vol","input":{"s":100,"k":100,"t":1,"r":0.05,"market_price":10.4506},"is_call":true,"sigma":0.20,"iv":0.20},
+  {"name":"invalid-market-price-is-partial-success","input":{"s":120,"k":100,"t":1,"market_price":5},"is_call":true,"sigma":0.20,"iv_error":"Market price violates intrinsic value bound"},
+  {"name":"reject-ambiguous-direction","input":{"s":100,"k":100,"t":1,"is_call":"false"},"error":"is_call must be a boolean"},
+  {"name":"require-positive-spot","input":{"s":0,"k":100,"t":1},"error":"parameters s (spot), k (strike), and t (time to maturity > 0) are required positive numbers"}
+]

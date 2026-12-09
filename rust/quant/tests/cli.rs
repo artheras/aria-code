@@ -143,3 +143,51 @@ fn agent_portfolio_rejects_malformed_financial_inputs() {
         assert_eq!(String::from_utf8(out.stderr).unwrap().trim(), expected);
     }
 }
+
+#[test]
+fn agent_backtest_retains_only_the_last_50_trades() {
+    use serde_json::{json, Value};
+    let bars: Vec<_> = (0..120)
+        .map(|i| {
+            json!({
+                "date": format!("bar-{i}"), "open": 100, "high": 100, "low": 100, "close": 100,
+                "signal": if i % 2 == 0 { 1 } else { 0 },
+            })
+        })
+        .collect();
+    let direct = invoke("backtest", json!({"bars": bars}));
+    let agent = invoke("agent-backtest", json!({"bars": bars}));
+    assert!(direct.status.success() && agent.status.success());
+    let mut want: Value = serde_json::from_slice(&direct.stdout).unwrap();
+    let fields = want.as_object_mut().unwrap();
+    let trades = fields.remove("trades").unwrap();
+    let trades = trades.as_array().unwrap();
+    assert!(trades.len() > 50);
+    fields.insert("recent_trades".into(), json!(&trades[trades.len() - 50..]));
+    fields.insert("source".into(), json!("aria-quant"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&agent.stdout).unwrap(),
+        want
+    );
+}
+
+#[test]
+fn agent_backtest_rejects_invalid_required_bars() {
+    use serde_json::json;
+    for (input, expected) in [
+        (
+            json!({"bars": []}),
+            "parameter 'bars' must be a non-empty array of bar objects {date, close, signal, ...}",
+        ),
+        (json!({"bars": [false]}), "bar at index 0 must be an object"),
+        (
+            json!({"bars": [{"close": "100"}]}),
+            "bar at index 0 missing positive 'close' price",
+        ),
+    ] {
+        let out = invoke("agent-backtest", input);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(String::from_utf8(out.stderr).unwrap().trim(), expected);
+    }
+}
