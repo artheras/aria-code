@@ -277,6 +277,7 @@ pub(super) fn draw_picker(frame: &mut Frame, app: &App, dialog: &Dialog, area: R
             Paragraph::new(vec![
                 Line::styled(fit(name, width), Style::new().fg(p.accent)),
                 Line::styled(help.clone(), Style::new().fg(p.muted)),
+                Line::styled(fit(&dialog.context, width), Style::new().fg(p.muted)),
             ])
             .wrap(Wrap { trim: true }),
             rows[3],

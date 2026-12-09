@@ -96,6 +96,26 @@ Reports omit raw provider error bodies and credentials. A 403 `generateContent`
 error is an authentication/permission failure; a 404 model error is model
 availability. Neither should be retried as a quota problem.
 
+## Native Ollama model picker
+
+In a native interactive session, `/model` lists the tags returned by the configured
+Ollama server. The picker does not run inference. To check a discovered tag
+without switching to it, close the picker and run:
+
+```text
+/model check research-team/qwen-custom:work
+```
+
+Reopen `/model` to see separate chat and tool results. For the active Ollama model,
+`/health --model` checks chat only; `/health --model --tools` also checks one synthetic
+echo call and the reply after its result. Append `--json` for structured native
+output (`aria.native_model_check.v1`). No workspace data or real tools are used.
+
+Checks run only when requested and only against a loopback Ollama endpoint.
+Results apply to the exact server and tag in this terminal, expire after five
+minutes, and are not an assessment of coding quality. “Not passed” means the
+probe did not pass, not that the model can never use tools.
+
 ## Go-backed local model execution
 
 Downloading a model file is not enough for Aria to use it. Start the model in

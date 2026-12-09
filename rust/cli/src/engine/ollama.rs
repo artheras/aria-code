@@ -152,6 +152,103 @@ pub fn parse_tags_models(body: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A diagnostic is not a guarantee that a model can complete a real task.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ModelCheck {
+    pub text: bool,
+    /// None means not requested, or text generation did not pass first.
+    pub tools: Option<bool>,
+}
+
+pub(crate) fn check_model(
+    origin: &str,
+    model: &str,
+    tools: bool,
+    timeout: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Result<ModelCheck, String> {
+    // Never send a diagnostic to a remote endpoint, via a proxy, or via a redirect.
+    let origin = loopback_origin(origin)?;
+    let until = Instant::now() + timeout;
+    let budget = || until.saturating_duration_since(Instant::now());
+    let post = |messages: &[Value], tools: &[Value]| -> Result<Value, String> {
+        let remaining = budget();
+        if cancelled() || remaining.is_zero() {
+            return Err("Model check cancelled or timed out.".into());
+        }
+        let agent = http_agent(&origin, remaining);
+        let mut response = agent
+            .post(&format!("{origin}/api/chat"))
+            .content_type("application/json")
+            .send(
+                json!({"model": model, "messages": messages, "stream": false,
+                         "tools": tools, "think": false, "options": {"temperature": 0, "num_predict": 128}})
+                .to_string(),
+            )
+            .map_err(|_| "Ollama could not complete the diagnostic request.".to_owned())?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Ollama diagnostic returned HTTP {}.",
+                response.status()
+            ));
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024)
+            .read_to_vec()
+            .map_err(|_| "Ollama returned an unreadable diagnostic response.".to_owned())?;
+        let value: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "Ollama returned invalid diagnostic JSON.".to_owned())?;
+        if value["done"].as_bool() != Some(true) {
+            return Err("Ollama did not finish the diagnostic response.".into());
+        }
+        Ok(value)
+    };
+    let text = |value: &Value| -> bool {
+        value["message"]["content"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+            && value["message"]["tool_calls"]
+                .as_array()
+                .is_none_or(Vec::is_empty)
+    };
+    let prompt = json!({"role": "user", "content": "Reply with the single word OK."});
+    let result = post(&[prompt], &[])?;
+    let passed = text(&result);
+    if !passed || !tools {
+        return Ok(ModelCheck {
+            text: passed,
+            tools: None,
+        });
+    }
+    let tool = json!({"type": "function", "function": {"name": "aria_check_echo",
+        "description": "Echo the supplied test value.", "parameters": {"type": "object",
+        "properties": {"value": {"type": "string"}}, "required": ["value"]}}});
+    let mut messages = vec![json!({"role": "user", "content":
+        "Call aria_check_echo with value aria-test. After the result, reply with OK."})];
+    let tool_defs = [tool];
+    let tool_passed = (|| -> Result<bool, String> {
+        let result = post(&messages, &tool_defs)?;
+        let calls = &result["message"]["tool_calls"];
+        if !calls.as_array().is_some_and(|a| a.len() == 1)
+            || calls[0]["function"]["name"].as_str() != Some("aria_check_echo")
+            || calls[0]["function"]["arguments"] != json!({"value": "aria-test"})
+        {
+            return Ok(false);
+        }
+        messages.push(json!({"role": "assistant", "content": "", "tool_calls": calls}));
+        messages
+            .push(json!({"role": "tool", "tool_name": "aria_check_echo", "content": "aria-test"}));
+        Ok(text(&post(&messages, &tool_defs)?))
+    })()
+    .unwrap_or(false);
+    Ok(ModelCheck {
+        text: true,
+        tools: Some(tool_passed),
+    })
+}
+
 /// Parse one NDJSON line from Ollama `/api/chat` stream into `(delta_text, done)`.
 pub fn parse_chat_chunk(line: &str) -> Option<(String, bool)> {
     let trimmed = line.trim();
