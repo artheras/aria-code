@@ -212,17 +212,12 @@ pub fn run(
             .into_owned();
         app.native_local_only = opts.local;
         app.native_ollama_url = Some(base);
-        let startup_notice = if opts.local {
-            if reachable {
-                let _ = crate::state::save_model_route("ollama", &default_model);
-                None
-            } else {
-                Some(
-                    "Ollama is not reachable. Start it, then use /model to select an installed tag. --local will not use a cloud provider."
-                        .to_owned(),
-                )
-            }
-        } else if !reachable && !crate::engine::doctor::google_auth_present() {
+        let startup_notice = if opts.local && !reachable {
+            Some(
+                "Ollama is not reachable. Start it, then use /model to select an installed tag. --local will not use a cloud provider."
+                    .to_owned(),
+            )
+        } else if !opts.local && !reachable && !crate::engine::doctor::google_auth_present() {
             Some(crate::engine::doctor::model_setup_guide())
         } else {
             None
@@ -484,26 +479,14 @@ pub fn run(
                     }));
                     if idx >= 0 {
                         if let Some((prov, mdl)) = native_picker_models.get(idx as usize) {
-                            let ws = app.workspace.clone();
                             let _ = native_tx.send(json!({
                                 "protocol": 1,
-                                "type": "session.ready",
-                                "session_id": app.session,
+                                "type": "session.model.changed",
                                 "model": mdl,
-                                "provider": prov,
-                                "workspace": ws,
-                                "commands": [
-                                    {"name": "/help", "description": "Show help"},
-                                    {"name": "/model", "description": "Choose or list models"},
-                                    {"name": "/health", "description": "Check configured services"},
-                                    {"name": "/new", "description": "Start a new session"}
-                                ]
+                                "provider": prov
                             }));
-                            let msg = if app.zh() {
-                                format!("已切换模型为 `{mdl}` ({prov})")
-                            } else {
-                                format!("Switched model to `{mdl}` ({prov})")
-                            };
+                            let msg =
+                                model_switch_message(mdl, prov, app.native_local_only, app.zh());
                             let _ = native_tx
                                 .send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
                         }
@@ -1136,7 +1119,8 @@ fn classify_native_route(app: &App, request: &Value) -> Option<NativeRoute> {
                 }
             }
         } else if !is_slash_command
-            && (app.session == "native"
+            && (app.native_local_only
+                || app.session == "native"
                 || app.status == "Native ready"
                 || app.status == "已完成"
                 || app.status == "Completed")
@@ -1291,6 +1275,20 @@ fn native_start_model(
             _ => None,
         }
     }))
+}
+
+fn model_switch_message(model: &str, provider: &str, session_only: bool, zh: bool) -> String {
+    if zh {
+        let scope = if session_only { "本次会话" } else { "" };
+        format!("{scope}已切换模型为 `{model}` ({provider})")
+    } else {
+        let scope = if session_only {
+            " for this session"
+        } else {
+            ""
+        };
+        format!("Switched model to `{model}` ({provider}){scope}")
+    }
 }
 
 fn choose_local_ollama_model(
@@ -2061,25 +2059,18 @@ fn try_dispatch_native_turn(
                         } else {
                             provider
                         };
-                        let _ = crate::state::save_model_route(&provider_id, &next_model);
-                        let msg = if zh {
-                            format!("已切换模型为 `{next_model}` ({provider_id})")
-                        } else {
-                            format!("Switched model to `{next_model}` ({provider_id})")
-                        };
+                        // --local is a session override, like using the picker.
+                        // Neither startup nor /model should replace the user's
+                        // default provider for later, ordinary invocations.
+                        if !local_only {
+                            let _ = crate::state::save_model_route(&provider_id, &next_model);
+                        }
+                        let msg = model_switch_message(&next_model, &provider_id, local_only, zh);
                         let _ = tx.send(json!({
                             "protocol": 1,
-                            "type": "session.ready",
-                            "session_id": session_id,
+                            "type": "session.model.changed",
                             "model": next_model,
-                            "provider": provider_id,
-                            "workspace": workspace,
-                            "commands": [
-                                {"name": "/help", "description": "Show help"},
-                                {"name": "/model", "description": "Choose or list models"},
-                                {"name": "/health", "description": "Check configured services"},
-                                {"name": "/new", "description": "Start a new session"}
-                            ]
+                            "provider": provider_id
                         }));
                         let _ =
                             tx.send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));

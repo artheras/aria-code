@@ -511,6 +511,10 @@ impl App {
                     .take(256)
                     .collect();
             }
+            "session.model.changed" => {
+                self.model = safe(text("model"));
+                self.provider = safe(text("provider"));
+            }
             "session.ready" | "session.state" => {
                 crate::sessions::validate_id(text("session_id"))?;
                 let changed_session = self.session != text("session_id");
