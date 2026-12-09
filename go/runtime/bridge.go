@@ -336,3 +336,128 @@ func inspect3DAssetTool(ctx context.Context, sc *scope, params map[string]any) t
 	}
 	return toolResult{Success: true, Data: reply.Result}
 }
+
+// Go authorizes the read through os.Root. It retains the shared OOXML reader
+// used for contextual documents (including worksheet names and cached formula
+// values), but passes only selected worksheet rows to the Rust data worker.
+func tabularDataTool(ctx context.Context, sc *scope, op string, params map[string]any) toolResult {
+	if err := ctx.Err(); err != nil {
+		return failed(err)
+	}
+	if op != "inspect_data" && op != "aggregate_data" {
+		return failed(errors.New("unsupported tabular operation"))
+	}
+	if err := noHostFlags(params); err != nil {
+		return failed(err)
+	}
+	path := strings.TrimSpace(str(params, "path", ""))
+	if path == "" {
+		return failed(fmt.Errorf("%s requires 'path' parameter", op))
+	}
+	if op == "aggregate_data" && strings.TrimSpace(str(params, "group_by", "")) == "" {
+		return failed(errors.New("aggregate_data requires 'group_by' parameter"))
+	}
+	p, err := sc.open(path, false)
+	if err != nil {
+		return failed(err)
+	}
+	defer p.Close()
+	ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(p.absolute)), ".")
+	switch ext {
+	case "csv", "tsv", "txt", "jsonl", "xlsx", "xlsm":
+	case "json":
+		if op == "aggregate_data" {
+			return failed(errors.New("unsupported tabular format '.json' for aggregate_data"))
+		}
+	default:
+		return failed(fmt.Errorf("unsupported tabular format '.%s'", ext))
+	}
+	bin := sessionExportBinary()
+	if bin == "" {
+		return failed(errors.New("Rust tabular worker is unavailable; install the matching aria-native package"))
+	}
+	bin, err = filepath.Abs(bin)
+	if err != nil {
+		return failed(err)
+	}
+	run, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	payload, err := readRegular(p, 32<<20)
+	if err != nil {
+		return failed(err)
+	}
+	meta := map[string]any{"op": op, "format": ext, "name": filepath.Base(p.absolute)}
+	for _, key := range []string{"max_rows", "head", "group_by", "metric", "function", "top_n"} {
+		switch v := params[key].(type) {
+		case string:
+			meta[key] = v
+		case float64:
+			meta[key] = v
+		case int:
+			meta[key] = v
+		}
+	}
+	if ext == "xlsx" || ext == "xlsm" {
+		limit := 50002 // Header + maximum accepted data rows + overflow sentinel.
+		if op == "inspect_data" {
+			n := integer(params, "max_rows", 10000)
+			if n < 1 {
+				n = 10000
+			}
+			limit = min(n, 50000) + 1
+		}
+		book, err := xlsxReadWorkbook(run, payload, limit)
+		if err != nil {
+			return failed(err)
+		}
+		chosen, names, err := selectXlsxSheet(book, strings.TrimSpace(str(params, "sheet", "")))
+		if err != nil {
+			return failed(err)
+		}
+		payload, err = json.Marshal(map[string]any{
+			"sheet": chosen.Name, "sheets": names, "formula_count": chosen.FormulaCount, "rows": chosen.Rows,
+		})
+		if err != nil {
+			return failed(errors.New("could not encode selected workbook rows"))
+		}
+		meta["format"] = "workbook"
+	}
+	header, err := json.Marshal(meta)
+	if err != nil || len(header)+1 > 8<<10 || len(payload) > 32<<20 {
+		return failed(errors.New("tabular arguments or data exceed the worker limit"))
+	}
+	cmd := exec.CommandContext(run, bin, "--host-tabular-tool-v1")
+	cmd.Dir = filepath.Dir(bin)
+	cmd.Stdin = io.MultiReader(bytes.NewReader(append(header, '\n')), bytes.NewReader(payload))
+	cmd.WaitDelay = time.Second
+	stdout, stderr := exportBuffer{limit: (512 << 10) + 1}, exportBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	if run.Err() != nil {
+		return failed(run.Err())
+	}
+	if stdout.exceeded || stderr.exceeded {
+		return failed(errors.New("Rust tabular result exceeds the output limit"))
+	}
+	if err != nil {
+		return failed(errors.New("Rust tabular worker could not complete; check the matching aria-native package"))
+	}
+	var reply struct {
+		OK     *bool          `json:"ok"`
+		Result map[string]any `json:"result"`
+		Error  string         `json:"error"`
+	}
+	if json.Unmarshal(stdout.buffer.Bytes(), &reply) != nil || reply.OK == nil {
+		return failed(errors.New("invalid result from the Rust tabular worker"))
+	}
+	if !*reply.OK && reply.Error != "" {
+		return failed(errors.New(reply.Error))
+	}
+	if !*reply.OK || reply.Result == nil {
+		return failed(errors.New("invalid result from the Rust tabular worker"))
+	}
+	if op == "inspect_data" {
+		reply.Result["path"] = p.absolute
+	}
+	return toolResult{Success: true, Data: reply.Result}
+}

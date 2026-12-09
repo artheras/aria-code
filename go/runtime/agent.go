@@ -757,10 +757,8 @@ func executeReadOnlyTool(ctx context.Context, activeP modelProvider, router *rol
 		return findSymbolTool(ctx, s, call.Args)
 	case "code_diagnostics":
 		return codeDiagnosticsTool(ctx, s, call.Args)
-	case "inspect_data":
-		return inspectDataTool(ctx, s, call.Args)
-	case "aggregate_data":
-		return aggregateDataTool(ctx, s, call.Args)
+	case "inspect_data", "aggregate_data":
+		return tabularDataTool(ctx, s, call.Name, call.Args)
 	case "inspect_3d_asset":
 		return inspect3DAssetTool(ctx, s, call.Args)
 	case "solve_spatial_constraints":

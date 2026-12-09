@@ -66,6 +66,7 @@ pub mod skills;
 pub mod sql_readonly;
 pub mod subagent;
 pub mod system_proxy;
+pub mod tabular_tool;
 pub mod tool_policy;
 pub mod tools;
 pub mod training_compare;

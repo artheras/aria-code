@@ -7,6 +7,7 @@ import socketserver
 import struct
 import subprocess
 import threading
+import zipfile
 
 import pytest
 
@@ -55,6 +56,18 @@ def stream(tmp_path):
                     output = [dict(functionCall=dict(name="read_file", args=dict(path="note.txt")))]
                 elif text == "write note.txt":
                     output = [dict(functionCall=dict(name="write_file", args=dict(path="note.txt", content="Actual SDK native write.\n")))]
+                elif text.startswith(("Profile tabular ", "Group tabular ")):
+                    group = text.startswith("Group tabular ")
+                    path = text.split(" ", 2)[2]
+                    args = dict(path=path)
+                    if path.endswith(".xlsx"):
+                        args["sheet"] = "Evidence"
+                    if group:
+                        args.update(group_by="Desk", metric="Amount", function="sum")
+                    else:
+                        args["head"] = 0
+                    output = [dict(functionCall=dict(name="aggregate_data" if group else "inspect_data",
+                                                     args=args))]
                 elif text.startswith("Inspect fixture "):
                     output = [dict(functionCall=dict(name="inspect_3d_asset", args={
                         "path": text.removeprefix("Inspect fixture "),
@@ -338,6 +351,62 @@ def test_packaged_exec_uses_rust_for_the_spatial_tool(stream):
     assert result["data"]["min_clearance_m"] == 0.4
     assert result["data"]["pairs"][0]["center_distance_m"] == 0.5
     assert not list(project.iterdir())
+
+
+def write_tabular_book(path):
+    workbook = ('<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                '<sheets><sheet name="Cover" sheetId="1" r:id="rId1"/>'
+                '<sheet name="Evidence" sheetId="2" r:id="rId2"/></sheets></workbook>')
+    rel_type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+    rels = (f'<Relationships><Relationship Id="rId1" Type="{rel_type}" Target="worksheets/sheet1.xml"/>'
+            f'<Relationship Id="rId2" Type="{rel_type}" Target="worksheets/sheet2.xml"/></Relationships>')
+    cover = ('<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>Cover only</t></is></c>'
+             '</row></sheetData></worksheet>')
+    evidence = ('<worksheet><sheetData><row><c r="A1" t="inlineStr"><is><t>Desk</t></is></c>'
+                '<c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row>'
+                '<row><c r="A2" t="inlineStr"><is><t>Research</t></is></c>'
+                '<c r="B2"><f>2+3</f><v>5</v></c></row>'
+                '<row><c r="A3" t="inlineStr"><is><t>Research</t></is></c>'
+                '<c r="B3"><v>7</v></c></row></sheetData></worksheet>')
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as book:
+        book.writestr("xl/workbook.xml", workbook)
+        book.writestr("xl/_rels/workbook.xml.rels", rels)
+        book.writestr("xl/worksheets/sheet1.xml", cover)
+        book.writestr("xl/worksheets/sheet2.xml", evidence)
+
+
+@pytest.mark.parametrize("fmt", ["csv", "csv-crlf", "jsonl", "xlsx"])
+@pytest.mark.parametrize("op", ["inspect_data", "aggregate_data"])
+def test_packaged_tabular_tools_use_rust(stream, fmt, op):
+    project, _, requests, call = stream
+    name = f"sample.{fmt.removesuffix('-crlf')}"
+    source = project / name
+    if fmt in ("csv", "csv-crlf"):
+        payload = b'Desk,Amount,Note\nResearch,5,"two\nlines"\nResearch,7,plain\n'
+        source.write_bytes(payload.replace(b"\n", b"\r\n") if fmt == "csv-crlf" else payload)
+    elif fmt == "jsonl":
+        source.write_text('{"Desk":"Research","Amount":5}\n{"Desk":"Research","Amount":7}\n', encoding="utf-8")
+    else:
+        write_tabular_book(source)
+    original = source.read_bytes()
+    prompt = ("Profile" if op == "inspect_data" else "Group") + " tabular " + name
+    process, events = call(prompt, rust=True)
+    assert process.returncode == 0, (process.stdout, process.stderr)
+    assert any(e["type"] == "tool.completed" and e["tool"] == op and e["success"] for e in events), (process.stdout, process.stderr)
+    data = next(part["functionResponse"]["response"]["data"] for record in requests
+                for turn in record["contents"] for part in turn["parts"]
+                if part.get("functionResponse", {}).get("name") == op)
+    if op == "inspect_data":
+        assert data["row_count"] == 2 and {"Desk", "Amount"}.issubset(data["columns"])
+        assert "avg: 6.00" in data["summary"] and "Sample Rows" not in data["summary"]
+        if fmt == "xlsx":
+            assert (data["sheet"], data["sheets"], data["formula_count"]) == ("Evidence", ["Cover", "Evidence"], 1)
+            assert "Cover only" not in data["summary"]
+    else:
+        assert data["total_rows"] == 2 and data["groups_count"] == 1
+        assert data["top_results"] == [{"count": 2, "group": "Research", "value": 12}]
+    assert source.read_bytes() == original
+    assert sorted(p.name for p in project.iterdir()) == [name]
 
 
 def asset_fixture(kind):

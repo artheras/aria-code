@@ -98,57 +98,83 @@ impl ColStats {
     }
 }
 
-fn parse_delimited_line(line: &str, delim: char) -> Vec<String> {
+pub(super) type Table = (Vec<String>, Vec<Vec<String>>);
+
+// Records may span physical lines. Keep ragged rows, empty values, and
+// escaped quotes, matching the caller's existing CSV tool behavior.
+pub(super) fn parse_delimited(text: &str, delim: char, max_rows: usize) -> Result<Table, String> {
     let mut fields = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_quotes {
-            if ch == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    current.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                current.push(ch);
-            }
-        } else if ch == '"' {
-            in_quotes = true;
-        } else if ch == delim {
-            fields.push(current.trim().to_owned());
-            current.clear();
+    let mut field = String::new();
+    let mut rows = Vec::new();
+    let mut cells = 0usize;
+    let mut quoted = false;
+    let mut started = false;
+    // Normalize CRLF before the quote parser looks ahead for record ends.
+    let mut raw = text.trim_start_matches('\u{feff}').chars().peekable();
+    let mut chars = std::iter::from_fn(move || {
+        let ch = raw.next()?;
+        if ch == '\r' && raw.peek() == Some(&'\n') {
+            raw.next();
+            Some('\n')
         } else {
-            current.push(ch);
+            Some(ch)
+        }
+    })
+    .peekable();
+    while let Some(ch) = chars.next() {
+        if quoted {
+            match ch {
+                '"' if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    field.push('"');
+                }
+                '"' if chars
+                    .peek()
+                    .is_none_or(|&next| next == delim || next == '\n') =>
+                {
+                    quoted = false;
+                }
+                _ => field.push(ch),
+            }
+        } else if ch == '"' && field.is_empty() {
+            quoted = true;
+            started = true;
+        } else if ch == delim {
+            if fields.len() >= 512 {
+                return Err("dataset has too many columns".into());
+            }
+            fields.push(std::mem::take(&mut field));
+            started = true;
+        } else if ch == '\n' {
+            if started {
+                fields.push(std::mem::take(&mut field));
+                cells += fields.len();
+                if cells > 2_000_000 {
+                    return Err("dataset has too many cells".into());
+                }
+                rows.push(std::mem::take(&mut fields));
+                started = false;
+                if rows.len() > max_rows {
+                    break;
+                }
+            }
+        } else {
+            field.push(ch);
+            started = true;
         }
     }
-    fields.push(current.trim().to_owned());
-    fields
-}
-
-fn parse_delimited(
-    text: &str,
-    delim: char,
-    max_rows: usize,
-) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
-    let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-    let Some(header_line) = lines.next() else {
+    if started {
+        fields.push(field);
+        rows.push(fields);
+    }
+    if rows.is_empty() {
         return Err("Dataset is empty".into());
-    };
-    let headers = parse_delimited_line(header_line, delim);
-    if headers.is_empty() {
-        return Err("Dataset has no columns".into());
     }
-    let mut rows = Vec::new();
-    for line in lines.take(max_rows) {
-        rows.push(parse_delimited_line(line, delim));
-    }
-    Ok((headers, rows))
+    let header = rows.remove(0);
+    Ok((header, rows))
 }
 
-fn json_scalar(val: &Value) -> String {
+pub(super) fn json_scalar(val: &Value) -> String {
     match val {
         Value::Null => String::new(),
         Value::Bool(b) => b.to_string(),
@@ -240,10 +266,10 @@ pub fn inspect_data(
             let Some(header_line) = lines.next() else {
                 return Err("XLSX sheet has no tabular rows".into());
             };
-            let headers = parse_delimited_line(header_line, '\t');
-            let rows: Vec<Vec<String>> = lines
+            let headers = header_line.split('\t').map(str::to_owned).collect();
+            let rows = lines
                 .take(max_rows)
-                .map(|l| parse_delimited_line(l, '\t'))
+                .map(|line| line.split('\t').map(str::to_owned).collect())
                 .collect();
             (headers, rows)
         }
@@ -324,6 +350,18 @@ pub fn inspect_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_multiline_records_accept_lf_and_crlf() {
+        let lf = "Desk,Amount,Note\nResearch,5,\"two\nlines\"\nResearch,7,plain\n";
+        let crlf = lf.replace('\n', "\r\n");
+        let expected = parse_delimited(lf, ',', 5).unwrap();
+        let actual = parse_delimited(&crlf, ',', 5).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.1.len(), 2);
+        assert_eq!(actual.1[0][2], "two\nlines");
+        assert_eq!(actual.1[1][1], "7");
+    }
 
     #[test]
     fn profiles_csv_and_jsonl_datasets() {
