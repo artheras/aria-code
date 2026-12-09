@@ -16,7 +16,17 @@ fn regular_or_missing(path: &Path) -> Result<(), String> {
 }
 
 pub struct StateLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        // On Unix flock belongs to the open file description, not this FD.
+        // A concurrent child spawn can briefly retain a duplicate across fork
+        // before exec closes it. Release ownership now instead of relying on
+        // the last copy of the descriptor being closed.
+        let _ = fs2::FileExt::unlock(&self.file);
+    }
 }
 
 /// A nonblocking observation of an existing lock. Available retains the probe
@@ -71,7 +81,7 @@ impl StateLock {
         };
         match fs2::FileExt::try_lock_exclusive(&file) {
             Ok(()) => LockObservation::Available {
-                _lock: Self { _file: file },
+                _lock: Self { file },
             },
             Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
                 LockObservation::Held
@@ -102,7 +112,7 @@ impl StateLock {
         let started = Instant::now();
         loop {
             match fs2::FileExt::try_lock_exclusive(&file) {
-                Ok(()) => return Ok(Self { _file: file }),
+                Ok(()) => return Ok(Self { file }),
                 Err(e) if e.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
                     if started.elapsed() >= timeout {
                         return Err("State is busy in another process; retry the operation".into());
@@ -172,6 +182,21 @@ mod tests {
         fs::remove_file(lock_path(&path).unwrap()).unwrap();
         fs::create_dir(lock_path(&path).unwrap()).unwrap();
         assert_eq!(StateLock::observe(&path).as_str(), "unavailable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_owner_releases_lock_even_while_a_duplicate_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let owner = StateLock::acquire(&path).unwrap();
+        // Like an inherited FD between fork and exec, dup refers to the same
+        // open-file description but has a lifetime independent of the guard.
+        let inherited = owner.file.try_clone().unwrap();
+        assert_eq!(StateLock::observe(&path).as_str(), "held");
+        drop(owner);
+        assert_eq!(StateLock::observe(&path).as_str(), "available");
+        drop(inherited);
     }
 
     #[test]
