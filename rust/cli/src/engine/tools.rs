@@ -3562,6 +3562,42 @@ mod tests {
     }
 
     #[test]
+    fn agent_valuation_dispatch_preserves_method_and_provenance() {
+        // A standalone aria-native build is allowed to omit the companion;
+        // workspace and packaged runtime tests exercise the real binary.
+        if super::super::quant_tools::find_quant_binary().is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (tool, method, input) in [
+            (
+                "dcf_valuation",
+                "dcf",
+                json!({"base_fcf": 100, "growth_rates": [0.08], "wacc": 0.10}),
+            ),
+            (
+                "wacc_valuation",
+                "wacc",
+                json!({"risk_free_rate": 0.04, "beta": 1.2, "equity_risk_premium": 0.05,
+                    "cost_of_debt": 0.06, "tax_rate": 0.25, "equity_value": 800}),
+            ),
+            (
+                "peer_comps",
+                "peer-comps",
+                json!({"peers": [{"symbol": "A", "ev_ebitda": 12}], "target_ebitda": 80}),
+            ),
+        ] {
+            let result = execute_tool(dir.path(), tool, &input, false);
+            assert_eq!(result["ok"], true, "{tool}: {result}");
+            assert_eq!(result["data"]["source"], "aria-quant");
+            let provenance = &result["data"]["provenance"];
+            assert_eq!(provenance["method"], method);
+            assert_eq!(provenance["source"], "caller-supplied inputs");
+            assert_eq!(provenance["market_quote"], false);
+        }
+    }
+
+    #[test]
     fn solve_spatial_constraints_tool_runs_via_execute_tool() {
         let dir = tempfile::tempdir().unwrap();
         let res = execute_tool(

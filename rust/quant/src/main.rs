@@ -1,3 +1,4 @@
+mod agent_valuation;
 mod file_backtest;
 
 use aria_quant::{
@@ -296,6 +297,15 @@ fn main() {
             };
             let out = validate_point_in_time(&req);
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
+        }
+        "agent-dcf" | "agent-wacc" | "agent-peer-comps" => {
+            match agent_valuation::run(command, &raw_json) {
+                Ok(out) => println!("{out}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
         }
         "dcf" => {
             let req: DCFInput = match serde_json::from_str(&raw_json) {

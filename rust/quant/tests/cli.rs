@@ -57,3 +57,40 @@ fn cli_rejects_cross_timezone_future_information() {
     assert_eq!(body["passed"], false);
     assert_eq!(body["quality_status"], "rejected");
 }
+
+#[test]
+fn agent_valuation_errors_are_returned_without_a_success_body() {
+    use serde_json::json;
+    for (name, input, expected) in [
+        (
+            "agent-dcf",
+            json!({"base_fcf": 100, "wacc": 0.10}),
+            "growth_rates must be a non-empty array of decimals",
+        ),
+        (
+            "agent-dcf",
+            json!({"base_fcf": 100, "wacc": 0.10, "growth_rates": [0.05], "diluted_shares": 0}),
+            "DCF error: diluted_shares must be positive",
+        ),
+        (
+            "agent-wacc",
+            json!({"beta": 1.1}),
+            "risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers",
+        ),
+        (
+            "agent-peer-comps",
+            json!({"peers": []}),
+            "peers must be a non-empty array of objects",
+        ),
+    ] {
+        let out = invoke(name, input);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(String::from_utf8(out.stderr).unwrap().trim(), expected);
+    }
+    let out = invoke("agent-peer-comps", json!({"peers": [{"ev_ebitda": 9}]}));
+    assert!(!out.status.success());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(error.starts_with("Invalid PeerCompsInput JSON:"));
+    assert!(error.contains("symbol"));
+}

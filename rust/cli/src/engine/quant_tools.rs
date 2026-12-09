@@ -63,6 +63,14 @@ pub fn find_quant_binary() -> Option<PathBuf> {
 }
 
 pub fn run_native_quant_tool(subcommand: &str, payload: &Value) -> Result<Value, String> {
+    run_quant_tool_with_method(subcommand, subcommand, payload)
+}
+
+fn run_quant_tool_with_method(
+    subcommand: &str,
+    method: &str,
+    payload: &Value,
+) -> Result<Value, String> {
     let bin = find_quant_binary().ok_or_else(|| {
         "aria-quant binary not found; set ARIA_QUANT_BINARY or install aria-quant in PATH"
             .to_string()
@@ -97,7 +105,7 @@ pub fn run_native_quant_tool(subcommand: &str, payload: &Value) -> Result<Value,
         obj.entry("provenance".to_string()).or_insert_with(|| {
             json!({
                 "source": "caller-supplied inputs",
-                "method": subcommand,
+                "method": method,
                 "as_of": Value::Null,
                 "stale": false,
                 "verified": true,
@@ -314,34 +322,7 @@ pub fn execute_run_backtest(params: &Value) -> Result<Value, String> {
 }
 
 pub fn execute_dcf_valuation(params: &Value) -> Result<Value, String> {
-    let base_fcf = num(params, "base_fcf").ok_or("base_fcf and wacc are required numbers")?;
-    let wacc = num(params, "wacc").ok_or("base_fcf and wacc are required numbers")?;
-    let raw_rates = params
-        .get("growth_rates")
-        .and_then(Value::as_array)
-        .filter(|r| !r.is_empty())
-        .ok_or("growth_rates must be a non-empty array of decimals")?;
-    let mut rates = Vec::with_capacity(raw_rates.len());
-    for (i, item) in raw_rates.iter().enumerate() {
-        let v = item
-            .as_f64()
-            .ok_or_else(|| format!("growth_rates[{i}] must be numeric"))?;
-        rates.push(v);
-    }
-    let mut payload = json!({
-        "base_fcf": base_fcf,
-        "growth_rates": rates,
-        "wacc": wacc,
-        "terminal_growth": num(params, "terminal_growth").unwrap_or(0.025),
-        "net_debt": num(params, "net_debt").unwrap_or(0.0),
-        "diluted_shares": num(params, "diluted_shares").unwrap_or(1.0),
-    });
-    if let Some(price) = num(params, "current_price").filter(|v| *v > 0.0) {
-        payload["current_price"] = json!(price);
-    }
-    let mut data = run_native_quant_tool("dcf", &payload)?;
-    data["source"] = json!("aria-quant");
-    Ok(data)
+    run_quant_tool_with_method("agent-dcf", "dcf", params)
 }
 
 pub fn execute_risk_metrics(params: &Value) -> Result<Value, String> {
@@ -381,59 +362,11 @@ pub fn execute_risk_metrics(params: &Value) -> Result<Value, String> {
 }
 
 pub fn execute_wacc_valuation(params: &Value) -> Result<Value, String> {
-    let rf = num(params, "risk_free_rate")
-        .ok_or("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers")?;
-    let beta = num(params, "beta")
-        .ok_or("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers")?;
-    let erp = num(params, "equity_risk_premium")
-        .ok_or("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers")?;
-    let kd = num(params, "cost_of_debt")
-        .ok_or("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers")?;
-    let tax = num(params, "tax_rate")
-        .ok_or("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers")?;
-    let eq = num(params, "equity_value")
-        .ok_or("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers")?;
-    let debt = num(params, "debt_value").unwrap_or(0.0);
-
-    let mut data = run_native_quant_tool(
-        "wacc",
-        &json!({
-            "risk_free_rate": rf,
-            "beta": beta,
-            "equity_risk_premium": erp,
-            "cost_of_debt": kd,
-            "tax_rate": tax,
-            "equity_value": eq,
-            "debt_value": debt,
-        }),
-    )?;
-    data["source"] = json!("aria-quant");
-    Ok(data)
+    run_quant_tool_with_method("agent-wacc", "wacc", params)
 }
 
 pub fn execute_peer_comps(params: &Value) -> Result<Value, String> {
-    let peers = params
-        .get("peers")
-        .and_then(Value::as_array)
-        .filter(|p| !p.is_empty())
-        .ok_or("peers must be a non-empty array of objects")?;
-    let mut payload = json!({
-        "peers": peers,
-        "net_debt": num(params, "net_debt").unwrap_or(0.0),
-        "diluted_shares": num(params, "diluted_shares").filter(|v| *v > 0.0).unwrap_or(1.0),
-    });
-    if let Some(v) = num(params, "target_ebitda") {
-        payload["target_ebitda"] = json!(v);
-    }
-    if let Some(v) = num(params, "target_net_income") {
-        payload["target_net_income"] = json!(v);
-    }
-    if let Some(v) = num(params, "target_revenue") {
-        payload["target_revenue"] = json!(v);
-    }
-    let mut data = run_native_quant_tool("peer-comps", &payload)?;
-    data["source"] = json!("aria-quant");
-    Ok(data)
+    run_quant_tool_with_method("agent-peer-comps", "peer-comps", params)
 }
 
 pub fn tool_schemas() -> Vec<Value> {
@@ -566,9 +499,6 @@ mod tests {
         assert!(execute_price_option(&json!({"s": 0.0, "k": 100.0, "t": 1.0})).is_err());
         assert!(execute_optimize_portfolio(&json!({"assets": ["A"], "returns": []})).is_err());
         assert!(execute_run_backtest(&json!({"bars": []})).is_err());
-        assert!(execute_dcf_valuation(&json!({"base_fcf": 100.0, "wacc": 0.1})).is_err());
         assert!(execute_risk_metrics(&json!({})).is_err());
-        assert!(execute_wacc_valuation(&json!({"beta": 1.1})).is_err());
-        assert!(execute_peer_comps(&json!({"peers": []})).is_err());
     }
 }

@@ -316,49 +316,7 @@ func runBacktestTool(ctx context.Context, params map[string]any) toolResult {
 }
 
 func dcfValuationTool(ctx context.Context, params map[string]any) toolResult {
-	baseFCF, okFCF := num(params, "base_fcf")
-	wacc, okWacc := num(params, "wacc")
-	if !okFCF || !okWacc {
-		return failed(errors.New("base_fcf and wacc are required numbers"))
-	}
-	rawRates, okRates := params["growth_rates"].([]any)
-	if !okRates || len(rawRates) == 0 {
-		return failed(errors.New("growth_rates must be a non-empty array of decimals"))
-	}
-	rates := make([]float64, 0, len(rawRates))
-	for i, item := range rawRates {
-		v, ok := numVal(item)
-		if !ok {
-			return failed(fmt.Errorf("growth_rates[%d] must be numeric", i))
-		}
-		rates = append(rates, v)
-	}
-	tg := 0.025
-	if v, ok := num(params, "terminal_growth"); ok {
-		tg = v
-	}
-	netDebt, _ := num(params, "net_debt")
-	shares := 1.0
-	if v, ok := num(params, "diluted_shares"); ok {
-		shares = v
-	}
-	payload := map[string]any{
-		"base_fcf":        baseFCF,
-		"growth_rates":    rates,
-		"wacc":            wacc,
-		"terminal_growth": tg,
-		"net_debt":        netDebt,
-		"diluted_shares":  shares,
-	}
-	if v, ok := num(params, "current_price"); ok && v > 0 {
-		payload["current_price"] = v
-	}
-	data, err := runNativeQuantTool(ctx, "dcf", payload)
-	if err != nil {
-		return failed(err)
-	}
-	data["source"] = "aria-quant"
-	return toolResult{Success: true, Data: data}
+	return runValuationAgentTool(ctx, "dcf", params)
 }
 
 func riskMetricsTool(ctx context.Context, params map[string]any) toolResult {
@@ -401,61 +359,19 @@ func riskMetricsTool(ctx context.Context, params map[string]any) toolResult {
 }
 
 func waccValuationTool(ctx context.Context, params map[string]any) toolResult {
-	rf, okRF := num(params, "risk_free_rate")
-	beta, okBeta := num(params, "beta")
-	erp, okERP := num(params, "equity_risk_premium")
-	kd, okKD := num(params, "cost_of_debt")
-	tax, okTax := num(params, "tax_rate")
-	eq, okEq := num(params, "equity_value")
-	debt, _ := num(params, "debt_value")
-	if !okRF || !okBeta || !okERP || !okKD || !okTax || !okEq {
-		return failed(errors.New("risk_free_rate, beta, equity_risk_premium, cost_of_debt, tax_rate, and equity_value are required numbers"))
-	}
-	data, err := runNativeQuantTool(ctx, "wacc", map[string]any{
-		"risk_free_rate":      rf,
-		"beta":                beta,
-		"equity_risk_premium": erp,
-		"cost_of_debt":        kd,
-		"tax_rate":            tax,
-		"equity_value":        eq,
-		"debt_value":          debt,
-	})
-	if err != nil {
-		return failed(err)
-	}
-	data["source"] = "aria-quant"
-	return toolResult{Success: true, Data: data}
+	return runValuationAgentTool(ctx, "wacc", params)
 }
 
 func peerCompsTool(ctx context.Context, params map[string]any) toolResult {
-	rawPeers, ok := params["peers"].([]any)
-	if !ok || len(rawPeers) == 0 {
-		return failed(errors.New("peers must be a non-empty array of objects"))
-	}
-	netDebt, _ := num(params, "net_debt")
-	shares := 1.0
-	if v, ok := num(params, "diluted_shares"); ok && v > 0 {
-		shares = v
-	}
-	payload := map[string]any{
-		"peers":          rawPeers,
-		"net_debt":       netDebt,
-		"diluted_shares": shares,
-	}
-	if v, ok := num(params, "target_ebitda"); ok {
-		payload["target_ebitda"] = v
-	}
-	if v, ok := num(params, "target_net_income"); ok {
-		payload["target_net_income"] = v
-	}
-	if v, ok := num(params, "target_revenue"); ok {
-		payload["target_revenue"] = v
-	}
-	data, err := runNativeQuantTool(ctx, "peer-comps", payload)
+	return runValuationAgentTool(ctx, "peer-comps", params)
+}
+
+// The Rust agent entry point owns validation, defaults, and the result.
+func runValuationAgentTool(ctx context.Context, method string, params map[string]any) toolResult {
+	data, err := runNativeQuantTool(ctx, "agent-"+method, params)
 	if err != nil {
 		return failed(err)
 	}
-	data["source"] = "aria-quant"
 	return toolResult{Success: true, Data: data}
 }
 

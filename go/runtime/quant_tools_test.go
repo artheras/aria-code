@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 )
@@ -174,29 +175,56 @@ func TestNativeQuantBridgeContract(t *testing.T) {
 		t.Fatalf("expected riskMetricsTool aria-quant bridge, got %#v", rmRes)
 	}
 
-	dcfRes := dcfValuationTool(context.Background(), map[string]any{
-		"base_fcf": 100.0, "wacc": 0.10, "growth_rates": []any{0.10, 0.08, 0.06},
-	})
-	if !dcfRes.Success || dcfRes.Data["source"] != "aria-quant" {
-		t.Fatalf("expected dcfValuationTool aria-quant bridge, got %#v", dcfRes)
-	}
+}
 
-	waccRes := waccValuationTool(context.Background(), map[string]any{
-		"risk_free_rate": 0.04, "beta": 1.2, "equity_risk_premium": 0.05,
-		"cost_of_debt": 0.06, "tax_rate": 0.25, "equity_value": 800.0, "debt_value": 200.0,
-	})
-	if !waccRes.Success || waccRes.Data["source"] != "aria-quant" {
-		t.Fatalf("expected waccValuationTool aria-quant bridge, got %#v", waccRes)
+func TestValuationAgentToolsUseRustContract(t *testing.T) {
+	if findQuantBinary() == "" {
+		t.Skip("aria-quant is not built")
 	}
-
-	pcRes := peerCompsTool(context.Background(), map[string]any{
-		"peers": []any{
-			map[string]any{"symbol": "A", "ev_ebitda": 10.0, "pe": 18.0},
-			map[string]any{"symbol": "B", "ev_ebitda": 14.0, "pe": 22.0},
+	ctx := context.Background()
+	tests := []struct {
+		name   string
+		run    func(context.Context, map[string]any) toolResult
+		input  map[string]any
+		direct map[string]any
+		bad    map[string]any
+		err    string
+	}{
+		{
+			"dcf", dcfValuationTool,
+			map[string]any{"base_fcf": 100.0, "wacc": 0.1, "growth_rates": []any{0.1, 0.08, 0.06}, "current_price": -1.0},
+			map[string]any{"base_fcf": 100.0, "wacc": 0.1, "growth_rates": []any{0.1, 0.08, 0.06}, "terminal_growth": 0.025, "diluted_shares": 1.0},
+			map[string]any{"base_fcf": 100.0, "wacc": 0.1, "growth_rates": []any{0.1, "0.08"}},
+			"growth_rates[1] must be numeric",
 		},
-		"target_ebitda": 50.0,
-	})
-	if !pcRes.Success || pcRes.Data["source"] != "aria-quant" {
-		t.Fatalf("expected peerCompsTool aria-quant bridge, got %#v", pcRes)
+		{
+			"wacc", waccValuationTool,
+			map[string]any{"risk_free_rate": 0.04, "beta": 1.2, "equity_risk_premium": 0.05, "cost_of_debt": 0.06, "tax_rate": 0.25, "equity_value": 800.0},
+			map[string]any{"risk_free_rate": 0.04, "beta": 1.2, "equity_risk_premium": 0.05, "cost_of_debt": 0.06, "tax_rate": 0.25, "equity_value": 800.0, "debt_value": 0.0},
+			map[string]any{"risk_free_rate": 0.04, "beta": 1.2, "equity_risk_premium": 0.05, "cost_of_debt": 0.06, "tax_rate": 1.25, "equity_value": 800.0},
+			"WACC error: tax_rate must be in [0, 1]",
+		},
+		{
+			"peer-comps", peerCompsTool,
+			map[string]any{"peers": []any{map[string]any{"symbol": "A", "ev_ebitda": 12.0}}, "target_ebitda": 80.0, "diluted_shares": -1.0},
+			map[string]any{"peers": []any{map[string]any{"symbol": "A", "ev_ebitda": 12.0}}, "target_ebitda": 80.0, "diluted_shares": 1.0},
+			map[string]any{"peers": []any{}},
+			"peers must be a non-empty array of objects",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			want, err := runNativeQuantTool(ctx, tc.name, tc.direct)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want["source"] = "aria-quant"
+			if got := tc.run(ctx, tc.input); !got.Success || !reflect.DeepEqual(got.Data, want) {
+				t.Fatalf("agent valuation %#v does not match direct result %#v", got, want)
+			}
+			if got := tc.run(ctx, tc.bad); got.Success || got.Error != tc.err {
+				t.Fatalf("expected %q, got %#v", tc.err, got)
+			}
+		})
 	}
 }
