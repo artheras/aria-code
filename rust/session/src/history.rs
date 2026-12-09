@@ -336,6 +336,46 @@ pub fn handle_request(raw: &str) -> Result<String, String> {
         )?;
         return bounded_reply(json!({"schema_version":4,"plan":plan}));
     }
+    if schema == 5 {
+        // Startup restore validates the saved envelope before planning any
+        // provider history. The caller has already authorized/read the file.
+        let id = text(&value["session_id"]);
+        if !id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) {
+            return Err("invalid session ID".into());
+        }
+        let snapshot = crate::SessionSnapshot::from_value(value["snapshot"].clone(), id)
+            .map_err(|_| "invalid session snapshot")?;
+        let snapshot = snapshot.into_value();
+        let messages = snapshot["messages"]
+            .as_array()
+            .ok_or("invalid session snapshot")?;
+        for message in messages {
+            if !matches!(
+                message.get("role").and_then(Value::as_str),
+                Some("user" | "assistant" | "system" | "tool" | "function")
+            ) {
+                return Err("invalid message role".into());
+            }
+        }
+        let contents = if let Some(cached) = value.get("provider_contents") {
+            // SDK normalization still happens in the caller. JSON null is how
+            // Go represents the existing empty nil cache.
+            if cached.is_null() {
+                Vec::new()
+            } else {
+                provider_contents(cached.as_array().ok_or("invalid native provider history")?)?
+            }
+        } else {
+            let prefix = text(&value["id_prefix"]);
+            let mut sequence = 0u64;
+            legacy_contents(messages, || {
+                super::validate_id(prefix)?;
+                sequence += 1;
+                Ok(format!("{prefix}_{sequence}"))
+            })?
+        };
+        return bounded_reply(json!({"schema_version":5,"contents":contents}));
+    }
     let contents = match schema {
         1 => {
             let messages = value["messages"]

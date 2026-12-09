@@ -2583,6 +2583,8 @@ fn main() {
         parse(vec!["model-select".into()])
     } else if args == [OsString::from("--host-spatial-solve-v1")] {
         parse(vec!["physical".into(), "solve".into()])
+    } else if args == [OsString::from("--host-session-restore-v1")] {
+        parse(vec!["session-history".into()])
     } else if formal {
         frontend::options(
             args,

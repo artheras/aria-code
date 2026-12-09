@@ -333,3 +333,131 @@ def test_packaged_exec_uses_rust_for_the_spatial_tool(stream):
     assert result["data"]["min_clearance_m"] == 0.4
     assert result["data"]["pairs"][0]["center_distance_m"] == 0.5
     assert not list(project.iterdir())
+
+
+@pytest.mark.parametrize("paired", [False, True], ids=["compatibility-host", "rust-startup-restore"])
+def test_app_startup_resume_then_cancel_and_decline(stream, paired):
+    project, state, _, call = stream
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    if not native:
+        pytest.skip("Build the Rust history converter first")
+    session_dir = state / "sessions"
+    session_dir.mkdir(exist_ok=True)
+    original = [{"role": "user", "content": "saved startup evidence"}]
+    path = session_dir / "resumeme.json"
+    path.write_text(json.dumps({"id": "resumeme", "messages": original, "metadata": {"future": "kept"}}),
+                    encoding="utf-8")
+    runtime = os.environ["ARIA_GO_RUNTIME_BINARY"]
+    env = dict(call.env, ARIA_NATIVE_BINARY=native)
+    env.pop("ARIA_HOST_SESSION_RESTORE", None)
+    if paired:
+        env.update(ARIA_RUNTIME=runtime, ARIA_HOST_SESSION_RESTORE=str(state / "undesired-helper"))
+        argv = [native, "-C", str(project), "chat", "--jsonl", "--resume", "resumeme"]
+    else:
+        argv = [runtime, "app", "--resume=resumeme"]
+    process = subprocess.Popen(
+        argv, cwd=project, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, encoding="utf-8",
+    )
+    events = queue.Queue()
+
+    def read():
+        for line in process.stdout:
+            events.put(json.loads(line))
+        events.put(None)
+
+    def send(kind, **payload):
+        process.stdin.write(json.dumps({"type": kind, "protocol": 1, **payload}) + "\n")
+        process.stdin.flush()
+
+    def until(kind):
+        while True:
+            event = events.get(timeout=20)
+            if event is None:
+                raise AssertionError(f"app closed waiting for {kind}: {process.stderr.read()}")
+            assert event["type"] not in ("protocol.error", "session.failed"), event
+            if event["type"] == kind:
+                return event
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        if not paired:
+            process.stdin.write("\n")
+            process.stdin.flush()
+        assert until("session.ready")["messages"] == original
+
+        send("turn.submit", turn_id="cancel-me", text="write note.txt")
+        assert until("approval.requested")["turn_id"] == "cancel-me"
+        send("turn.cancel", turn_id="cancel-me")
+        assert until("turn.completed")["status"] == "cancelled"
+        until("session.state")
+        assert not (project / "note.txt").exists()
+
+        send("turn.submit", turn_id="decline-me", text="write note.txt")
+        menu = until("approval.requested")
+        send("dialog.respond", turn_id="decline-me", request_id=menu["request_id"], choice=2)
+        followup = until("input.requested")
+        send("dialog.respond", turn_id="decline-me", request_id=followup["request_id"], text="No file changes.")
+        assert until("turn.completed")["turn_id"] == "decline-me"
+        until("session.state")
+        assert not (project / "note.txt").exists()
+        send("shutdown")
+        until("session.closed")
+        assert process.wait(timeout=10) == 0
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["messages"][0] == original[0]
+        assert saved["metadata"]["future"] == "kept"
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+
+
+def test_paired_restore_does_not_fall_back_after_helper_failure(stream):
+    project, state, _, call = stream
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    if not native:
+        pytest.skip("Build the paired Rust frontend first")
+    session_dir = state / "sessions"
+    session_dir.mkdir(exist_ok=True)
+    config = state / "config.json"
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    settings["last_session_id"] = "saved"
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    saved = session_dir / "saved.json"
+    saved.write_text(json.dumps({"id": "saved", "messages": [{"role": "user", "content": "prior work"}]}),
+                     encoding="utf-8")
+    runtime = os.environ["ARIA_GO_RUNTIME_BINARY"]
+    env = dict(call.env, ARIA_RUNTIME=runtime, ARIA_NATIVE_BINARY=native,
+               ARIA_HOST_SESSION_RESTORE=str(state / "undesired-helper"))
+    before = saved.read_bytes(), config.read_bytes()
+    failure = subprocess.run([runtime, "app", "--resume=saved"], cwd=project, env=env, input="\n",
+                             capture_output=True, text=True, encoding="utf-8", timeout=25)
+    assert failure.returncode != 0
+    assert any(json.loads(line)["type"] == "session.failed" for line in failure.stdout.splitlines())
+    assert (saved.read_bytes(), config.read_bytes()) == before
+
+
+def test_paired_restore_invalid_session_keeps_local_config_and_files(stream):
+    project, state, requests, call = stream
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    if not native:
+        pytest.skip("Build the paired Rust frontend first")
+    config = state / "config.json"
+    (state / "sessions").mkdir()
+    invalid = state / "sessions" / "saved.json"
+    invalid.write_text(json.dumps({"id": "saved", "messages": [{"role": "not-a-role", "content": "keep"}]}),
+                       encoding="utf-8")
+    before = invalid.read_bytes(), config.read_bytes()
+    runtime = os.environ["ARIA_GO_RUNTIME_BINARY"]
+    env = dict(call.env, ARIA_NATIVE_BINARY=native, ARIA_HOST_SESSION_RESTORE=os.path.abspath(native))
+    result = subprocess.run([runtime, "app", "--resume=saved", "--local", "--model=ollama/user:tag",
+                             "--url=http://127.0.0.1:12193"], cwd=project, env=env, input="\n",
+                            capture_output=True, text=True, encoding="utf-8", timeout=25)
+    assert result.returncode != 0
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert events[0]["type"] == "session.failed"
+    assert "invalid message role" in events[0]["error"]
+    assert (invalid.read_bytes(), config.read_bytes()) == before
+    assert list((state / "sessions").iterdir()) == [invalid]
+    assert not requests
