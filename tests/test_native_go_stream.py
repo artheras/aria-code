@@ -2,6 +2,8 @@
 import json
 import os
 import queue
+from pathlib import Path
+import shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socketserver
 import struct
@@ -335,6 +337,132 @@ def test_packaged_exec_applies_rust_local_route_before_network(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize(("tool", "arguments", "error"), [
+    ("price_option", {"s": 100, "k": 100, "t": 1, "r": 0.05}, None),
+    ("run_backtest", {"bars": [{"close": 100, "signal": 1}, {"close": 110, "signal": 0}]}, None),
+    ("price_option", {"s": 100, "k": 100, "t": 1, "is_call": "no"}, "is_call must be a boolean"),
+], ids=["option", "backtest", "tool-error"])
+def test_packaged_local_quant_tool_round_trip(tmp_path, tool, arguments, error):
+    # This fixture exercises the OpenAI-compatible protocol, not model quality.
+    required = ("ARIA_NATIVE_BINARY", "ARIA_GO_RUNTIME_BINARY", "ARIA_QUANT_BINARY")
+    if not all(os.environ.get(key) for key in required):
+        pytest.skip("Build the Rust launcher, Go runtime and quant companion first")
+    suffix = ".exe" if os.name == "nt" else ""
+    bundle = tmp_path / "installed Aria"
+    internal = bundle / "_internal"
+    internal.mkdir(parents=True)
+    launcher = bundle / ("aria-code-bin" + suffix)
+    for env_key, target in zip(required, (
+        launcher, bundle / ("aria-runtime" + suffix), internal / ("aria-quant" + suffix)
+    )):
+        shutil.copy2(Path(os.environ[env_key]).resolve(strict=True), target)
+    project = tmp_path / "workspace"
+    project.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+    # Intentionally configure a cloud default; --local must win before any request.
+    (state / "config.json").write_text(json.dumps({
+        "local_provider": "openai", "model": "openai/cloud", "base_url": "https://example.invalid/v1",
+    }), encoding="utf-8")
+
+    model = "research/local-quant:Q4"
+    call_id = "quant-case-1"
+    requests = []
+    completions = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, body, content_type):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            requests.append(("GET", self.path))
+            self.reply(json.dumps({"data": [{"id": model}]}).encode(), "application/json")
+
+        def do_POST(self):
+            requests.append(("POST", self.path))
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            completions.append(body)
+            if len(completions) == 1:
+                raw = json.dumps(arguments)
+                cut = len(raw) // 2
+                deltas = [
+                    ({"tool_calls": [{"index": 0, "id": call_id, "type": "function",
+                                      "function": {"name": tool, "arguments": raw[:cut]}}]}, None),
+                    ({"tool_calls": [{"index": 0, "function": {"arguments": raw[cut:]}}]}, "tool_calls"),
+                ]
+            else:
+                deltas = [({"content": "LOCAL_QUANT_DONE"}, "stop")]
+            payload = "".join("data: " + json.dumps({
+                "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+            }) + "\n\n" for delta, reason in deltas)
+            self.reply((payload + "data: [DONE]\n\n").encode(), "text/event-stream")
+
+    # There is no quant binary on PATH and no override. The installed launcher
+    # must find the adjacent Go runtime and it must find the bundled quant helper.
+    empty_path = tmp_path / "empty PATH"
+    empty_path.mkdir()
+    env = dict(os.environ, PATH=str(empty_path), ARIA_HOME=str(state), ARIA_OFFLINE="1",
+               HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1",
+               NO_PROXY="", no_proxy="")
+    for key in (*required, "ARIA_RUNTIME", "ARIA_HOST_MODEL_POLICY"):
+        env.pop(key, None)
+    server = LocalServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        result = subprocess.run(
+            [str(launcher), "-C", str(project), "exec", "--jsonl", "Do a local quant check.",
+             "--", "--local", "--url", f"http://127.0.0.1:{server.server_port}/v1", "--model", "local/" + model],
+            cwd=project, env=env, capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    tools = [e for e in events if e["type"] == "tool.completed"]
+    assert [(e["tool"], e["success"]) for e in tools] == [(tool, error is None)], events
+    assert not any(e["type"] in {"approval.requested", "input.requested", "protocol.error"} for e in events)
+    assert events[-1]["type"] == "turn.completed"
+    final = events[-1]["response"]
+    assert final.splitlines()[0] == "LOCAL_QUANT_DONE"
+    if not error:
+        assert f"aria-quant ({tool}) | verified | not a market quote" in final
+    else:
+        assert "Sources you can check" not in final
+    assert ("GET", "/v1/models") in requests
+    assert [path for method, path in requests if method == "POST"] == ["/v1/chat/completions"] * 2
+    first, second = completions
+    assert first["model"] == second["model"] == model
+    assert tool in {t["function"]["name"] for t in first["tools"]}
+    assistant, response = second["messages"][-2:]
+    assert assistant["role"] == "assistant"
+    assert assistant["tool_calls"][0]["id"] == response["tool_call_id"] == call_id
+    assert json.loads(assistant["tool_calls"][0]["function"]["arguments"]) == arguments
+    assert response["role"] == "tool"
+    output = json.loads(response["content"])
+    if error:
+        assert output == {"success": False, "error": error}
+    else:
+        assert output["success"] is True
+        data = output["data"]
+        assert data["source"] == "aria-quant"
+        if tool == "price_option":
+            assert data["greeks"]["price"] == pytest.approx(10.4506, abs=0.001)
+        else:
+            assert data["total_return_pct"] > 0 and data["total_trades"] == 2
+            assert len(data["recent_trades"]) == 2
+    assert not list(project.iterdir())
 
 def test_packaged_exec_uses_rust_for_the_spatial_tool(stream):
     project, _, requests, call = stream
