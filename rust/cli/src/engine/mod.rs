@@ -32,6 +32,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod mcp_serve;
 pub mod media_transcribe;
+pub mod media_video;
 pub mod memory;
 pub mod network;
 pub mod oauth_callback;

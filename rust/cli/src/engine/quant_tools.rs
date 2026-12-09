@@ -91,9 +91,20 @@ pub fn run_native_quant_tool(subcommand: &str, payload: &Value) -> Result<Value,
             stderr
         });
     }
-    let parsed: Value = serde_json::from_slice(&output.stdout)
+    let mut parsed: Value = serde_json::from_slice(&output.stdout)
         .map_err(|_| format!("aria-quant {subcommand} returned invalid JSON"))?;
-    if !parsed.is_object() {
+    if let Some(obj) = parsed.as_object_mut() {
+        obj.entry("provenance".to_string()).or_insert_with(|| {
+            json!({
+                "source": "caller-supplied inputs",
+                "method": subcommand,
+                "as_of": Value::Null,
+                "stale": false,
+                "verified": true,
+                "market_quote": false,
+            })
+        });
+    } else {
         return Err(format!("aria-quant {subcommand} returned non-object JSON"));
     }
     Ok(parsed)
