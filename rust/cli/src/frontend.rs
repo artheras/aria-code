@@ -25,6 +25,7 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
     if args.first().is_some_and(|s| s == "code") {
         args.remove(0);
     }
+    let strict_local = args.iter().any(|arg| arg == "--local");
     let mut iter = args.into_iter();
     let mut interactive = terminal && env::var("ARIA_FRONTEND").as_deref() != Ok("python");
     while let Some(arg) = iter.next() {
@@ -42,8 +43,12 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
                 forwarded.push(arg)
             }
             "--resume" if inline.is_none() => forwarded.push("--resume-last".into()),
-            "--model" | "--url" | "--session" | "--banner" | "--allow-tools" | "--add-dir"
-            | "--read-dir" | "-C" | "--cd" => {
+            "--provider" if !strict_local => {
+                interactive = false;
+                break;
+            }
+            "--model" | "--provider" | "--url" | "--session" | "--banner" | "--allow-tools"
+            | "--add-dir" | "--read-dir" | "-C" | "--cd" => {
                 let value = if let Some(value) = inline {
                     OsString::from(value)
                 } else {

@@ -128,3 +128,52 @@ func TestStrictLocalSessionDoesNotPersistRestrictionOrUseSavedFallback(t *testin
 		t.Fatalf("unexpected persisted settings: %v, %v", saved, err)
 	}
 }
+
+func TestHostedRustLocalPolicySelectsExactTagAndEndpoint(t *testing.T) {
+	host := findGraphNativeBinary()
+	if host == "" {
+		t.Skip("the native Go CI workflow builds aria-native")
+	}
+	absolute, err := filepath.Abs(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARIA_HOST_MODEL_POLICY", absolute)
+	req := appOptions{provider: "", model: "ollama/MyTeam/custom:Q4", url: "localhost:19022/v1/"}
+	reply, err := hostedLocalModelPolicy("openai", req)
+	if err != nil || reply == nil || reply.Provider != "ollama" || reply.Model != "MyTeam/custom:Q4" ||
+		reply.Endpoint != "http://localhost:19022" {
+		t.Fatalf("unexpected local resolution: %+v, %v", reply, err)
+	}
+	reply, err = hostedLocalModelPolicy("ollama", appOptions{
+		model: "lmstudio/vendor/model", url: "http://[::1]:1234/custom/v1/",
+	})
+	if err != nil || reply == nil || reply.Provider != "lmstudio" || reply.Model != "vendor/model" ||
+		reply.Endpoint != "http://[::1]:1234/custom/v1" {
+		t.Fatalf("unexpected compatible route: %+v, %v", reply, err)
+	}
+	for _, bad := range []appOptions{
+		{model: "openai/gpt"},
+		{provider: "openai", model: "ollama/qa"},
+		{model: "ollama/test", url: "http://192.0.2.1:19022"},
+		{model: "ollama/test", url: "http://localhost:19022/api/chat"},
+	} {
+		cfg := config{"local_provider": "openai", "model": "saved/cloud"}
+		bad.local = true
+		if err := applyRuntimeOptionOverrides(cfg, bad); err == nil {
+			t.Fatalf("a refused route was accepted: %+v", bad)
+		}
+		if got := cfg.text("model", ""); got != "saved/cloud" {
+			t.Fatalf("a failed policy mutated the saved input: %s", got)
+		}
+	}
+}
+
+func TestHostedRustLocalPolicyUnavailabilityFailsClosed(t *testing.T) {
+	t.Setenv("ARIA_HOST_MODEL_POLICY", filepath.Join(t.TempDir(), "missing-aria-native"))
+	cfg := config{}
+	err := applyRuntimeOptionOverrides(cfg, appOptions{local: true, model: "ollama/valid:tag"})
+	if err == nil || !strings.Contains(err.Error(), "Rust host") {
+		t.Fatalf("unavailable Rust host did not fail closed: %v", err)
+	}
+}

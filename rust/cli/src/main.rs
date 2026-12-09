@@ -4,6 +4,7 @@ mod contract;
 mod diagnostics;
 mod engine;
 mod frontend;
+mod local_model;
 mod model_select;
 mod render;
 mod review_gate;
@@ -2578,7 +2579,9 @@ fn main() {
         println!("aria-code {}", env!("ARIA_PRODUCT_VERSION"));
         return;
     }
-    let options = if formal {
+    let options = if args == [OsString::from("--host-model-route-v1")] {
+        parse(vec!["model-select".into()])
+    } else if formal {
         frontend::options(
             args,
             std::io::stdin().is_terminal() && std::io::stdout().is_terminal(),
@@ -2724,6 +2727,17 @@ mod tests {
             other => panic!("wrong mode: {other:?}"),
         }
         assert_eq!(opts.timeout, Duration::from_secs(900));
+    }
+
+    #[test]
+    fn native_exec_accepts_an_explicit_provider_only_in_local_mode() {
+        assert!(options(&["exec", "hello", "--provider=ollama"]).is_err());
+        for args in [
+            vec!["exec", "hello", "--provider=ollama", "--local"],
+            vec!["chat", "--local", "--provider=ollama"],
+        ] {
+            assert!(options(&args).is_ok(), "{args:?}");
+        }
     }
 
     #[test]

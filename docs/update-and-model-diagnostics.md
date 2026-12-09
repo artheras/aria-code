@@ -116,6 +116,22 @@ Results apply to the exact server and tag in this terminal, expire after five
 minutes, and are not an assessment of coding quality. “Not passed” means the
 probe did not pass, not that the model can never use tools.
 
+## Shared local-route startup policy
+
+The native interactive shell and the packaged Go runtime use the same Rust
+policy for explicit provider prefixes, exact model IDs and explicit endpoint
+overrides. For Ollama, a local URL may be the origin or end in `/v1`; both
+resolve to the same local server and port. Keep the full tag, including its
+namespace and letter case. To use a downloaded model with a cloud-looking
+name, qualify it with the actual local provider, such as
+`ollama/openai/gpt-oss:20b`.
+
+The native interactive shell still supports only Ollama. Go retains its other
+local adapters and versioned API paths. Model listing and API transport stay
+in their respective runtime; Go retains local-only compatibility for older
+launchers that do not provide the Rust policy helper. A helper refusal is a
+failure, not a reason to retry against a different model or provider.
+
 ## Go-backed local model execution
 
 Downloading a model file is not enough for Aria to use it. Start the model in

@@ -158,8 +158,20 @@ pub fn run(
         let stored_model = std::env::var("ARIA_MODEL")
             .ok()
             .filter(|s| !s.trim().is_empty());
-        let explicit =
-            native_start_model(opts.model.as_deref(), stored_model.as_deref(), opts.local)?;
+        let explicit = if opts.local && opts.provider.is_some() {
+            let (_, model) = crate::local_model::explicit_selection(
+                opts.provider.as_deref().unwrap_or(""),
+                opts.model.as_deref().unwrap_or(""),
+                true,
+            )?;
+            if model.is_empty() {
+                native_start_model(None, stored_model.as_deref(), true)?
+            } else {
+                Some(model)
+            }
+        } else {
+            native_start_model(opts.model.as_deref(), stored_model.as_deref(), opts.local)?
+        };
         let probe = crate::engine::ollama::probe_ollama(&base, Duration::from_secs(2));
         let selected = if opts.local {
             choose_local_ollama_model(explicit.as_deref(), opts.model.is_some(), &probe)?
@@ -1173,6 +1185,7 @@ struct NativeCliExtras {
     read_dirs: Vec<std::path::PathBuf>,
     resume: Option<Option<String>>,
     local: bool,
+    provider: Option<String>,
     model: Option<String>,
     url: Option<String>,
 }
@@ -1257,12 +1270,13 @@ fn native_start_model(
     local: bool,
 ) -> Result<Option<String>, String> {
     if let Some(explicit) = explicit {
-        let (provider, model) = split_model_selection(explicit);
+        if local {
+            let (_, model) = crate::local_model::explicit_selection("", explicit, true)?;
+            return Ok(Some(model));
+        }
+        let (provider, _) = split_model_selection(explicit);
         if let Some(provider) = provider {
             validate_native_model_provider(&provider, local)?;
-            if local {
-                return Ok(Some(model));
-            }
         }
         return Ok(Some(explicit.to_owned()));
     }
@@ -1310,6 +1324,18 @@ fn parse_native_cli_extras(args: &[OsString]) -> NativeCliExtras {
     let mut options = NativeCliExtras::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
+        if let Some((flag, value)) = arg.to_str().and_then(|raw| raw.split_once('=')) {
+            let slot = match flag {
+                "--model" => Some(&mut options.model),
+                "--provider" => Some(&mut options.provider),
+                "--url" => Some(&mut options.url),
+                _ => None,
+            };
+            if let Some(slot) = slot {
+                *slot = Some(value.trim().to_owned());
+                continue;
+            }
+        }
         match arg.to_str() {
             Some("--add-dir") => {
                 if let Some(dir) = iter.next() {
@@ -1328,14 +1354,14 @@ fn parse_native_cli_extras(args: &[OsString]) -> NativeCliExtras {
                 }
             }
             Some("--local") => options.local = true,
-            Some(flag @ ("--model" | "--url")) => {
+            Some(flag @ ("--model" | "--provider" | "--url")) => {
                 if let Some(value) = iter.next().and_then(|s| s.to_str()) {
                     let value = value.trim();
                     if !value.is_empty() {
-                        let slot = if flag == "--model" {
-                            &mut options.model
-                        } else {
-                            &mut options.url
+                        let slot = match flag {
+                            "--model" => &mut options.model,
+                            "--provider" => &mut options.provider,
+                            _ => &mut options.url,
                         };
                         *slot = Some(value.to_owned());
                     }
@@ -1955,7 +1981,23 @@ fn try_dispatch_native_turn(
                 }));
             }
             NativeRoute::ModelList(target) => {
-                let selection = target.as_deref().map(split_model_selection);
+                let selection = match target.as_deref() {
+                    Some(raw) if local_only && !model_provider_word(raw) => {
+                        match crate::local_model::explicit_selection("", raw, true) {
+                            Ok((provider, model)) => {
+                                Some(((!provider.is_empty()).then_some(provider), model))
+                            }
+                            Err(error) => {
+                                let _ = tx.send(
+                                    json!({"protocol":1, "type":"answer.delta", "text":error}),
+                                );
+                                let _ = tx.send(json!({"protocol":1, "type":"turn.completed", "status":"failed"}));
+                                return;
+                            }
+                        }
+                    }
+                    raw => raw.map(split_model_selection),
+                };
                 let provider_name = selection.as_ref().and_then(|(provider, model)| {
                     provider
                         .as_deref()
@@ -4676,7 +4718,11 @@ mod tests {
             let model = format!("{provider}/vendor/model");
             for strict in [true, false] {
                 let error = native_start_model(Some(&model), None, strict).unwrap_err();
-                assert!(error.contains("Go-backed"));
+                if strict && provider == "openai-compatible" {
+                    assert!(error.contains("--local"));
+                } else {
+                    assert!(error.contains("Go-backed"));
+                }
                 assert!(validate_native_model_provider(provider, strict).is_err());
             }
         }

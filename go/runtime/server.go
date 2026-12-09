@@ -19,6 +19,7 @@ import (
 const maxMessage = 1 << 20
 
 type appOptions struct {
+	localPolicy                                           *localModelPolicyReply
 	root, workspace, model, provider, url, resume, banner string
 	readRoots, writeRoots, allowedTools                   []string
 	resumeLast, noBanner, skipPermissions                 bool
@@ -90,6 +91,14 @@ func newServer(options appOptions, out io.Writer) (*server, error) {
 	}
 	var savedOptions config
 	if options.local {
+		policy, err := hostedLocalModelPolicy(cfg.text("local_provider", ""), options)
+		if err != nil {
+			return nil, err
+		}
+		options.localPolicy = policy
+		if policy != nil {
+			options.url = policy.Endpoint
+		}
 		savedOptions = config{}
 		for k, v := range cfg {
 			savedOptions[k] = v

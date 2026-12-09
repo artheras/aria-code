@@ -87,6 +87,34 @@ pub fn handle_model_select_cli(raw: &str) -> Result<String, String> {
         serde_json::from_str(raw).map_err(|e| format!("Invalid model-select JSON: {e}"))?;
     let op = req.get("op").and_then(|v| v.as_str()).unwrap_or("");
     let out = match op {
+        "resolve_local_route_v1" => {
+            let get = |key: &str| req[key].as_str().unwrap_or("");
+            let route = (|| {
+                let (explicit, model) =
+                    crate::local_model::explicit_selection(get("provider"), get("model"), false)?;
+                let saved = get("saved_provider").trim().to_ascii_lowercase();
+                let provider = if !explicit.is_empty() {
+                    explicit
+                } else if crate::local_model::is_local_provider(&saved) {
+                    saved
+                } else {
+                    "ollama".into()
+                };
+                let url = get("endpoint");
+                let endpoint = if url.trim().is_empty() {
+                    String::new()
+                } else {
+                    crate::local_model::endpoint(url, &provider, false)?
+                };
+                Ok::<_, String>((provider, model, endpoint))
+            })();
+            match route {
+                Ok((provider, model, endpoint)) => {
+                    json!({"schema":1,"provider":provider,"model":model,"endpoint":endpoint})
+                }
+                Err(error) => json!({"schema":1,"error":error}),
+            }
+        }
         "sort" => {
             let mut names: Vec<String> = req
                 .get("names")
