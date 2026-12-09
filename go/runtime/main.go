@@ -24,7 +24,7 @@ func mainCode() int {
 		return trainingCommand(os.Args[2:])
 	}
 	if len(os.Args) > 1 && os.Args[1] == "backtest" {
-		return backtestCommand(os.Args[2:])
+		return runBacktestAlias(os.Args[2:])
 	}
 	if len(os.Args) == 2 && os.Args[1] == "risk" {
 		return riskCommand(os.Stdin, os.Stdout, os.Stderr)

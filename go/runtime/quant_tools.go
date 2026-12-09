@@ -458,3 +458,43 @@ func peerCompsTool(ctx context.Context, params map[string]any) toolResult {
 	data["source"] = "aria-quant"
 	return toolResult{Success: true, Data: data}
 }
+
+// Preserve the shipped aria-runtime alias; Rust now owns file decoding,
+// business validation, execution, and the JSON success/error contract.
+func runBacktestAlias(args []string) int {
+	fail := func(message string) int {
+		_ = json.NewEncoder(os.Stderr).Encode(map[string]string{"error": message})
+		return 2
+	}
+	if len(args) != 2 || args[0] != "--input" {
+		return fail("usage: aria-runtime backtest --input data.json")
+	}
+	bin := findQuantBinary()
+	if bin == "" {
+		return fail("aria-quant binary not found; set ARIA_QUANT_BINARY or install aria-quant in PATH")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "strategy-backtest-file", args[0], args[1])
+	diagnostics := exportBuffer{limit: 8 << 10}
+	cmd.Stdout, cmd.Stderr = os.Stdout, &diagnostics
+	cmd.WaitDelay = time.Second
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return fail("aria-quant strategy backtest timed out")
+		}
+		var exit *exec.ExitError
+		var reply struct {
+			Error string `json:"error"`
+		}
+		if errors.As(err, &exit) && !diagnostics.exceeded &&
+			json.Unmarshal(diagnostics.buffer.Bytes(), &reply) == nil && reply.Error != "" {
+			return fail(reply.Error)
+		}
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && diagnostics.buffer.Len() == 0 {
+			return 1 // preserve output-write failure
+		}
+		return fail("aria-quant strategy backtest did not return a valid result; install the matching aria-quant")
+	}
+	return 0
+}
