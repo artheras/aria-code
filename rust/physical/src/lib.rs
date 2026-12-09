@@ -394,12 +394,7 @@ impl Engine {
                     "frames": self.telemetry.snapshot()
                 });
             }
-            Request::SolveSpatial { params } => {
-                return match spatial::solve_spatial_constraints(&params) {
-                    Ok(result) => json!({"ok": true, "result": result}),
-                    Err(err) => json!({"ok": false, "error": err}),
-                };
-            }
+            Request::SolveSpatial { params } => return spatial_tool_result(&params),
             _ => {}
         }
         if let Request::Init { scenario } = request {
@@ -713,6 +708,53 @@ fn serve(address: &str) -> Result<i32, String> {
     serve_n(server, actual, None)
 }
 
+fn spatial_tool_result(params: &Value) -> Value {
+    match spatial::solve_spatial_constraints(params) {
+        Ok(result) => json!({"ok": true, "result": result}),
+        Err(err) => json!({"ok": false, "error": err}),
+    }
+}
+
+// One local calculation for the Go tool host. No service or robot connection
+// is started, and no other physical runtime operation is reachable here.
+fn solve_once(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    input
+        .by_ref()
+        .take((MAX_MESSAGE + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|err| err.to_string())?;
+    if bytes.len() > MAX_MESSAGE {
+        return Err("spatial request exceeds 64 KiB".into());
+    }
+    let params: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid spatial JSON")?;
+    if !params.is_object() {
+        return Err("spatial arguments must be a JSON object".into());
+    }
+    // The solver emits a row for each compared pair. Bound the calculation
+    // before allocating that matrix, not just the final stdout stream.
+    let outside_budget = ["objects", "waypoints", "obstacles"].iter().any(|key| {
+        params
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.len() > 128
+                    || items.iter().any(|item| {
+                        item.get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(|name| name.len() > 128)
+                    })
+            })
+    });
+    let reply = if outside_budget {
+        json!({"ok":false, "error":"spatial request exceeds the 128-item or 128-byte name limit"})
+    } else {
+        spatial_tool_result(&params)
+    };
+    serde_json::to_writer(&mut output, &reply).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
 pub fn entry(args: &[String]) -> Result<i32, String> {
     match args {
         [] => {
@@ -721,6 +763,10 @@ pub fn entry(args: &[String]) -> Result<i32, String> {
         }
         [arg] if arg == "jsonl" => {
             jsonl(io::stdin().lock(), io::stdout().lock()).map_err(|e| e.to_string())?;
+            Ok(0)
+        }
+        [arg] if arg == "solve" => {
+            solve_once(io::stdin().lock(), io::stdout().lock())?;
             Ok(0)
         }
         [arg] if arg == "agent-jsonl" || arg == "mcp" => {
@@ -737,7 +783,7 @@ pub fn entry(args: &[String]) -> Result<i32, String> {
         [arg] if arg == "serve" => serve("127.0.0.1:8765"),
         [arg, flag, address] if arg == "serve" && flag == "--listen" => serve(address),
         _ => Err(
-            "Usage: physical [jsonl|agent-jsonl|mcp|replay-static|serve --listen 127.0.0.1:8765]"
+            "Usage: physical [jsonl|solve|agent-jsonl|mcp|replay-static|serve --listen 127.0.0.1:8765]"
                 .into(),
         ),
     }
@@ -746,6 +792,32 @@ pub fn entry(args: &[String]) -> Result<i32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_shot_spatial_matches_the_engine_and_rejects_other_envelopes() {
+        let params = json!({"operation":"distance_matrix","objects":[
+            {"name":"left","position":[0,0,0]}, {"name":"right","position":[0.5,0,0]}
+        ]});
+        let mut bytes = Vec::new();
+        solve_once(params.to_string().as_bytes(), &mut bytes).unwrap();
+        let one: Value = serde_json::from_slice(&bytes).unwrap();
+        let engine = Engine::default().dispatch(
+            json!({"op":"solve_spatial","params":params})
+                .to_string()
+                .as_bytes(),
+        );
+        assert_eq!(one, engine);
+        assert_eq!(one["result"]["min_clearance_m"], 0.4);
+        assert!(solve_once("[]".as_bytes(), Vec::new()).is_err());
+        assert!(solve_once(vec![b' '; MAX_MESSAGE + 1].as_slice(), Vec::new()).is_err());
+        let too_many = json!({"objects":vec![json!({});129]});
+        let mut bytes = Vec::new();
+        solve_once(too_many.to_string().as_bytes(), &mut bytes).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["ok"],
+            false
+        );
+    }
+
     fn scenario() -> Scenario {
         Scenario {
             width: 5,

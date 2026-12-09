@@ -12,7 +12,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 func rpcError(code int, message string, id any) map[string]any {
@@ -203,4 +206,62 @@ func bridgeCommand(ctx context.Context, args []string, in io.Reader, out, diagno
 		return 1
 	}
 	return 0
+}
+
+// Go owns the tool grant and process lifetime, not the spatial calculation.
+func solveSpatialConstraintsTool(ctx context.Context, params map[string]any) toolResult {
+	if err := ctx.Err(); err != nil {
+		return failed(err)
+	}
+	bin := sessionExportBinary()
+	if bin == "" {
+		return failed(errors.New("Rust spatial engine is unavailable; install the matching aria-native package"))
+	}
+	bin, err := filepath.Abs(bin)
+	if err != nil {
+		return failed(err)
+	}
+	if params == nil {
+		params = map[string]any{}
+	}
+	input, err := json.Marshal(params)
+	if err != nil {
+		return failed(errors.New("invalid spatial arguments"))
+	}
+	if len(input) > 64<<10 {
+		return failed(errors.New("spatial request exceeds 64 KiB"))
+	}
+	run, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(run, bin, "--host-spatial-solve-v1")
+	cmd.Dir = filepath.Dir(bin)
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.WaitDelay = time.Second
+	stdout, stderr := exportBuffer{limit: 4 << 20}, exportBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	if run.Err() != nil {
+		return failed(run.Err())
+	}
+	if stdout.exceeded || stderr.exceeded {
+		return failed(errors.New("Rust spatial result exceeds the output limit"))
+	}
+	if err != nil {
+		return failed(errors.New("Rust spatial engine could not complete the calculation"))
+	}
+	var reply struct {
+		OK     *bool          `json:"ok"`
+		Result map[string]any `json:"result"`
+		Error  string         `json:"error"`
+	}
+	if json.Unmarshal(stdout.buffer.Bytes(), &reply) != nil || reply.OK == nil {
+		return failed(errors.New("invalid result from the Rust spatial engine"))
+	}
+	if !*reply.OK && reply.Error != "" {
+		return failed(errors.New(reply.Error))
+	}
+	if !*reply.OK || reply.Result == nil {
+		return failed(errors.New("invalid result from the Rust spatial engine"))
+	}
+	return toolResult{Success: true, Data: reply.Result}
 }
