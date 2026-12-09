@@ -80,6 +80,12 @@ pub fn command(python: &OsStr, mode: &str) -> Command {
     let mut cmd = Command::new(python);
     if is_native(python) {
         cmd.arg(mode);
+        // Only the actual Rust host can name the policy helper. Do not search
+        // the workspace or PATH for executables that make routing decisions.
+        cmd.env_remove("ARIA_HOST_MODEL_POLICY");
+        if let Ok(host) = env::current_exe().and_then(|path| path.canonicalize()) {
+            cmd.env("ARIA_HOST_MODEL_POLICY", host);
+        }
         return cmd;
     }
     let frozen = Path::new(python)

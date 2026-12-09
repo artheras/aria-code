@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 func localModelProvider(name string) bool {
@@ -30,26 +36,87 @@ func cloudModelProviderPrefix(name string) bool {
 	return preset || supportedGoogleProvider(name) || name == "gcp" || name == "xai" || name == "grok" || name == gatewayProviderID
 }
 
+type localModelPolicyReply struct {
+	Schema   int    `json:"schema"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Endpoint string `json:"endpoint"`
+	Error    string `json:"error"`
+}
+
+// New launchers pass their own absolute executable. Missing means an older
+// launcher; an available helper's refusal or failure never triggers a retry.
+func hostedLocalModelPolicy(saved string, options appOptions) (*localModelPolicyReply, error) {
+	host := os.Getenv("ARIA_HOST_MODEL_POLICY")
+	if host == "" {
+		return nil, nil
+	}
+	if !filepath.IsAbs(host) {
+		return nil, errors.New("local model policy helper must be an absolute host path")
+	}
+	payload, err := json.Marshal(map[string]any{
+		"op": "resolve_local_route_v1", "provider": options.provider, "model": options.model,
+		"saved_provider": saved, "endpoint": options.url,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, host, "--host-model-route-v1")
+	cmd.Dir = filepath.Dir(host)
+	cmd.Stdin = bytes.NewReader(payload)
+	output, err := cmd.Output()
+	if err != nil {
+		return nil, errors.New("could not verify the --local route with the Rust host")
+	}
+	var reply localModelPolicyReply
+	if len(output) > 64*1024 || json.Unmarshal(output, &reply) != nil || reply.Schema != 1 {
+		return nil, errors.New("invalid response from the local model policy helper")
+	}
+	if reply.Error != "" {
+		return nil, errors.New(reply.Error)
+	}
+	if !localModelProvider(reply.Provider) ||
+		(strings.TrimSpace(options.url) != "" && !isLoopbackModelURL(reply.Endpoint)) ||
+		(strings.TrimSpace(options.url) == "" && reply.Endpoint != "") {
+		return nil, errors.New("local model policy helper did not return a valid local route")
+	}
+	return &reply, nil
+}
+
 func applyLocalModelRoute(cfg config, options appOptions) error {
 	saved := strings.ToLower(strings.TrimSpace(cfg.text("local_provider", "")))
 	provider := strings.ToLower(strings.TrimSpace(options.provider))
 	model := strings.TrimSpace(options.model)
-	if provider != "" && !localModelProvider(provider) {
-		return localModelProviderError(provider)
-	}
-	if prefix, suffix, found := strings.Cut(model, "/"); found && suffix != "" {
-		prefix = strings.ToLower(prefix)
-		if localModelProvider(prefix) && (provider == "" || provider == prefix) {
-			provider, model = prefix, suffix
-		} else if provider == "" && cloudModelProviderPrefix(prefix) {
-			return fmt.Errorf("--local cannot use model prefix %q; use --model ollama/<installed-tag> or specify a local provider and its full model ID", prefix)
+	policy := options.localPolicy
+	if policy == nil {
+		var err error
+		policy, err = hostedLocalModelPolicy(saved, options)
+		if err != nil {
+			return err
 		}
 	}
-	if provider == "" && localModelProvider(saved) {
-		provider = saved
-	}
-	if provider == "" {
-		provider = "ollama"
+	if policy != nil {
+		provider, model = policy.Provider, policy.Model
+	} else {
+		if provider != "" && !localModelProvider(provider) {
+			return localModelProviderError(provider)
+		}
+		if prefix, suffix, found := strings.Cut(model, "/"); found && suffix != "" {
+			prefix = strings.ToLower(prefix)
+			if localModelProvider(prefix) && (provider == "" || provider == prefix) {
+				provider, model = prefix, suffix
+			} else if provider == "" && cloudModelProviderPrefix(prefix) {
+				return fmt.Errorf("--local cannot use model prefix %q; use --model ollama/<installed-tag> or specify a local provider and its full model ID", prefix)
+			}
+		}
+		if provider == "" && localModelProvider(saved) {
+			provider = saved
+		}
+		if provider == "" {
+			provider = "ollama"
+		}
 	}
 	// Generic URLs and model IDs may belong to the previously selected
 	// provider. The new route uses its own environment/config defaults.

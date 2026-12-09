@@ -15,6 +15,7 @@ use std::{
 };
 
 pub fn validate_args(args: &[OsString]) -> Result<(), String> {
+    let local = args_request_local(args);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let arg = arg.to_str().ok_or("exec arguments must be UTF-8")?;
@@ -22,8 +23,11 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
             .split_once('=')
             .map_or((arg, None), |(k, v)| (k, Some(v)));
         match name {
+            "--provider" if !local => {
+                return Err("--provider requires --local in native execution".into())
+            }
             "--thinking" | "--local" | "--dangerously-skip-permissions" if inline.is_none() => (),
-            "--model" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir" => {
+            "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir" => {
                 let value = inline
                     .or_else(|| args.next().and_then(|v| v.to_str()))
                     .ok_or_else(|| format!("{name} requires a value"))?;
@@ -74,7 +78,8 @@ pub fn parse_exec_argv(
                         .split_once('=')
                         .map_or((other, None), |(k, v)| (k, Some(v)));
                     match name {
-                        "--model" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir" => {
+                        "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir"
+                        | "--read-dir" => {
                             let value = if let Some(value) = inline {
                                 OsString::from(value)
                             } else {
@@ -116,7 +121,8 @@ pub fn parse_exec_argv(
                     .split_once('=')
                     .map_or((other, None), |(k, v)| (k, Some(v)));
                 match name {
-                    "--model" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir" => {
+                    "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir"
+                    | "--read-dir" => {
                         let value = if let Some(value) = inline {
                             OsString::from(value)
                         } else {

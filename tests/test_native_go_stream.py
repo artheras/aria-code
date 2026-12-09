@@ -240,3 +240,74 @@ def test_rust_exec_and_go_sdk_keep_existing_jsonl_contract(stream):
     process, events = call("你好", rust=True)
     assert process.returncode == 0, process.stderr
     assert events[-1]["response"] == "你好！" and events[-1]["success"] is True
+
+
+def test_packaged_exec_applies_rust_local_route_before_network(tmp_path):
+    native = os.environ.get("ARIA_NATIVE_BINARY")
+    runtime = os.environ.get("ARIA_GO_RUNTIME_BINARY")
+    if not native or not runtime:
+        pytest.skip("Build the Rust launcher and Go runtime first")
+    tag = "research-team/model:Q4"
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, data, content_type):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            requests.append((self.command, self.path, None))
+            self.reply(json.dumps({"data": [{"id": tag}]}).encode(), "application/json")
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.command, self.path, body["model"]))
+            event = {"choices": [{"index": 0, "delta": {"content": "LOCAL_OK"}, "finish_reason": "stop"}]}
+            message = ("data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n").encode()
+            self.reply(message, "text/event-stream")
+
+    server = LocalServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    user_state = tmp_path / "state"
+    user_state.mkdir()
+    (user_state / "config.json").write_text(json.dumps({
+        "local_provider": "openai", "model": "openai/cloud", "base_url": "https://example.invalid/v1",
+    }), encoding="utf-8")
+    env = dict(os.environ, ARIA_HOME=str(user_state), ARIA_RUNTIME=runtime,
+               OLLAMA_HOST="http://192.0.2.1:19011", HTTP_PROXY="http://127.0.0.1:1",
+               HTTPS_PROXY="http://127.0.0.1:1", NO_PROXY="", no_proxy="",
+               ARIA_HOST_MODEL_POLICY=str(tmp_path / "not-an-executable"))
+    endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+
+    def invoke(model, url):
+        return subprocess.run(
+            [native, "-C", str(tmp_path), "exec", "--jsonl", "hello", "--",
+             "--local", "--url", url, "--model", model],
+            env=env, cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+
+    try:
+        # The legacy Go path did not interpret the local/ shorthand. Success
+        # proves the real Rust launcher supplied the new hosted helper.
+        good = invoke("local/" + tag, endpoint)
+        assert good.returncode == 0, (good.stdout, good.stderr)
+        assert "LOCAL_OK" in good.stdout
+        assert ("POST", "/v1/chat/completions", tag) in requests
+        assert ("GET", "/v1/models", None) in requests
+        n = len(requests)
+        bad_model = invoke("openai/cloud", endpoint)
+        bad_url = invoke("ollama/" + tag, "http://192.0.2.1:19001")
+        assert bad_model.returncode != 0 and "model prefix" in bad_model.stderr
+        assert bad_url.returncode != 0 and "loopback" in bad_url.stderr
+        assert len(requests) == n
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
