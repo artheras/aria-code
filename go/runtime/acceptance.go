@@ -101,13 +101,6 @@ type checkResult struct {
 	Unavailable string
 }
 
-func (c checkResult) anchors() []string {
-	if c.Passed {
-		return nil
-	}
-	return failureAnchors(c.Output)
-}
-
 func (c checkResult) summary() map[string]any {
 	data := map[string]any{"command": c.Command, "exit_code": c.ExitCode, "passed": c.Passed,
 		"duration": float64(int64(c.Duration*1000+0.5)) / 1000, "error": c.Error}

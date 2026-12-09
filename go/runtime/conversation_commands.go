@@ -137,12 +137,6 @@ func (s *server) renameCommand(title string) (string, error) {
 	return "Session renamed: " + title, nil
 }
 
-// forkCommand saves a copy of this session under a new ID. This session stays
-// open; the copy is resumed like any other saved session.
-func (s *server) forkCommand(title string) (string, error) {
-	return s.forkCommandContext(context.Background(), title)
-}
-
 func (s *server) forkCommandContext(ctx context.Context, title string) (string, error) {
 	id, err := newID()
 	if err != nil {

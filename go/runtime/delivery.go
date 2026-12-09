@@ -126,18 +126,6 @@ func relativeInside(path, root string) (string, bool) {
 	return filepath.ToSlash(rel), true
 }
 
-func pyValue(value any) string {
-	switch v := value.(type) {
-	case nil:
-		return "None"
-	case float64:
-		if v == float64(int64(v)) {
-			return fmt.Sprint(int64(v))
-		}
-	}
-	return pyStr(value)
-}
-
 func truthy(value any) bool { return pyTruthy(value) }
 
 func stringList(value any) []string {
