@@ -1,11 +1,17 @@
 """Integration tests against the real compiled executable on all three OSes."""
+import errno
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import locale
 import os
 from pathlib import Path
+import queue
+import select
+import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -34,6 +40,118 @@ def test_fast_commands_do_not_need_python(tmp_path):
         result = subprocess.run([binary, "--python", "nonexistent-python", argument], capture_output=True, timeout=3)
         assert result.returncode == 0
         assert b"experimental" in result.stdout
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX interactive terminal")
+def test_installed_local_terminal_switches_models_without_rewriting_defaults(tmp_path):
+    import fcntl
+    import pty
+    import re
+    import struct
+    import termios
+
+    first = "Research-Team/Original:Q4"
+    second = "Research-Team/Personal:Q4"
+    requests = queue.Queue()
+    turns = queue.Queue()
+
+    class Ollama(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def reply(self, payload):
+            body = (json.dumps(payload) + "\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            requests.put(("GET", self.path, None))
+            self.reply({"models": [{"name": name} for name in (first, second)]})
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.put(("POST", self.path, payload["model"]))
+            turns.put(payload)
+            answer = "PERSONAL_REPLY" if payload["model"] == second else "ORIGINAL_REPLY"
+            self.reply({"message": {"content": answer}, "done": True})
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    state = tmp_path / "state"
+    state.mkdir()
+    config = state / "config.json"
+    original = b'{"local_provider":"google","model":"google/example","use_vertexai":true}\n'
+    config.write_bytes(original)
+    launcher = tmp_path / "aria-code-bin"
+    shutil.copy2(os.environ["ARIA_NATIVE_BINARY"], launcher)
+    env = {
+        "HOME": str(tmp_path), "ARIA_HOME": str(state), "TERM": "xterm-256color",
+        "LANG": "en_US.UTF-8", "ARIA_MODEL": "google/example", "HTTP_PROXY": "http://127.0.0.1:1",
+        "HTTPS_PROXY": "http://127.0.0.1:1", "NO_PROXY": "",
+    }
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 34, 146, 0, 0))
+    process = subprocess.Popen(
+        [str(launcher), "--local", "--url", f"http://127.0.0.1:{server.server_port}",
+         "--model", f"ollama/{first}"],
+        stdin=slave, stdout=slave, stderr=slave, cwd=tmp_path, env=env, start_new_session=True,
+    )
+    os.close(slave)
+    output = b""
+    ansi = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+
+    def wait_for(marker):
+        nonlocal output
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
+            if marker in b"".join(ansi.sub(b"", output).split()):
+                output = b""
+                return
+            if select.select([master], [], [], 0.1)[0]:
+                try:
+                    output += os.read(master, 65536)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    break
+            if process.poll() is not None:
+                break
+        pytest.fail(f"Missing {marker!r} in terminal: {ansi.sub(b'', output)[-3500:]!r}; "
+                    f"requests: {list(requests.queue)!r}")
+
+    try:
+        wait_for(b"Original:Q4")
+        # Starting a local session must not overwrite the ordinary default.
+        assert config.read_bytes() == original
+        os.write(master, b"/model\r")
+        wait_for(second.encode())
+        os.write(master, b"\x1b[B\r")
+        wait_for(b"forthissession")
+        os.write(master, b"Explain the local context marker ALPHA\r")
+        wait_for(b"PERSONAL_REPLY")
+        os.write(master, f"/model ollama/{first}\r".encode())
+        wait_for(b"forthissession")
+        os.write(master, b"Summarize our previous turn\r")
+        wait_for(b"ORIGINAL_REPLY")
+        os.write(master, b"\x04")
+        assert process.wait(timeout=8) == 0
+        assert config.read_bytes() == original
+        assert [row for row in list(requests.queue) if row[0] == "POST"] == [
+            ("POST", "/api/chat", second), ("POST", "/api/chat", first),
+        ]
+        assert "Explain the local context marker ALPHA" in json.dumps(list(turns.queue)[1]["messages"])
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        os.close(master)
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 def test_relative_interpreter_is_resolved_before_changing_workspace(native, tmp_path):
