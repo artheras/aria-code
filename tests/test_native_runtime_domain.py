@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 
 import pytest
@@ -136,3 +137,56 @@ def test_native_backtest_matches_live_python_oracle(tmp_path, name, case):
     process = run_file(command, source)
     assert process.returncode == 0, (name, process.stderr)
     same_result(json.loads(process.stdout), reference)
+
+
+@pytest.mark.parametrize("layout", ["frozen", "platform-wheel"])
+def test_packaged_quant_helper_is_discovered_without_overrides(tmp_path, layout):
+    binaries = {}
+    for name, variable in [
+        ("aria-runtime", "ARIA_GO_RUNTIME_BINARY"),
+        ("aria-native", "ARIA_NATIVE_BINARY"),
+        ("aria-quant", "ARIA_QUANT_BINARY"),
+    ]:
+        source = os.environ.get(variable)
+        if not source:
+            pytest.skip(f"Build and configure {variable} first")
+        binaries[name] = Path(source).resolve(strict=True)
+
+    suffix = ".exe" if os.name == "nt" else ""
+    install = tmp_path / "installed bundle" / ("_bin" if layout == "platform-wheel" else "aria-code-bin")
+    helper = install / "_internal" if layout == "frozen" else install
+    helper.mkdir(parents=True)
+    for name, binary in binaries.items():
+        shutil.copy2(binary, (helper if name == "aria-quant" else install) / (name + suffix))
+    workspace = tmp_path / "empty project"
+    workspace.mkdir()
+    empty_path = tmp_path / "empty PATH"
+    empty_path.mkdir()
+    env = dict(os.environ, PATH=str(empty_path), ARIA_OFFLINE="1", ARIA_HOME=str(tmp_path / "state"))
+    for key in ("ARIA_QUANT_BINARY", "ARIA_GO_RUNTIME_BINARY", "ARIA_NATIVE_BINARY", "ARIA_RUNTIME"):
+        env.pop(key, None)
+
+    def run(name, *args):
+        return subprocess.run(
+            [str(install / (name + suffix)), *args], env=env, cwd=workspace,
+            capture_output=True, text=True, encoding="utf-8", timeout=15,
+        )
+
+    source = workspace / "行情 bars.json"
+    original = json.dumps(FIXTURES[0]["input"]).encode()
+    source.write_bytes(original)
+    result = run("aria-runtime", "backtest", "--input", str(source))
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    same_result(json.loads(result.stdout), FIXTURES[0]["expected"])
+    assert source.read_bytes() == original
+
+    result = run(
+        "aria-native", "native-tool", "price_option",
+        json.dumps({"s": 100, "k": 100, "t": 1, "r": 0.05, "sigma": 0.20}),
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    option = json.loads(result.stdout)
+    assert option["ok"] is True
+    assert option["data"]["source"] == "aria-quant"
+    assert option["data"]["greeks"]["price"] == pytest.approx(10.4506, abs=0.001)
+    assert list(workspace.iterdir()) == [source]

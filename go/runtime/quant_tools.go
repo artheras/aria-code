@@ -25,9 +25,16 @@ func findQuantBinary() string {
 		binName = "aria-quant.exe"
 	}
 	if exe, err := os.Executable(); err == nil {
-		candidate := filepath.Join(filepath.Dir(exe), binName)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
+		dir := filepath.Dir(exe)
+		// A wheel installs all engines together; a frozen distribution places
+		// the Rust helper in _internal beside the root Go runtime.
+		for _, candidate := range []string{
+			filepath.Join(dir, binName),
+			filepath.Join(dir, "_internal", binName),
+		} {
+			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+				return candidate
+			}
 		}
 	}
 	if path, err := exec.LookPath("aria-quant"); err == nil {
