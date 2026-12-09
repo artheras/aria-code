@@ -109,12 +109,19 @@ pub(super) fn parse_delimited(text: &str, delim: char, max_rows: usize) -> Resul
     let mut cells = 0usize;
     let mut quoted = false;
     let mut started = false;
-    let mut chars = text.trim_start_matches('\u{feff}').chars().peekable();
-    while let Some(mut ch) = chars.next() {
-        if ch == '\r' && chars.peek() == Some(&'\n') {
-            chars.next();
-            ch = '\n';
+    // Normalize CRLF before the quote parser looks ahead for record ends.
+    let mut raw = text.trim_start_matches('\u{feff}').chars().peekable();
+    let mut chars = std::iter::from_fn(move || {
+        let ch = raw.next()?;
+        if ch == '\r' && raw.peek() == Some(&'\n') {
+            raw.next();
+            Some('\n')
+        } else {
+            Some(ch)
         }
+    })
+    .peekable();
+    while let Some(ch) = chars.next() {
         if quoted {
             match ch {
                 '"' if chars.peek() == Some(&'"') => {
@@ -343,6 +350,18 @@ pub fn inspect_data(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_multiline_records_accept_lf_and_crlf() {
+        let lf = "Desk,Amount,Note\nResearch,5,\"two\nlines\"\nResearch,7,plain\n";
+        let crlf = lf.replace('\n', "\r\n");
+        let expected = parse_delimited(lf, ',', 5).unwrap();
+        let actual = parse_delimited(&crlf, ',', 5).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(actual.1.len(), 2);
+        assert_eq!(actual.1[0][2], "two\nlines");
+        assert_eq!(actual.1[1][1], "7");
+    }
 
     #[test]
     fn profiles_csv_and_jsonl_datasets() {

@@ -375,14 +375,15 @@ def write_tabular_book(path):
         book.writestr("xl/worksheets/sheet2.xml", evidence)
 
 
-@pytest.mark.parametrize("fmt", ["csv", "jsonl", "xlsx"])
+@pytest.mark.parametrize("fmt", ["csv", "csv-crlf", "jsonl", "xlsx"])
 @pytest.mark.parametrize("op", ["inspect_data", "aggregate_data"])
 def test_packaged_tabular_tools_use_rust(stream, fmt, op):
     project, _, requests, call = stream
-    name = f"sample.{fmt}"
+    name = f"sample.{fmt.removesuffix('-crlf')}"
     source = project / name
-    if fmt == "csv":
-        source.write_text('Desk,Amount,Note\nResearch,5,"two\nlines"\nResearch,7,plain\n', encoding="utf-8")
+    if fmt in ("csv", "csv-crlf"):
+        payload = b'Desk,Amount,Note\nResearch,5,"two\nlines"\nResearch,7,plain\n'
+        source.write_bytes(payload.replace(b"\n", b"\r\n") if fmt == "csv-crlf" else payload)
     elif fmt == "jsonl":
         source.write_text('{"Desk":"Research","Amount":5}\n{"Desk":"Research","Amount":7}\n', encoding="utf-8")
     else:
