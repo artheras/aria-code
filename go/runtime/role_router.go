@@ -27,6 +27,10 @@ func (rr *roleRouter) ProviderForRole(role AgentRole) modelProvider {
 	if rr == nil {
 		return nil
 	}
+	if rr.cfg.boolean("local_model_only", false) {
+		// Keep the operator-selected local model for every reasoning role.
+		return rr.baseProvider
+	}
 	if p, ok := rr.providers[role]; ok && p != nil {
 		return p
 	}

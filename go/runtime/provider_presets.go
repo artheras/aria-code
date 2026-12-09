@@ -105,7 +105,11 @@ func presetProvider(c config, name string) *declaredProvider {
 }
 
 func applyRuntimeOptionOverrides(cfg config, options appOptions) error {
-	if options.provider != "" {
+	if options.local {
+		if err := applyLocalModelRoute(cfg, options); err != nil {
+			return err
+		}
+	} else if options.provider != "" {
 		p := strings.ToLower(strings.TrimSpace(options.provider))
 		if p == "gcp" {
 			p = "vertexai"
@@ -115,19 +119,7 @@ func applyRuntimeOptionOverrides(cfg config, options appOptions) error {
 			cfg["use_vertexai"] = true
 		}
 	}
-	if options.local {
-		current := strings.ToLower(strings.TrimSpace(cfg.text("local_provider", "")))
-		if options.provider == "" && (current == "" || supportedGoogleProvider(current)) {
-			cfg["local_provider"] = "ollama"
-			cfg["use_vertexai"] = false
-			// A saved or implicit Gemini id would still be sent on the local
-			// route, or keep the process on Vertex if selection failed closed.
-			if cloudStyledModel(cfg.text("model", "")) {
-				cfg["model"] = "qwen2.5-coder:7b"
-			}
-		}
-	}
-	if options.model != "" {
+	if !options.local && options.model != "" {
 		raw := strings.TrimSpace(options.model)
 		if prefix, rest, ok := strings.Cut(raw, "/"); ok && rest != "" {
 			p := strings.ToLower(strings.TrimSpace(prefix))
@@ -162,8 +154,19 @@ func applyRuntimeOptionOverrides(cfg config, options appOptions) error {
 			return errors.New("endpoint URL override must be an http(s) URL without credentials, query or fragment")
 		}
 		clean := strings.TrimRight(base, "/")
+		if options.local {
+			if !isLoopbackModelURL(clean) {
+				return errors.New("--local requires a loopback model URL; use --url with 127.0.0.1, localhost, or [::1]")
+			}
+			// A saved generic base_url must not beat this explicit override.
+			cfg["base_url"] = clean
+		}
 		cfg["endpoint_url"] = clean
 		cfg["ollama_base_url"] = clean
+	}
+	if options.local {
+		_, err := declaredProviderFor(cfg)
+		return err
 	}
 	return nil
 }

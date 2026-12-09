@@ -101,6 +101,9 @@ func (s *server) modelsCommand(ctx context.Context, args []string) (string, erro
 }
 
 func (s *server) availableModels(ctx context.Context, name string) ([]string, bool, error) {
+	if s.cfg.boolean("local_model_only", false) && !localModelProvider(name) {
+		return nil, false, localModelProviderError(name)
+	}
 	cfg := config{}
 	for k, v := range s.cfg {
 		cfg[k] = v
@@ -337,7 +340,7 @@ func declaredModels(ctx context.Context, d *declaredProvider) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Transport: nativeTransport(), Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: modelTransport(d.loopbackOnly), Timeout: 20 * time.Second, CheckRedirect: rejectModelRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("cannot list %s models; check the service address and that the service is running", d.ID)

@@ -79,6 +79,7 @@ type declaredProvider struct {
 	QueryParams          map[string]string
 	Timeout              time.Duration
 	Auth                 *providerAuth
+	loopbackOnly         bool
 }
 
 // providerConfigFiles are the user-level files model_providers is read from,
@@ -219,6 +220,27 @@ func parseDeclaredProviders(cfg map[string]any) (map[string]*declaredProvider, m
 // it names the built-in Google provider, or an error saying why it cannot be
 // used.
 func declaredProviderFor(c config) (*declaredProvider, error) {
+	strict := c.boolean("local_model_only", false)
+	name := c.text("local_provider", "google")
+	if strict && !localModelProvider(name) {
+		return nil, localModelProviderError(name)
+	}
+	spec, err := resolveDeclaredProvider(c)
+	if err != nil || !strict {
+		return spec, err
+	}
+	if spec == nil || !isLoopbackModelURL(spec.BaseURL) {
+		return nil, errors.New("--local requires a loopback model URL (127.0.0.1, localhost, or [::1]); set --url to your local server")
+	}
+	if spec.Auth != nil {
+		return nil, errors.New("--local does not run provider authentication commands; configure the local server with a static token if required")
+	}
+	safe := *spec
+	safe.loopbackOnly = true
+	return &safe, nil
+}
+
+func resolveDeclaredProvider(c config) (*declaredProvider, error) {
 	name := strings.ToLower(strings.TrimSpace(c.text("local_provider", "google")))
 	if supportedGoogleProvider(name) {
 		return nil, nil
@@ -385,7 +407,7 @@ func modelProviderFor(c config) (modelProvider, error) {
 	}
 	fbProviderName := c.text("fallback_provider", "")
 	fbModelName := c.text("fallback_model", "")
-	if fbProviderName == "" && fbModelName == "" {
+	if c.boolean("local_model_only", false) || (fbProviderName == "" && fbModelName == "") {
 		return primary, nil
 	}
 	fbCfg := make(config)

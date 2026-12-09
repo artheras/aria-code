@@ -60,13 +60,16 @@ func (p *openAIProvider) connection(ctx context.Context) (*http.Client, string, 
 		return p.client, p.endpoint, nil
 	}
 	if d := p.declared; d != nil {
-		transport := nativeTransport()
+		transport := modelTransport(d.loopbackOnly)
 		transport.ResponseHeaderTimeout = d.Timeout
 		endpoint := d.endpoint()
 		if p.cfg.boolean("local_only", false) && !isLocalEndpoint(endpoint) {
 			return nil, "", fmt.Errorf("local-only mode is active: refusing external connection to %s", endpoint)
 		}
 		p.client, p.endpoint = &http.Client{Transport: transport}, endpoint
+		if d.loopbackOnly {
+			p.client.CheckRedirect = rejectModelRedirect
+		}
 		return p.client, p.endpoint, nil
 	}
 	options, err := googleHTTPOptions(ctx, p.cfg)
