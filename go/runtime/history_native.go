@@ -61,6 +61,14 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 	if bin == "" {
 		return nil, errors.New("aria-native session history converter is unavailable")
 	}
+	prefix, err := legacyHistoryPrefix(messages)
+	if err != nil {
+		return nil, err
+	}
+	return invokeHistoryConverter(ctx, bin, 1, map[string]any{"schema_version": 1, "messages": messages, "id_prefix": prefix})
+}
+
+func legacyHistoryPrefix(messages []message) (string, error) {
 	// A fresh host-generated prefix supplies IDs only to saved calls that lack
 	// one. Supplied IDs and the original message objects are never changed.
 	prefix := ""
@@ -75,17 +83,21 @@ func legacyContentsContext(ctx context.Context, messages []message) ([]*genai.Co
 			if id == "" && prefix == "" {
 				seed, err := newID()
 				if err != nil {
-					return nil, err
+					return "", err
 				}
 				prefix = "native_" + seed
 			}
 		}
 	}
-	return invokeHistoryConverter(ctx, bin, 1, map[string]any{"schema_version": 1, "messages": messages, "id_prefix": prefix})
+	return prefix, nil
 }
 
 func invokeHistoryConverter(ctx context.Context, bin string, schema int, payload map[string]any) ([]*genai.Content, error) {
-	body, err := runHistoryRequest(ctx, bin, payload)
+	mode := "session-history"
+	if schema == 5 {
+		mode = "--host-session-restore-v1"
+	}
+	body, err := runHistoryRequestMode(ctx, bin, mode, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -113,6 +125,10 @@ func invokeHistoryConverter(ctx context.Context, bin string, schema int, payload
 }
 
 func runHistoryRequest(ctx context.Context, bin string, payload map[string]any) ([]byte, error) {
+	return runHistoryRequestMode(ctx, bin, "session-history", payload)
+}
+
+func runHistoryRequestMode(ctx context.Context, bin, mode string, payload map[string]any) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -128,7 +144,10 @@ func runHistoryRequest(ctx context.Context, bin string, payload map[string]any) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "session-history")
+	cmd := exec.CommandContext(ctx, bin, mode)
+	if mode == "--host-session-restore-v1" {
+		cmd.Dir = filepath.Dir(bin)
+	}
 	cmd.WaitDelay = time.Second
 	cmd.Stdin = bytes.NewReader(request)
 	stdout, stderr := exportBuffer{limit: 64<<20 + 1}, exportBuffer{limit: 4096}

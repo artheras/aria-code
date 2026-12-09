@@ -180,13 +180,19 @@ func saveSession(root string, s snapshot) error {
 	}
 	return atomicJSON(path, s)
 }
-func loadSession(root, id string) (snapshot, error) {
+func readSession(root, id string) (snapshot, error) {
 	path, err := sessionPath(root, id)
 	if err != nil {
 		return snapshot{}, err
 	}
 	var s snapshot
-	if err := readJSON(path, &s); err != nil {
+	err = readJSON(path, &s)
+	return s, err
+}
+
+func loadSession(root, id string) (snapshot, error) {
+	s, err := readSession(root, id)
+	if err != nil {
 		return s, err
 	}
 	if s.ID != id || s.Messages == nil {

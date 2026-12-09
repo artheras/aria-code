@@ -221,3 +221,52 @@ fn native_cache_keeps_optional_id_matching_and_rejects_invalid_roles_or_parts() 
         vec![json!({"role":"user"})]
     );
 }
+
+#[test]
+fn startup_restore_matches_legacy_and_rejects_the_wrong_snapshot() {
+    let request = json!({
+        "schema_version": 5, "session_id": "saved_1", "id_prefix": "known",
+        "snapshot": {"id": "saved_1", "messages": [
+            {"role": "user", "content": "previous message"},
+            {"role": "assistant", "tool_calls": [call("saved-call")]}
+        ]}
+    });
+    let actual: Value =
+        serde_json::from_str(&handle_request(&request.to_string()).unwrap()).unwrap();
+    let compat: Value = serde_json::from_str(&handle_request(&json!({
+        "schema_version": 1, "messages": request["snapshot"]["messages"], "id_prefix": "known"
+    }).to_string()).unwrap()).unwrap();
+    assert_eq!(actual["schema_version"], 5);
+    assert_eq!(actual["contents"], compat["contents"]);
+
+    for (id, stored, role) in [
+        ("saved", "another", "user"),
+        ("../bad", "../bad", "user"),
+        ("_not_a_go_session", "_not_a_go_session", "user"),
+        ("saved", "saved", "alien"),
+    ] {
+        let invalid = json!({"schema_version":5, "session_id":id,
+            "snapshot":{"id":stored,"messages":[{"role":role,"content":"x"}]}});
+        assert!(handle_request(&invalid.to_string()).is_err());
+    }
+}
+
+#[test]
+fn startup_restore_checks_roles_even_with_a_provider_cache() {
+    let mut request = json!({
+        "schema_version":5,"session_id":"saved",
+        "snapshot":{"id":"saved","messages":[{"role":"assistant","content":"prior"}]},
+        "provider_contents":[{"role":"model","parts":[{"functionCall":{"name":"write_file","id":"interrupted","args":{}}}]}]
+    });
+    let out: Value = serde_json::from_str(&handle_request(&request.to_string()).unwrap()).unwrap();
+    assert_eq!(
+        out["contents"][1]["parts"][0]["functionResponse"]["id"],
+        "interrupted"
+    );
+    assert_eq!(
+        out["contents"][1]["parts"][0]["functionResponse"]["response"]["success"],
+        false
+    );
+    request["snapshot"]["messages"][0]["role"] = json!("unknown");
+    assert!(handle_request(&request.to_string()).is_err());
+}
