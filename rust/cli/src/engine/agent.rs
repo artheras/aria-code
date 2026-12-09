@@ -3,7 +3,8 @@
 use super::journal::Journal;
 use super::{
     cloud::CloudProvider, compact, diagnostic_trace, evidence_context, hooks, mcp, permissions,
-    plugins_healthcare, policy, proof, skills, tools,
+    plugins_healthcare, policy, proof, provider_presets, provider_resilient, role_router, skills,
+    tools,
 };
 use aria_core::journal::{BatchStatus, CallState};
 #[cfg(test)]
@@ -1311,6 +1312,8 @@ pub fn run_cloud_agent_with_history(
 }
 
 /// Cooperative cancellation at provider-response and tool-dispatch boundaries.
+/// Also honors `ARIA_FALLBACK_PROVIDER` / `ARIA_FALLBACK_MODEL` for automatic
+/// resilient failover on transient 429/5xx/timeout errors.
 #[allow(clippy::too_many_arguments)]
 pub fn run_cloud_agent_with_history_cancelable(
     provider: CloudProvider,
@@ -1327,7 +1330,7 @@ pub fn run_cloud_agent_with_history_cancelable(
     mut on_tool: impl FnMut(&str, &Value, &Value),
 ) -> Result<String, String> {
     let endpoint = provider.agent_endpoint(model, api_key);
-    run_cloud_agent_at_endpoint(
+    let primary_res = run_cloud_agent_at_endpoint(
         provider,
         &endpoint,
         api_key,
@@ -1341,7 +1344,75 @@ pub fn run_cloud_agent_with_history_cancelable(
         &should_cancel,
         &mut on_tool_start,
         &mut on_tool,
+    );
+    let Ok(fb_provider_raw) = std::env::var("ARIA_FALLBACK_PROVIDER") else {
+        return primary_res;
+    };
+    let Some(fb_provider) = CloudProvider::from_id(&fb_provider_raw) else {
+        return primary_res;
+    };
+    let Some(fb_key) = fb_provider.resolve_api_key() else {
+        return primary_res;
+    };
+    let fb_model = std::env::var("ARIA_FALLBACK_MODEL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            provider_presets::resolve_preset_provider(&json!({}), &fb_provider_raw)
+                .map(|p| p.model)
+                .filter(|m| !m.is_empty())
+        })
+        .unwrap_or_else(|| fb_provider.default_model().to_string());
+
+    let failover = provider_resilient::ResilientFailover::new(
+        provider.display_name(),
+        Some(format!("{}:{}", fb_provider.display_name(), fb_model)),
+    );
+    let mut primary_opt = Some(primary_res);
+    failover.execute(
+        should_cancel(),
+        || {
+            primary_opt
+                .take()
+                .unwrap_or_else(|| Err("unavailable".into()))
+        },
+        |_| {
+            let fb_endpoint = fb_provider.agent_endpoint(&fb_model, &fb_key);
+            run_cloud_agent_at_endpoint(
+                fb_provider,
+                &fb_endpoint,
+                &fb_key,
+                &fb_model,
+                workspace,
+                history,
+                prompt,
+                allow_write,
+                max_rounds,
+                timeout,
+                &should_cancel,
+                &mut on_tool_start,
+                &mut on_tool,
+            )
+        },
     )
+}
+
+/// Loads `<workspace>/.aria/config.json` (if present) and resolves any
+/// `<role>_provider` / `<role>_model` override via [`role_router::RoleRouter`].
+pub fn resolve_role_target(
+    base_provider: &str,
+    base_model: &str,
+    workspace: &Path,
+    role: role_router::AgentRole,
+) -> role_router::RoleTarget {
+    let cfg_path = workspace.join(".aria").join("config.json");
+    let cfg = std::fs::read_to_string(cfg_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or_else(|| json!({}));
+    let mut router = role_router::RoleRouter::new(base_provider, base_model, &cfg);
+    router.target_for_role(role)
 }
 
 // Endpoint injection is private and used by real loopback transport tests.
@@ -2531,6 +2602,36 @@ for line in sys.stdin:
         assert!(prompt.contains(r#"tools="custom_quant_tool""#));
         assert!(prompt.contains("[Domain Guardrails]"));
         assert!(prompt.contains("NCT01234567"));
+    }
+
+    #[test]
+    fn resolve_role_target_reads_workspace_config() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".aria")).unwrap();
+        std::fs::write(
+            dir.path().join(".aria/config.json"),
+            r#"{"reviewer_provider":"anthropic","reviewer_model":"claude-3-7-sonnet"}"#,
+        )
+        .unwrap();
+        let reviewer = resolve_role_target(
+            "openai",
+            "gpt-4o",
+            dir.path(),
+            role_router::AgentRole::Reviewer,
+        );
+        assert!(reviewer.is_override);
+        assert_eq!(reviewer.provider, "anthropic");
+        assert_eq!(reviewer.model, "claude-3-7-sonnet");
+
+        let coder = resolve_role_target(
+            "openai",
+            "gpt-4o",
+            dir.path(),
+            role_router::AgentRole::Coder,
+        );
+        assert!(!coder.is_override);
+        assert_eq!(coder.provider, "openai");
+        assert_eq!(coder.model, "gpt-4o");
     }
 }
 

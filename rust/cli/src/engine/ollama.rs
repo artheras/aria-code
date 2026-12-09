@@ -53,6 +53,24 @@ pub fn probe_ollama(base_url: &str, timeout: Duration) -> OllamaHealth {
     }
 }
 
+/// Probe a local or remote Ollama server and verify that `requested` is
+/// installed (exact match or `<name>:latest` when untagged).
+#[allow(dead_code)]
+pub fn verify_installed_model(
+    base_url: &str,
+    requested: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    let health = probe_ollama(base_url, timeout);
+    if !health.ok {
+        let reason = health.error.unwrap_or_else(|| "unreachable".to_string());
+        return Err(format!(
+            "cannot verify installed Ollama models: {reason}; check Ollama and retry /model ollama"
+        ));
+    }
+    super::ollama_models::require_ollama_model(&health.models, requested)
+}
+
 pub fn parse_tags_models(body: &str) -> Vec<String> {
     let Ok(val) = serde_json::from_str::<Value>(body) else {
         return Vec::new();

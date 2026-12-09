@@ -168,11 +168,30 @@ pub fn run_cloud_subagent(
         req.role.as_str(),
         req.prompt.trim()
     );
+    let mapped_role = super::role_router::AgentRole::parse(req.role.as_str())
+        .unwrap_or(super::role_router::AgentRole::Researcher);
+    let target = super::agent::resolve_role_target("", model, workspace, mapped_role);
+    let effective_provider = super::cloud::CloudProvider::from_id(&target.provider)
+        .filter(|p| p.resolve_api_key().is_some())
+        .unwrap_or(provider);
+    let effective_key = if effective_provider == provider {
+        api_key.to_string()
+    } else {
+        effective_provider
+            .resolve_api_key()
+            .unwrap_or_else(|| api_key.to_string())
+    };
+    let effective_model = if target.is_override && !target.model.is_empty() {
+        target.model.as_str()
+    } else {
+        model
+    };
+
     let mut count = 0usize;
     let res = agent::run_cloud_agent(
-        provider,
-        api_key,
-        model,
+        effective_provider,
+        &effective_key,
+        effective_model,
         &effective_ws,
         &prefixed_prompt,
         req.role.allow_write(),
