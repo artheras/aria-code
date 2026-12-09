@@ -146,6 +146,32 @@ pub fn run(
         let mut s = session.ok_or("--jsonl requires runtime session")?;
         return machine(&mut s, timeout, &cancelled);
     }
+    // Validate backend and model before putting the terminal in raw mode.
+    let native_options = if native_only {
+        let opts = parse_native_cli_extras(args);
+        let base = opts.url.clone().unwrap_or_else(ollama_base_url);
+        let base = if opts.local {
+            crate::engine::ollama::loopback_origin(&base)?
+        } else {
+            base
+        };
+        let stored_model = std::env::var("ARIA_MODEL")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        let explicit =
+            native_start_model(opts.model.as_deref(), stored_model.as_deref(), opts.local)?;
+        let probe = crate::engine::ollama::probe_ollama(&base, Duration::from_secs(2));
+        let selected = if opts.local {
+            choose_local_ollama_model(explicit.as_deref(), opts.model.is_some(), &probe)?
+        } else {
+            explicit
+                .or_else(|| probe.models.first().cloned())
+                .unwrap_or_else(|| "qwen2.5:7b".to_owned())
+        };
+        Some((opts, base, selected, probe.ok))
+    } else {
+        None
+    };
     let _screen = Screen;
     enable_raw_mode().map_err(|e| e.to_string())?;
     execute!(
@@ -165,60 +191,29 @@ pub fn run(
         },
         ..App::default()
     };
-    if native_only {
-        let (add_dirs, read_dirs, startup_resume, local_flag, model_flag) =
-            parse_native_cli_extras(args);
-        crate::engine::tools::set_extra_dirs(add_dirs, read_dirs);
+    if let Some((opts, base, default_model, reachable)) = native_options {
+        crate::engine::tools::set_extra_dirs(opts.add_dirs, opts.read_dirs);
         let ws = workspace
             .canonicalize()
             .unwrap_or_else(|_| workspace.to_path_buf())
             .to_string_lossy()
             .into_owned();
-        let probe = crate::engine::ollama::probe_ollama(&ollama_base_url(), Duration::from_secs(2));
-        let explicit = model_flag.or_else(|| {
-            std::env::var("ARIA_MODEL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-        });
-        let (default_model, startup_notice) = if local_flag {
-            let model = explicit
-                .as_deref()
-                .map(split_model_selection)
-                .filter(|(provider, model)| {
-                    provider.as_deref().is_none_or(|name| {
-                        matches!(name, "ollama" | "local" | "lmstudio" | "vllm" | "llamacpp")
-                    }) && !cloud_styled_model(model)
-                })
-                .map(|(_, model)| model)
-                .or_else(|| {
-                    probe
-                        .models
-                        .iter()
-                        .find(|name| name.eq_ignore_ascii_case("qwen2.5-coder:7b"))
-                        .cloned()
-                })
-                .or_else(|| probe.models.first().cloned())
-                .unwrap_or_else(|| "qwen2.5-coder:7b".to_owned());
-            let _ = crate::state::save_model_route("ollama", &model);
-            let notice = if probe.ok {
+        app.native_local_only = opts.local;
+        app.native_ollama_url = Some(base);
+        let startup_notice = if opts.local {
+            if reachable {
+                let _ = crate::state::save_model_route("ollama", &default_model);
                 None
             } else {
                 Some(
-                    "Ollama is not reachable, and --local will not use Google. Start Ollama (`ollama serve`), run `ollama pull qwen2.5-coder:7b`, then `/model qwen2.5-coder:7b`."
+                    "Ollama is not reachable. Start it, then use /model to select an installed tag. --local will not use a cloud provider."
                         .to_owned(),
                 )
-            };
-            (model, notice)
+            }
+        } else if !reachable && !crate::engine::doctor::google_auth_present() {
+            Some(crate::engine::doctor::model_setup_guide())
         } else {
-            let model = explicit
-                .or_else(|| probe.models.first().cloned())
-                .unwrap_or_else(|| "qwen2.5:7b".to_owned());
-            let notice = if !probe.ok && !crate::engine::doctor::google_auth_present() {
-                Some(crate::engine::doctor::model_setup_guide())
-            } else {
-                None
-            };
-            (model, notice)
+            None
         };
         let mut ready = json!({
             "protocol": 1,
@@ -238,7 +233,7 @@ pub fn run(
             ready["startup_notice"] = json!(notice);
         }
         app.event(ready)?;
-        if let Some(resume_target) = startup_resume {
+        if let Some(resume_target) = opts.resume {
             if restore_saved_session(&mut app, resume_target.as_deref()).is_err() {
                 app.add(
                     "system",
@@ -1101,7 +1096,7 @@ fn classify_native_route(app: &App, request: &Value) -> Option<NativeRoute> {
             if is_ollama {
                 return Some(NativeRoute::OllamaChat);
             }
-            if let Some(cloud) = crate::engine::cloud::CloudProvider::from_id(&app.provider) {
+            if let Some(cloud) = native_cloud_provider(app) {
                 if cloud.resolve_api_key().is_some() {
                     return Some(NativeRoute::CloudChat(cloud));
                 }
@@ -1115,7 +1110,7 @@ fn classify_native_route(app: &App, request: &Value) -> Option<NativeRoute> {
             if is_ollama {
                 return Some(NativeRoute::OllamaAgent);
             }
-            if let Some(cloud) = crate::engine::cloud::CloudProvider::from_id(&app.provider) {
+            if let Some(cloud) = native_cloud_provider(app) {
                 if cloud.resolve_api_key().is_some() {
                     return Some(NativeRoute::CloudChat(cloud));
                 }
@@ -1123,6 +1118,13 @@ fn classify_native_route(app: &App, request: &Value) -> Option<NativeRoute> {
         }
     }
     None
+}
+
+fn native_cloud_provider(app: &App) -> Option<crate::engine::cloud::CloudProvider> {
+    if app.native_local_only {
+        return None;
+    }
+    crate::engine::cloud::CloudProvider::from_id(&app.provider)
 }
 
 fn sessions_root() -> Result<std::path::PathBuf, String> {
@@ -1143,13 +1145,15 @@ fn new_native_session_id() -> String {
     )
 }
 
-type NativeCliExtras = (
-    Vec<std::path::PathBuf>,
-    Vec<std::path::PathBuf>,
-    Option<Option<String>>,
-    bool,
-    Option<String>,
-);
+#[derive(Default)]
+struct NativeCliExtras {
+    add_dirs: Vec<std::path::PathBuf>,
+    read_dirs: Vec<std::path::PathBuf>,
+    resume: Option<Option<String>>,
+    local: bool,
+    model: Option<String>,
+    url: Option<String>,
+}
 
 fn cloud_styled_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
@@ -1167,6 +1171,8 @@ fn model_provider_word(name: &str) -> bool {
             | "lmstudio"
             | "vllm"
             | "llamacpp"
+            | "openai-compatible"
+            | "arthera"
             | "google"
             | "gemini"
             | "vertexai"
@@ -1203,46 +1209,120 @@ fn split_model_selection(raw: &str) -> (Option<String>, String) {
     (None, raw.to_owned())
 }
 
+fn validate_native_model_provider(provider: &str, local: bool) -> Result<(), String> {
+    if matches!(provider, "ollama" | "local") {
+        return Ok(());
+    }
+    if matches!(
+        provider,
+        "lmstudio" | "llamacpp" | "vllm" | "openai-compatible"
+    ) {
+        return Err(format!(
+            "{provider} is not supported by the native interactive terminal; use the Go-backed aria-native exec command with this provider's full model ID"
+        ));
+    }
+    if local {
+        return Err(format!(
+            "--local uses Ollama only in the native terminal; use --model ollama/<installed-tag>, not {provider}"
+        ));
+    }
+    Ok(())
+}
+
+fn native_start_model(
+    explicit: Option<&str>,
+    saved: Option<&str>,
+    local: bool,
+) -> Result<Option<String>, String> {
+    if let Some(explicit) = explicit {
+        let (provider, model) = split_model_selection(explicit);
+        if let Some(provider) = provider {
+            validate_native_model_provider(&provider, local)?;
+            if local {
+                return Ok(Some(model));
+            }
+        }
+        return Ok(Some(explicit.to_owned()));
+    }
+    if !local {
+        return Ok(saved.map(str::to_owned));
+    }
+    Ok(saved.and_then(|saved| {
+        let (provider, model) = split_model_selection(saved);
+        match provider.as_deref() {
+            Some("ollama" | "local") => Some(model),
+            None if !cloud_styled_model(&model) => Some(model),
+            _ => None,
+        }
+    }))
+}
+
+fn choose_local_ollama_model(
+    selected: Option<&str>,
+    explicit: bool,
+    probe: &crate::engine::ollama::OllamaHealth,
+) -> Result<String, String> {
+    if let Some(selected) = selected {
+        if probe.ok {
+            let matched =
+                crate::engine::ollama_models::require_ollama_model(&probe.models, selected);
+            if explicit || matched.is_ok() {
+                return matched;
+            }
+        } else if explicit {
+            return Err("cannot verify the requested Ollama tag; start your local Ollama server and check ollama list".into());
+        } else {
+            return Ok(selected.to_owned());
+        }
+    }
+    Ok(probe
+        .models
+        .iter()
+        .find(|name| name.as_str() == "qwen2.5-coder:7b")
+        .or_else(|| probe.models.first())
+        .cloned()
+        .unwrap_or_else(|| "qwen2.5-coder:7b".to_owned()))
+}
+
 fn parse_native_cli_extras(args: &[OsString]) -> NativeCliExtras {
-    let mut add_dirs = Vec::new();
-    let mut read_dirs = Vec::new();
-    let mut resume: Option<Option<String>> = None;
-    let mut local = false;
-    let mut model = None;
+    let mut options = NativeCliExtras::default();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.to_str() {
             Some("--add-dir") => {
                 if let Some(dir) = iter.next() {
-                    add_dirs.push(std::path::PathBuf::from(dir));
+                    options.add_dirs.push(std::path::PathBuf::from(dir));
                 }
             }
             Some("--read-dir") => {
                 if let Some(dir) = iter.next() {
-                    read_dirs.push(std::path::PathBuf::from(dir));
+                    options.read_dirs.push(std::path::PathBuf::from(dir));
                 }
             }
-            Some("--resume-last") => {
-                resume = Some(None);
-            }
+            Some("--resume-last") => options.resume = Some(None),
             Some("--resume") => {
                 if let Some(id) = iter.next().and_then(|s| s.to_str()) {
-                    resume = Some(Some(id.to_owned()));
+                    options.resume = Some(Some(id.to_owned()));
                 }
             }
-            Some("--local") => local = true,
-            Some("--model") => {
+            Some("--local") => options.local = true,
+            Some(flag @ ("--model" | "--url")) => {
                 if let Some(value) = iter.next().and_then(|s| s.to_str()) {
                     let value = value.trim();
                     if !value.is_empty() {
-                        model = Some(value.to_owned());
+                        let slot = if flag == "--model" {
+                            &mut options.model
+                        } else {
+                            &mut options.url
+                        };
+                        *slot = Some(value.to_owned());
                     }
                 }
             }
             _ => {}
         }
     }
-    (add_dirs, read_dirs, resume, local, model)
+    options
 }
 
 fn restore_saved_session(
@@ -1560,7 +1640,11 @@ fn try_dispatch_native_turn(
     let tx = tx.clone();
     let cancel = cancel.clone();
     let steer = Arc::clone(steer);
-    let url = ollama_base_url();
+    let url = app
+        .native_ollama_url
+        .clone()
+        .unwrap_or_else(ollama_base_url);
+    let local_only = app.native_local_only;
     let model = app.model.clone();
     let session_id = app.session.clone();
     let workspace = app.workspace.clone();
@@ -1603,7 +1687,7 @@ fn try_dispatch_native_turn(
             ("google", "gemini-3.8-flash", "Google Gemini API"),
             ("deepseek", "deepseek-chat", "DeepSeek API"),
         ];
-        for (prov, mdl, label) in cloud_candidates {
+        for (prov, mdl, label) in cloud_candidates.into_iter().filter(|_| !local_only) {
             if let Some(cp) = crate::engine::cloud::CloudProvider::from_id(prov) {
                 if cp.resolve_api_key().is_some() {
                     picker_models.push((prov.to_owned(), mdl.to_owned()));
@@ -1676,13 +1760,17 @@ fn try_dispatch_native_turn(
             }
             NativeRoute::Health => {
                 let probe = crate::engine::ollama::probe_ollama(&url, Duration::from_secs(5));
-                let (cloud_ok, cloud_ms, cloud_err) =
-                    crate::engine::cloud::probe_arthera_backend(Duration::from_secs(3));
-                let cloud_line = if cloud_ok {
-                    format!("● **Arthera Backend**  connected ({cloud_ms} ms)")
+                let cloud_line = if local_only {
+                    "Cloud model checks are disabled in --local mode.".to_owned()
                 } else {
-                    let err = cloud_err.unwrap_or_else(|| "offline".to_owned());
-                    format!("○ **Arthera Backend**  {err} ({cloud_ms} ms)")
+                    let (ok, ms, error) =
+                        crate::engine::cloud::probe_arthera_backend(Duration::from_secs(3));
+                    if ok {
+                        format!("● **Arthera Backend**  connected ({ms} ms)")
+                    } else {
+                        let err = error.unwrap_or_else(|| "offline".to_owned());
+                        format!("○ **Arthera Backend**  {err} ({ms} ms)")
+                    }
                 };
                 let body = if probe.ok {
                     let models = if probe.models.is_empty() {
@@ -1700,7 +1788,13 @@ fn try_dispatch_native_turn(
                             .collect::<Vec<_>>()
                             .join(", ")
                     };
-                    if zh {
+                    if local_only {
+                        if zh {
+                            format!("● **Ollama** 已连接 · {models} ({} ms)\n{cloud_line}\n- 当前模型：`{model}`\n- 使用 `/model` 查看或切换模型。", probe.latency_ms)
+                        } else {
+                            format!("● **Ollama** connected · {models} ({} ms)\n{cloud_line}\n- Active model: `{model}`\n- Use `/model` to list or switch installed models.", probe.latency_ms)
+                        }
+                    } else if zh {
                         format!(
                             "● **Ollama**  已连接 · {} ({} ms)\n{}\n- 当前模型：`{}`\n- 工作区：`{}`\n- 提示：输入 `/health --model` 可测试模型实时生成，`/model` 可切换模型。",
                             models, probe.latency_ms, cloud_line, model, workspace
@@ -1713,7 +1807,9 @@ fn try_dispatch_native_turn(
                     }
                 } else {
                     let err = probe.error.unwrap_or_else(|| "unreachable".to_owned());
-                    if zh {
+                    if local_only {
+                        format!("Ollama offline ({err}). Start the configured loopback Ollama server and retry /health. {cloud_line}")
+                    } else if zh {
                         format!("● **Ollama**  未连接 ({err})\n{}\n- 请确认 Ollama 已启动 (`ollama serve`)，或输入 `/model` 切换云端模型。", cloud_line)
                     } else {
                         format!("● **Ollama**  offline ({err})\n{}\n- Start Ollama (`ollama serve`) or run `/model` to switch to a cloud model.", cloud_line)
@@ -1727,8 +1823,23 @@ fn try_dispatch_native_turn(
                 }));
             }
             NativeRoute::ModelList(target) => {
-                let probe = crate::engine::ollama::probe_ollama(&url, Duration::from_secs(3));
                 let selection = target.as_deref().map(split_model_selection);
+                let provider_name = selection.as_ref().and_then(|(provider, model)| {
+                    provider
+                        .as_deref()
+                        .or_else(|| model_provider_word(model).then_some(model.as_str()))
+                });
+                if let Some(provider) = provider_name {
+                    let provider = provider.to_ascii_lowercase();
+                    if let Err(error) = validate_native_model_provider(&provider, local_only) {
+                        let _ = tx.send(json!({"protocol":1, "type":"answer.delta", "text":error}));
+                        let _ = tx.send(
+                            json!({"protocol":1, "type":"turn.completed", "status":"failed"}),
+                        );
+                        return;
+                    }
+                }
+                let probe = crate::engine::ollama::probe_ollama(&url, Duration::from_secs(3));
                 let switch = match selection {
                     Some((provider, model))
                         if provider.is_some() || !model_provider_word(&model) =>
@@ -1738,10 +1849,29 @@ fn try_dispatch_native_turn(
                     _ => None,
                 };
                 if let Some((provider, next_model)) = switch {
-                    let local = matches!(
-                        provider.as_str(),
-                        "ollama" | "local" | "lmstudio" | "vllm" | "llamacpp"
-                    );
+                    let local = matches!(provider.as_str(), "ollama" | "local");
+                    let next_model = if local {
+                        let selected = if probe.ok {
+                            crate::engine::ollama_models::require_ollama_model(
+                                &probe.models,
+                                &next_model,
+                            )
+                        } else {
+                            Err("cannot verify installed Ollama models; start your local Ollama server and run ollama list".into())
+                        };
+                        match selected {
+                            Ok(model) => model,
+                            Err(error) => {
+                                let _ = tx.send(
+                                    json!({"protocol":1, "type":"answer.delta", "text":error}),
+                                );
+                                let _ = tx.send(json!({"protocol":1, "type":"turn.completed", "status":"failed"}));
+                                return;
+                            }
+                        }
+                    } else {
+                        next_model
+                    };
                     let keyed = crate::engine::cloud::CloudProvider::from_id(&provider)
                         .is_some_and(|cloud| cloud.resolve_api_key().is_some());
                     if !local && !keyed {
@@ -2172,6 +2302,7 @@ fn try_dispatch_native_turn(
                                     &history,
                                     &combined_prompt,
                                     effective_allow_write,
+                                    local_only,
                                     6,
                                     timeout,
                                     || cancel.is_cancelled(),
@@ -2281,6 +2412,11 @@ fn try_dispatch_native_turn(
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
             }
             NativeRoute::Doctor(arg) => {
+                if local_only {
+                    let _ = tx.send(json!({"protocol":1, "type":"answer.delta", "text":"Use /health to check this --local session's Ollama server without cloud probes."}));
+                    let _ = tx.send(json!({"protocol":1, "type":"turn.completed", "status":"ok"}));
+                    return;
+                }
                 let ws_path = std::path::PathBuf::from(&workspace);
                 let (text, status) = if arg.is_empty() {
                     let legacy = build_native_doctor_report(&ws_path);
@@ -2688,7 +2824,7 @@ fn try_dispatch_native_turn(
                             status = "failed";
                         }
                     }
-                } else if !model.is_empty() {
+                } else if !local_only && !model.is_empty() {
                     if let Some(cloud) = crate::engine::cloud::CloudProvider::from_id(&provider) {
                         if cloud.resolve_api_key().is_some() {
                             let sys = format!(
@@ -2757,6 +2893,7 @@ fn try_dispatch_native_turn(
                     &history,
                     &prompt,
                     allow_write,
+                    local_only,
                     6,
                     timeout,
                     || cancel.is_cancelled(),
@@ -4281,19 +4418,84 @@ mod tests {
             OsString::from("/tmp/ro"),
             OsString::from("--resume-last"),
         ];
-        let (rw, ro, resume, local, model) = parse_native_cli_extras(&args);
-        assert_eq!(rw.len(), 1);
-        assert_eq!(ro.len(), 1);
-        assert_eq!(resume, Some(None));
-        assert!(!local && model.is_none());
+        let options = parse_native_cli_extras(&args);
+        assert_eq!(options.add_dirs.len(), 1);
+        assert_eq!(options.read_dirs.len(), 1);
+        assert_eq!(options.resume, Some(None));
+        assert!(!options.local && options.model.is_none());
         let local_args = vec![
             OsString::from("--local"),
             OsString::from("--model"),
             OsString::from("ollama/qwen2.5-coder:7b"),
+            OsString::from("--url"),
+            OsString::from("http://127.0.0.1:11435"),
         ];
-        let (_, _, _, local, model) = parse_native_cli_extras(&local_args);
-        assert!(local);
-        assert_eq!(model.as_deref(), Some("ollama/qwen2.5-coder:7b"));
+        let options = parse_native_cli_extras(&local_args);
+        assert!(options.local);
+        assert_eq!(options.model.as_deref(), Some("ollama/qwen2.5-coder:7b"));
+        assert_eq!(options.url.as_deref(), Some("http://127.0.0.1:11435"));
+    }
+
+    #[test]
+    fn native_local_selection_preserves_the_installed_model_id() {
+        let tag = "models-team/gemma-custom:finance";
+        let selected =
+            native_start_model(Some(&format!("ollama/{tag}")), Some("openai/gpt-5"), true).unwrap();
+        assert_eq!(selected.as_deref(), Some(tag));
+        assert_eq!(
+            native_start_model(Some(tag), None, true)
+                .unwrap()
+                .as_deref(),
+            Some(tag)
+        );
+        assert_eq!(
+            native_start_model(None, Some("google/gemini-3"), true).unwrap(),
+            None
+        );
+        let probe = crate::engine::ollama::OllamaHealth {
+            ok: true,
+            models: vec!["other:latest".to_owned(), tag.to_owned()],
+            latency_ms: 0,
+            error: None,
+        };
+        assert_eq!(
+            choose_local_ollama_model(Some(tag), true, &probe).unwrap(),
+            tag
+        );
+        assert!(choose_local_ollama_model(Some("missing:xs"), true, &probe)
+            .unwrap_err()
+            .contains("missing:xs"));
+        assert!(choose_local_ollama_model(
+            Some(tag),
+            true,
+            &crate::engine::ollama::OllamaHealth { ok: false, ..probe }
+        )
+        .unwrap_err()
+        .contains("ollama list"));
+    }
+
+    #[test]
+    fn native_local_selection_rejects_cloud_and_unimplemented_routes() {
+        for provider in ["lmstudio", "llamacpp", "vllm", "openai-compatible"] {
+            let model = format!("{provider}/vendor/model");
+            for strict in [true, false] {
+                let error = native_start_model(Some(&model), None, strict).unwrap_err();
+                assert!(error.contains("Go-backed"));
+                assert!(validate_native_model_provider(provider, strict).is_err());
+            }
+        }
+        for provider in ["openai", "google", "arthera"] {
+            let model = format!("{provider}/model");
+            assert!(native_start_model(Some(&model), None, true).is_err());
+            assert!(validate_native_model_provider(provider, true).is_err());
+        }
+        let app = App {
+            native_local_only: true,
+            provider: "openai".into(),
+            model: "example".into(),
+            ..App::default()
+        };
+        assert!(native_cloud_provider(&app).is_none());
     }
 
     #[test]

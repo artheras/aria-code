@@ -15,15 +15,82 @@ pub struct OllamaHealth {
     pub error: Option<String>,
 }
 
+/// Resolve a CLI local-mode endpoint to a literal loopback origin. Ollama's
+/// native routes append /api/tags and /api/chat, so an API path is not a base.
+pub(crate) fn loopback_origin(raw: &str) -> Result<String, String> {
+    use std::net::{IpAddr, Ipv4Addr};
+    const HINT: &str = "--local requires an Ollama loopback base URL, e.g. http://127.0.0.1:11434 (without /v1 or credentials)";
+    let raw = raw.trim();
+    let input = if raw.contains("://") {
+        raw.to_owned()
+    } else {
+        format!("http://{raw}")
+    };
+    let uri = input
+        .parse::<ureq::http::Uri>()
+        .map_err(|_| HINT.to_owned())?;
+    let scheme = uri
+        .scheme_str()
+        .filter(|s| matches!(*s, "http" | "https"))
+        .ok_or(HINT)?;
+    let authority = uri
+        .authority()
+        .filter(|a| !a.as_str().contains('@'))
+        .ok_or(HINT)?;
+    if !matches!(uri.path(), "" | "/") || uri.query().is_some() || input.contains('#') {
+        return Err(HINT.into());
+    }
+    let host = authority
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let addr = if host.eq_ignore_ascii_case("localhost") {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        host.parse::<IpAddr>()
+            .ok()
+            .filter(IpAddr::is_loopback)
+            .ok_or(HINT)?
+    };
+    let port = if let Some(port) = authority.port() {
+        format!(":{}", port.as_u16())
+    } else if authority.as_str() == authority.host() {
+        String::new()
+    } else {
+        return Err(HINT.into());
+    };
+    let host = match addr {
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    };
+    Ok(format!("{scheme}://{host}{port}"))
+}
+
+pub(super) fn http_agent(base_url: &str, timeout: Duration) -> ureq::Agent {
+    let mut builder = ureq::Agent::config_builder().timeout_global(Some(timeout));
+    // Loopback model traffic must not inherit a proxy or follow redirects.
+    // Retain the existing transport for deliberately remote Ollama servers.
+    if loopback_origin(base_url).is_ok() {
+        builder = builder.proxy(None).max_redirects(0);
+    }
+    builder.build().new_agent()
+}
+
 /// Probe a local or remote Ollama server via `/api/tags`.
 pub fn probe_ollama(base_url: &str, timeout: Duration) -> OllamaHealth {
     let url = format!("{}/api/tags", base_url.trim_end_matches('/'));
     let start = Instant::now();
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent();
+    let agent = http_agent(base_url, timeout);
     match agent.get(&url).call() {
+        Ok(resp) if !resp.status().is_success() => OllamaHealth {
+            ok: false,
+            models: Vec::new(),
+            latency_ms: start.elapsed().as_millis(),
+            error: Some(format!(
+                "Ollama model listing returned HTTP {}",
+                resp.status()
+            )),
+        },
         Ok(mut resp) => {
             let latency_ms = start.elapsed().as_millis();
             match resp.body_mut().read_to_string() {
@@ -168,15 +235,15 @@ pub fn stream_chat_with_history_cancelable(
         "stream": true,
         "messages": messages
     });
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent();
+    let agent = http_agent(base_url, timeout);
     let mut resp = agent
         .post(&url)
         .content_type("application/json")
         .send(payload.to_string())
         .map_err(|e| format!("Ollama request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Ollama chat returned HTTP {}", resp.status()));
+    }
 
     let reader = BufReader::new(resp.body_mut().as_reader());
     let mut full = String::new();
@@ -201,6 +268,50 @@ pub fn stream_chat_with_history_cancelable(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_local_origins_only_accept_loopback_ollama_bases() {
+        assert_eq!(
+            loopback_origin("localhost:11435/").unwrap(),
+            "http://127.0.0.1:11435"
+        );
+        assert_eq!(
+            loopback_origin("http://[::1]:8080").unwrap(),
+            "http://[::1]:8080"
+        );
+        for bad in [
+            "https://192.0.2.1:11434",
+            "http://localhost:11434/v1",
+            "http://localhost.example.invalid",
+            "http://user@localhost",
+            "http://localhost:bad",
+            "http://localhost/?x=1",
+            "http://localhost/#path",
+        ] {
+            assert!(loopback_origin(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn native_local_ollama_health_does_not_follow_redirects() {
+        use std::{io::Write, net::TcpListener, thread};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut request = String::new();
+            BufReader::new(&sock).read_line(&mut request).unwrap();
+            assert!(request.starts_with("GET /api/tags "));
+            write!(
+                sock,
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/not-followed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ).unwrap();
+        });
+        let outcome = probe_ollama(&format!("http://{addr}"), Duration::from_secs(2));
+        server.join().unwrap();
+        assert!(!outcome.ok);
+        assert!(outcome.error.unwrap().contains("302"));
+    }
 
     #[test]
     fn parses_ollama_tags_response() {

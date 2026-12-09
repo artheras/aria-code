@@ -104,12 +104,14 @@ For GitHub notifications, open [this repository](https://github.com/artheras/ari
 
 Native macOS/Linux updates retain interrupted transfers and can use the verified official npm platform artifact when GitHub downloads fail. For recovery and a model generation check (`aria health --model --tools --json`), see [updates and model diagnostics](docs/update-and-model-diagnostics.md).
 
-To use a local model, install [Ollama](https://ollama.com/download), pull a coding model, and start Aria in local-only mode. `--local` talks only to Ollama. It does not call Google, even when no `--model` is given and a Google model was saved earlier. With no model argument, that start uses `qwen2.5-coder:7b` unless a non-Google model is already saved.
+For the native interactive terminal, install [Ollama](https://ollama.com/download), pull a model, and use `--local`. This mode uses an Ollama server on loopback, not a cloud model. Copy the exact installed tag from `ollama list`. Set `--url` if your server uses a different address or port; this overrides `OLLAMA_HOST`.
 
 ```bash
 ollama pull qwen2.5-coder:7b
-aria-code --local
+aria-code --local --model ollama/qwen2.5-coder:7b --url http://127.0.0.1:11434
 ```
+
+Without a model argument, Aria uses an installed Ollama model when available. A raw model file is not a running Ollama server. LM Studio, llama.cpp, and vLLM require the Go-backed command-line route described in [updates and model diagnostics](docs/update-and-model-diagnostics.md), not the native interactive selector. `--local` applies to model routing, not to separately authorized commands, tools, or integrations.
 
 Inside the session, switch to the tag you pulled. These three commands select the same local model:
 
