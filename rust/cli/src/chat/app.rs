@@ -893,10 +893,8 @@ impl App {
                 };
                 // The runtime's delivery report, written from what the turn
                 // did; delivery_report=false hides it here.
-                if let Some(report) = v["delivery"]["text"].as_str() {
-                    if v["delivery"]["show"].as_bool().unwrap_or(true) {
-                        self.add("delivery", &limited(report), false);
-                    }
+                if let Some(report) = crate::render::delivery_text(&v) {
+                    self.add("delivery", &limited(&report), false);
                 }
                 // The worker says when it has already told the user what went
                 // wrong, in their language. Printing the raw text again, with
@@ -1801,6 +1799,19 @@ mod tests {
         )
         .unwrap();
         assert_ne!(a.entries.back().unwrap().role, "delivery");
+
+        a.editor.insert("One more");
+        a.submit();
+        let mut completion: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/fixtures/delivery-report.v1.json"
+        ))
+        .unwrap();
+        completion["turn_id"] = json!("turn-3");
+        a.event(completion).unwrap();
+        let last = a.entries.back().unwrap();
+        assert_eq!(last.role, "delivery");
+        assert!(last.text.contains("changed again after the last check"));
+        assert!(last.text.contains("L1 low · Local test"));
     }
 
     #[test]

@@ -8,6 +8,7 @@ publish = false
 description = "Import resolution for Aria Code's project graph"
 
 [dependencies]
+aria-protocol = { path = "../protocol" }
 rayon = "1.10"
 regex = "1.10"
 rustpython-parser = { version = "0.4", default-features = false, features = ["num-bigint"] }

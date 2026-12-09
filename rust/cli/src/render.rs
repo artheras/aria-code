@@ -1,5 +1,7 @@
 //! A bounded, single-turn JSONL consumer. Rendering never executes event data.
+use aria_protocol::delivery::DeliveryRef;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::io::{BufRead, Write};
 
 pub const MAX_EVENT: usize = aria_protocol::MAX_RECORD_BYTES;
@@ -14,6 +16,24 @@ fn display(text: &str) -> String {
                 && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
         })
         .collect()
+}
+
+/// CLI and TUI use the same visible report. Prefer existing host-rendered
+/// text for compatibility while accepting structured-only completion events.
+pub(crate) fn delivery_text(event: &Value) -> Option<Cow<'_, str>> {
+    let delivery = DeliveryRef::from_completion(event)?;
+    if !delivery.visible() {
+        return None;
+    }
+    if let Some(text) = delivery.text() {
+        return Some(Cow::Borrowed(text));
+    }
+    delivery
+        .status()
+        .filter(|status| !status.trim().is_empty())?;
+    Some(Cow::Owned(aria_graph::delivery::render_delivery_report(
+        delivery.payload(),
+    )))
 }
 
 fn label(text: &str) -> String {
@@ -271,6 +291,14 @@ impl Renderer {
                             .map_err(|e| e.to_string())?;
                     }
                 }
+                if let Some(report) = delivery_text(&event) {
+                    let safe = display(&report);
+                    let mut end = safe.len().min(262_144);
+                    while !safe.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    writeln!(diagnostics, "{}", &safe[..end]).map_err(|e| e.to_string())?;
+                }
             }
             _ => unreachable!(),
         }
@@ -389,6 +417,41 @@ mod tests {
             events
         );
     }
+    #[test]
+    fn shared_delivery_is_visible_without_changing_stdout_or_jsonl() {
+        let mut end: Value = serde_json::from_str(include_str!(
+            "../../../contracts/fixtures/delivery-report.v1.json"
+        ))
+        .unwrap();
+        let events = [start(), end.clone()];
+        let (status, out, err) = run(&events, false);
+        assert_eq!(status.unwrap(), 0);
+        assert_eq!(out, "Drafted the check.\n");
+        for part in [
+            "src/model.rs",
+            "changed again after the last check",
+            "not run: cargo test --doc",
+            "L1 low · Local test",
+            "Outside the approved scope",
+        ] {
+            assert!(err.contains(part), "missing {part} in {err}");
+        }
+
+        let (_, jsonl, err) = run(&events, true);
+        assert!(err.is_empty());
+        assert_eq!(
+            serde_json::from_str::<Value>(jsonl.lines().last().unwrap()).unwrap(),
+            end
+        );
+
+        end["delivery"]["text"] = json!("Legacy summary\u{1b}");
+        let (_, _, err) = run(&[start(), end.clone()], false);
+        assert_eq!(err, "[Aria] google/gemini\nLegacy summary\n");
+        end["delivery"]["show"] = json!(false);
+        let (_, _, err) = run(&[start(), end], false);
+        assert_eq!(err, "[Aria] google/gemini\n");
+    }
+
     #[test]
     fn rejects_truncated_polluted_or_out_of_order_protocol() {
         for events in [
