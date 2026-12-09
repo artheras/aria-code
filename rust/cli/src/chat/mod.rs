@@ -2963,11 +2963,13 @@ fn try_dispatch_native_turn(
                         crate::engine::policy::general_system_prompt("today"),
                         workspace
                     );
-                    match crate::engine::ollama::stream_chat_cancelable(
+                    match crate::engine::ollama::stream_chat_with_history_cancelable(
                         &url,
                         &model,
                         &sys,
+                        &[],
                         &review_prompt,
+                        local_only,
                         timeout,
                         || cancel.is_cancelled(),
                         |delta| {
@@ -3161,6 +3163,7 @@ fn try_dispatch_native_turn(
                     &sys,
                     &history,
                     &prompt,
+                    local_only,
                     timeout,
                     || cancel.is_cancelled(),
                     |delta| {

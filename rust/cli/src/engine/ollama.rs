@@ -93,6 +93,22 @@ pub fn verify_installed_model(
     super::ollama_models::require_ollama_model(&health.models, requested)
 }
 
+/// A strict local turn is pinned to its already-selected model. Check the
+/// current catalog before disclosing any prompt or tool result to inference.
+pub(crate) fn require_local_model_available(
+    origin: &str,
+    selected: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    let resolved = verify_installed_model(origin, selected, timeout.min(Duration::from_secs(3)))?;
+    if resolved != selected {
+        return Err(format!(
+            "Ollama model {selected:?} is not installed under that exact ID. Use /model to select {resolved:?} explicitly."
+        ));
+    }
+    Ok(())
+}
+
 pub fn parse_tags_models(body: &str) -> Vec<String> {
     let Ok(val) = serde_json::from_str::<Value>(body) else {
         return Vec::new();
@@ -257,6 +273,7 @@ pub fn stream_chat_cancelable(
         system_prompt,
         &[],
         user_message,
+        false,
         timeout,
         should_cancel,
         on_token,
@@ -271,10 +288,25 @@ pub fn stream_chat_with_history_cancelable(
     system_prompt: &str,
     history: &[(String, String)],
     user_message: &str,
+    local_model_only: bool,
     timeout: Duration,
     should_cancel: impl Fn() -> bool,
     mut on_token: impl FnMut(&str),
 ) -> Result<String, String> {
+    if should_cancel() {
+        return Err("cancelled".into());
+    }
+    let local_origin;
+    let base_url = if local_model_only {
+        local_origin = loopback_origin(base_url)?;
+        require_local_model_available(&local_origin, model, timeout)?;
+        &local_origin
+    } else {
+        base_url
+    };
+    if should_cancel() {
+        return Err("cancelled".into());
+    }
     let url = format!("{}/api/chat", base_url.trim_end_matches('/'));
     let mut messages = Vec::with_capacity(history.len() + 2);
     messages.push(json!({ "role": "system", "content": system_prompt }));
