@@ -265,3 +265,74 @@ func solveSpatialConstraintsTool(ctx context.Context, params map[string]any) too
 	}
 	return toolResult{Success: true, Data: reply.Result}
 }
+
+// Go grants read access through os.Root. The Rust worker receives only the
+// already-scoped bytes and a known format, never a user-controlled path.
+func inspect3DAssetTool(ctx context.Context, sc *scope, params map[string]any) toolResult {
+	if err := ctx.Err(); err != nil {
+		return failed(err)
+	}
+	if err := noHostFlags(params); err != nil {
+		return failed(err)
+	}
+	rawPath := strings.TrimSpace(str(params, "path", ""))
+	if rawPath == "" {
+		return failed(errors.New("inspect_3d_asset requires 'path' parameter"))
+	}
+	scoped, err := sc.open(rawPath, false)
+	if err != nil {
+		return failed(err)
+	}
+	defer scoped.Close()
+	ext := strings.ToLower(filepath.Ext(scoped.absolute))
+	switch ext {
+	case ".obj", ".stl", ".gltf", ".glb":
+	default:
+		return failed(fmt.Errorf("unsupported 3D asset format '%s'; supported: .gltf, .glb, .obj, .stl", ext))
+	}
+	bin := sessionExportBinary()
+	if bin == "" {
+		return failed(errors.New("Rust 3D asset inspector is unavailable; install the matching aria-native package"))
+	}
+	bin, err = filepath.Abs(bin)
+	if err != nil {
+		return failed(err)
+	}
+	input, err := readRegular(scoped, 64<<20)
+	if err != nil {
+		return failed(err)
+	}
+	run, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(run, bin, "--host-asset-inspect-v1", ext)
+	cmd.Dir = filepath.Dir(bin)
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.WaitDelay = time.Second
+	stdout, stderr := exportBuffer{limit: 64 << 10}, exportBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	if run.Err() != nil {
+		return failed(run.Err())
+	}
+	if stdout.exceeded || stderr.exceeded {
+		return failed(errors.New("Rust 3D asset inspection exceeds the output limit"))
+	}
+	if err != nil {
+		return failed(errors.New("Rust 3D asset inspector could not complete; check the matching aria-native package"))
+	}
+	var reply struct {
+		OK     *bool          `json:"ok"`
+		Result map[string]any `json:"result"`
+		Error  string         `json:"error"`
+	}
+	if json.Unmarshal(stdout.buffer.Bytes(), &reply) != nil || reply.OK == nil {
+		return failed(errors.New("invalid result from the Rust 3D asset inspector"))
+	}
+	if !*reply.OK && reply.Error != "" {
+		return failed(errors.New(reply.Error))
+	}
+	if !*reply.OK || reply.Result == nil {
+		return failed(errors.New("invalid result from the Rust 3D asset inspector"))
+	}
+	return toolResult{Success: true, Data: reply.Result}
+}

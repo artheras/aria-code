@@ -4,6 +4,7 @@ import os
 import queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socketserver
+import struct
 import subprocess
 import threading
 
@@ -54,6 +55,10 @@ def stream(tmp_path):
                     output = [dict(functionCall=dict(name="read_file", args=dict(path="note.txt")))]
                 elif text == "write note.txt":
                     output = [dict(functionCall=dict(name="write_file", args=dict(path="note.txt", content="Actual SDK native write.\n")))]
+                elif text.startswith("Inspect fixture "):
+                    output = [dict(functionCall=dict(name="inspect_3d_asset", args={
+                        "path": text.removeprefix("Inspect fixture "),
+                    }))]
                 elif text == "Inspect demo geometry":
                     output = [dict(functionCall=dict(name="solve_spatial_constraints", args={
                         "operation": "distance_matrix",
@@ -333,6 +338,59 @@ def test_packaged_exec_uses_rust_for_the_spatial_tool(stream):
     assert result["data"]["min_clearance_m"] == 0.4
     assert result["data"]["pairs"][0]["center_distance_m"] == 0.5
     assert not list(project.iterdir())
+
+
+def asset_fixture(kind):
+    obj = b"v 0 0 0\nv 2 0 0\nv 0 3 0\nusemtl plain\nf 1 2 3\n"
+    ascii_stl = b"solid tri\nvertex 0 0 0\nvertex 2 0 0\nvertex 0 3 0\nendfacet\nendsolid tri\n"
+    binary_stl = bytes(80) + struct.pack("<I12fH", 1, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0)
+    gltf = json.dumps({"asset": {"version": "2.0"},
+                       "buffers": [{"uri": "not-read.bin", "byteLength": 36}],
+                       "accessors": [{"min": [0, 0, 0], "max": [2, 3, 0], "count": 3}],
+                       "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+                       "materials": [{}]}).encode()
+    chunk = gltf + b" " * (-len(gltf) % 4)
+    glb = struct.pack("<4sIII4s", b"glTF", 2, 20 + len(chunk), len(chunk), b"JSON") + chunk
+    return {"obj": ("triangle.OBJ", obj, 1), "ascii-stl": ("triangle.stl", ascii_stl, 0),
+            "binary-stl": ("binary.stl", binary_stl, 0), "gltf": ("triangle.gltf", gltf, 1),
+            "glb": ("triangle.glb", glb, 1)}[kind]
+
+
+@pytest.mark.parametrize("kind", ["obj", "ascii-stl", "binary-stl", "gltf", "glb"])
+def test_packaged_exec_inspects_3d_assets_through_rust(stream, kind):
+    project, _, requests, call = stream
+    name, payload, materials = asset_fixture(kind)
+    (project / name).write_bytes(payload)
+    process, events = call("Inspect fixture " + name, rust=True)
+    assert process.returncode == 0, (process.stdout, process.stderr)
+    assert any(e["type"] == "tool.completed" and e["tool"] == "inspect_3d_asset"
+               and e["success"] for e in events)
+    response = next(part["functionResponse"]["response"] for record in requests
+                    for turn in record["contents"] for part in turn["parts"]
+                    if part.get("functionResponse", {}).get("name") == "inspect_3d_asset")
+    dt = "." + name.rsplit(".", 1)[1].lower()
+    assert response["success"] is True
+    assert response["data"] == {
+        "format": dt, "file_size_bytes": len(payload), "vertex_count": 3, "triangle_count": 1,
+        "bounding_box_min": [0, 0, 0], "bounding_box_max": [2, 3, 0], "center": [1, 1.5, 0],
+        "dimensions": [2, 3, 0], "material_count": materials, "texture_count": 0,
+        "animation_count": 0, "recommendations": None,
+        "summary": f"{dt[1:].upper()} 3D model | 1 triangles | 3 vertices | BoundingBox: [2.00, 3.00, 0.00]m | Size: {len(payload) / 1024:.1f} KB",
+    }
+    assert sorted(p.name for p in project.iterdir()) == [name]
+
+
+def test_3d_asset_packaged_exec_returns_rust_error(stream):
+    project, _, requests, call = stream
+    (project / "broken.glb").write_bytes(b"NOPE" + bytes(16))
+    process, events = call("Inspect fixture broken.glb", rust=True)
+    assert process.returncode == 0
+    assert any(e["type"] == "tool.completed" and e["tool"] == "inspect_3d_asset"
+               and not e["success"] for e in events)
+    response = next(part["functionResponse"]["response"] for record in requests
+                    for turn in record["contents"] for part in turn["parts"]
+                    if part.get("functionResponse", {}).get("name") == "inspect_3d_asset")
+    assert response == {"success": False, "error": "failed to inspect 3D asset: invalid GLB magic header"}
 
 
 @pytest.mark.parametrize("paired", [False, True], ids=["compatibility-host", "rust-startup-restore"])
