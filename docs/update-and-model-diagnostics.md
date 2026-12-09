@@ -95,3 +95,27 @@ accepts 1–60. Expiration cancels the active request.
 Reports omit raw provider error bodies and credentials. A 403 `generateContent`
 error is an authentication/permission failure; a 404 model error is model
 availability. Neither should be retried as a quota problem.
+
+## Go-backed local model execution
+
+Downloading a model file is not enough for Aria to use it. Start the model in
+a local inference server that supports its format. For Ollama, copy the full
+installed ID (including its tag) from `ollama list`; for LM Studio, llama.cpp,
+or vLLM, use the ID returned by that server's `/v1/models` endpoint. Aria does
+not open GGUF files itself.
+
+When the bundled Go runtime backs the native `exec` command, pass the prompt
+before local flags for compatibility with older parsers:
+
+```sh
+aria-native exec --jsonl "Reply with OK" -- --local --model ollama/qwen2.5-coder:7b --url http://127.0.0.1:11434
+aria-native exec --jsonl "Reply with OK" -- --local --model lmstudio/MODEL_ID --url http://127.0.0.1:1234/v1
+aria-native exec --jsonl "Reply with OK" -- --local --model llamacpp/MODEL_ID --url http://127.0.0.1:8080/v1
+```
+
+In this Go runtime, `--local` restricts **model traffic** to the selected
+Ollama, LM Studio, llama.cpp, or vLLM server on loopback. It does not use
+cloud fallbacks, role-specific model overrides, proxies, or redirects. This
+argument is not a network sandbox for separately enabled tools. The local
+TUI/provider selector is a different code path; these commands do not verify
+its provider support. Each model still needs separate text and tool checks.
