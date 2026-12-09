@@ -1,3 +1,5 @@
+mod file_backtest;
+
 use aria_quant::{
     calculate_greeks, calculate_risk_metrics, check_order_compliance, compute_wacc, dcf_valuation,
     implied_volatility, optimize_min_variance, optimize_risk_parity, peer_comps_valuation,
@@ -24,6 +26,7 @@ fn print_usage() {
            dcf           Run Discounted Cash Flow (DCF) valuation\n\
            wacc          Compute Weighted Average Cost of Capital (WACC)\n\
            peer-comps    Run Peer Multiples (EV/EBITDA, P/E, EV/Revenue) valuation\n\
+           strategy-backtest-file --input FILE   Run a legacy JSON strategy backtest locally\n\
          If json_payload is omitted, payload is read from stdin."
     );
 }
@@ -41,6 +44,16 @@ fn read_input(args: &[String]) -> Result<String, String> {
 }
 
 fn main() {
+    // Keep native path bytes rather than converting file names to Unicode.
+    let mut os_args = env::args_os().skip(1);
+    if os_args
+        .next()
+        .is_some_and(|arg| arg == "strategy-backtest-file")
+    {
+        let args = os_args.collect::<Vec<_>>();
+        let code = file_backtest::command(&args, io::stdout().lock(), io::stderr().lock());
+        std::process::exit(code);
+    }
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         print_usage();

@@ -1,7 +1,6 @@
-"""Functional parity of the native domain binary against the current engine.
+"""File backtest contract through aria-quant and the aria-runtime alias.
 
-Only the test oracle uses Python; the program under test is the Go executable.
-CI supplies ARIA_GO_RUNTIME_BINARY after building it from the checkout.
+Checked-in Python-engine fixtures run without the external oracle.
 """
 from __future__ import annotations
 
@@ -10,19 +9,11 @@ import datetime as dt
 import json
 import math
 import os
+from pathlib import Path
 import random
 import subprocess
 
 import pytest
-
-try:
-    from arthera_finance.backtest_engine import Bar, BacktestEngine, get_strategy
-except ImportError:
-    pytest.skip(
-        "arthera_finance.backtest_engine moved to artheras/financial-service; install it to run Go parity oracle",
-        allow_module_level=True,
-    )
-
 
 def cases():
     def series(values, opens=None, missing=()):
@@ -56,6 +47,8 @@ def cases():
 
 
 def expected(request):
+    module = pytest.importorskip("arthera_finance.backtest_engine")
+    Bar, BacktestEngine, get_strategy = module.Bar, module.BacktestEngine, module.get_strategy
     data = {s: [Bar(**b) for b in bars] for s, bars in request["data"].items()}
     engine = BacktestEngine(**{k: request[k] for k in ("starting_cash", "commission", "slippage", "periods_per_year") if k in request})
     parameters = {k: request[k] for k in ("fast", "slow", "weight") if k in request and (k == "weight" or request["strategy"] == "sma_cross")}
@@ -77,13 +70,69 @@ def same_result(got, want, path="result"):
         assert got == want, path
 
 
-@pytest.mark.parametrize("name,case", list(cases()))
-def test_native_backtest_matches_existing_business_results(tmp_path, name, case):
-    binary = os.environ.get("ARIA_GO_RUNTIME_BINARY")
+def run_file(command, source):
+    return subprocess.run([*command, "--input", str(source)], capture_output=True, text=True, encoding="utf-8",
+                          timeout=10)
+
+
+def command_for(kind):
+    key, command = ("ARIA_QUANT_BINARY", "strategy-backtest-file") if kind == "rust" else (
+        "ARIA_GO_RUNTIME_BINARY", "backtest")
+    binary = os.environ.get(key)
     if not binary:
-        pytest.skip("Native Go runtime is built by the native-runtime CI job")
+        pytest.skip(f"Build and configure {key} first")
+    return [binary, command]
+
+
+FIXTURE_FILE = Path(__file__).resolve().parents[1] / "rust/quant/tests/fixtures/strategy-backtest.json"
+FIXTURES = json.loads(FIXTURE_FILE.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("f", FIXTURES, ids=[f["name"] for f in FIXTURES])
+@pytest.mark.parametrize("kind", ["rust", "legacy-alias"])
+def test_file_backtest_matches_checked_in_business_results(tmp_path, f, kind):
+    command = command_for(kind)
+    source = tmp_path / "bars.json"
+    source.write_text(json.dumps(f["input"]), encoding="utf-8")
+    process = run_file(command, source)
+    assert process.returncode == 0 and not process.stderr, (f["name"], process.stderr)
+    same_result(json.loads(process.stdout), f["expected"])
+
+
+@pytest.mark.parametrize("kind", ["rust", "legacy-alias"])
+def test_file_backtest_order_and_error_contract(tmp_path, kind):
+    command = command_for(kind)
+    source = tmp_path / "行情 bars.json"
+    source.write_text('{"strategy":"buy_hold","data":{"ZZZ":[],"AAA":[]}}', encoding="utf-8")
+    success = run_file(command, source)
+    assert success.returncode == 0 and not success.stderr
+    assert json.loads(success.stdout)["symbols"] == ["ZZZ", "AAA"]
+
+    def error(result, fragment):
+        assert result.returncode == 2 and not result.stdout, (result.returncode, result.stdout, result.stderr)
+        assert fragment in json.loads(result.stderr)["error"]
+
+    for invalid, fragment in [
+        ('{"data":{"AAA":[],"AAA":[]}}', "duplicate symbol"),
+        ('{"data":[]}', "object of symbol/bar arrays"),
+        ('{"data":{"AAA":null}}', "invalid backtest input"),
+        ('{"data":{},"strategy":"unknown"}', "strategy"),
+    ]:
+        source.write_text(invalid, encoding="utf-8")
+        error(run_file(command, source), fragment)
+        assert source.read_text(encoding="utf-8") == invalid
+    error(run_file(command, tmp_path / "missing.json"), "could not read backtest input")
+    error(run_file(command, tmp_path), "regular file")
+    error(subprocess.run(command, capture_output=True, text=True, encoding="utf-8", timeout=10),
+          "usage: aria-runtime backtest --input data.json")
+
+
+@pytest.mark.parametrize("name,case", list(cases()))
+def test_native_backtest_matches_live_python_oracle(tmp_path, name, case):
+    command = command_for("rust")
+    reference = expected(case)
     source = tmp_path / "bars.json"
     source.write_text(json.dumps(case), encoding="utf-8")
-    process = subprocess.run([binary, "backtest", "--input", str(source)], capture_output=True, text=True, encoding="utf-8", timeout=10)
+    process = run_file(command, source)
     assert process.returncode == 0, (name, process.stderr)
-    same_result(json.loads(process.stdout), expected(case))
+    same_result(json.loads(process.stdout), reference)
