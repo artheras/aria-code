@@ -783,6 +783,7 @@ enum NativeRoute {
     Clear,
     Health,
     ModelList(Option<String>),
+    ModelCheck(Option<String>, bool, bool),
     Sessions(Option<String>),
     Resume(Option<String>),
     Review(Option<String>),
@@ -846,6 +847,27 @@ fn classify_native_route(app: &App, request: &Value) -> Option<NativeRoute> {
     }
     if text == "/health" && (is_ollama || app.provider.is_empty()) {
         return Some(NativeRoute::Health);
+    }
+    if is_ollama {
+        let args: Vec<_> = text.split_whitespace().collect();
+        if matches!(
+            args.as_slice(),
+            ["/health", "--model"]
+                | ["/health", "--model", "--json"]
+                | ["/health", "--model", "--tools"]
+                | ["/health", "--model", "--tools", "--json"]
+        ) {
+            return Some(NativeRoute::ModelCheck(
+                None,
+                args.contains(&"--tools"),
+                args.contains(&"--json"),
+            ));
+        }
+    }
+    if let Some(tag) = text.strip_prefix("/model check ").map(str::trim) {
+        if !tag.is_empty() && tag.split_whitespace().count() == 1 {
+            return Some(NativeRoute::ModelCheck(Some(tag.to_owned()), true, false));
+        }
     }
     if text == "/scan" {
         return Some(NativeRoute::Scan);
@@ -1483,6 +1505,33 @@ fn collect_agent_history(app: &App, current_prompt: &str) -> Vec<(String, String
     history
 }
 
+const MODEL_CHECK_TTL: Duration = Duration::from_secs(300);
+type ModelChecks = Arc<
+    std::sync::Mutex<
+        std::collections::HashMap<(String, String), (Instant, crate::engine::ollama::ModelCheck)>,
+    >,
+>;
+
+fn model_check_note(check: Option<crate::engine::ollama::ModelCheck>, zh: bool) -> String {
+    let conversation = match (check.map(|v| v.text), zh) {
+        (None, true) => "对话未验证",
+        (None, false) => "chat unchecked",
+        (Some(true), true) => "对话通过",
+        (Some(true), false) => "chat passed",
+        (Some(false), true) => "对话未通过",
+        (Some(false), false) => "chat not passed",
+    };
+    let tools = match (check.and_then(|v| v.tools), zh) {
+        (None, true) => "工具未验证",
+        (None, false) => "tools unchecked",
+        (Some(true), true) => "工具通过",
+        (Some(true), false) => "tools passed",
+        (Some(false), true) => "工具未通过",
+        (Some(false), false) => "tools not passed",
+    };
+    format!("{conversation} · {tools}")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn try_dispatch_native_turn(
     app: &mut App,
@@ -1653,6 +1702,7 @@ fn try_dispatch_native_turn(
     let history = collect_agent_history(app, &prompt);
     let provider = app.provider.clone();
 
+    let model_checks = Arc::clone(&app.native_model_checks);
     if matches!(route, NativeRoute::ModelList(None)) {
         let probe = crate::engine::ollama::probe_ollama(&url, Duration::from_secs(2));
         let mut choices: Vec<Value> = Vec::new();
@@ -1665,20 +1715,25 @@ fn try_dispatch_native_turn(
             } else {
                 "Local Ollama".into()
             });
-            let note = if *m == model {
+            let checked = crate::engine::ollama::loopback_origin(&url)
+                .ok()
+                .and_then(|origin| {
+                    let checks = model_checks.lock().ok()?;
+                    checks.get(&(origin, m.clone())).and_then(|(at, report)| {
+                        (at.elapsed() < MODEL_CHECK_TTL).then_some(*report)
+                    })
+                });
+            let active = if *m == model && provider == "ollama" {
                 if zh {
-                    "当前选中 · 本地推理"
+                    "当前 · "
                 } else {
-                    "active · local"
+                    "active · "
                 }
             } else {
-                if zh {
-                    "本地推理"
-                } else {
-                    "local"
-                }
+                ""
             };
-            choices.push(json!([m, note]));
+            let note = model_check_note(checked, zh);
+            choices.push(json!([m, format!("{active}{note}")]));
         }
         let cloud_candidates = [
             ("arthera", "aria-pro", "Arthera Backend (API)"),
@@ -1702,13 +1757,25 @@ fn try_dispatch_native_turn(
         }
         if !choices.is_empty() {
             let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
+            let selected = picker_models
+                .iter()
+                .position(|(candidate_provider, candidate_model)| {
+                    candidate_provider == &provider && candidate_model == &model
+                })
+                .unwrap_or(0);
+            let hint = if zh {
+                "关闭后输入 /model check <标签> 实测"
+            } else {
+                "Close and run /model check <tag> to test"
+            };
             let _ = tx.send(json!({
                 "protocol": 1,
                 "type": "input.requested",
                 "request_id": "native-model-picker",
+                "context": if probe.models.is_empty() { "" } else { hint },
                 "title": if zh { "选择模型" } else { "Select a model" },
                 "picker": true,
-                "selected": 0,
+                "selected": selected,
                 "groups": groups,
                 "choices": choices,
             }));
@@ -1757,6 +1824,71 @@ fn try_dispatch_native_turn(
                 };
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+            }
+            NativeRoute::ModelCheck(target, tools, json_output) => {
+                let run = || {
+                    let origin = crate::engine::ollama::loopback_origin(&url)?;
+                    let requested = target.as_deref().unwrap_or(&model);
+                    let tag = crate::engine::ollama::verify_installed_model(
+                        &origin,
+                        requested,
+                        Duration::from_secs(3),
+                    )?;
+                    let report = crate::engine::ollama::check_model(
+                        &origin,
+                        &tag,
+                        tools,
+                        Duration::from_secs(25),
+                        || cancel.is_cancelled(),
+                    );
+                    if !cancel.is_cancelled() {
+                        if let Ok(mut checks) = model_checks.lock() {
+                            checks.retain(|_, (at, _)| at.elapsed() < MODEL_CHECK_TTL);
+                            let key = (origin, tag.clone());
+                            if let Ok(report) = report {
+                                if checks.len() >= 128 {
+                                    checks.clear();
+                                }
+                                checks.insert(key, (Instant::now(), report));
+                            } else {
+                                checks.remove(&key);
+                            }
+                        }
+                    }
+                    Ok::<_, String>((tag, report?))
+                };
+                let (message, passed) = match run() {
+                    Ok((tag, report)) => {
+                        let message = if json_output {
+                            json!({"schema": "aria.native_model_check.v1", "provider": "ollama",
+                                "route": "local", "model": tag, "text_verified": report.text,
+                                "tools_verified": report.tools.unwrap_or(false),
+                                "tools_tested": report.tools.is_some()})
+                            .to_string()
+                        } else {
+                            format!(
+                                "`{tag}`: {}. {}",
+                                model_check_note(Some(report), zh),
+                                if zh {
+                                    "在 /model 中查看结果。"
+                                } else {
+                                    "See the result in /model."
+                                }
+                            )
+                        };
+                        (
+                            message,
+                            report.text && (!tools || report.tools == Some(true)),
+                        )
+                    }
+                    Err(error) => (error, false),
+                };
+                if !cancel.is_cancelled() {
+                    let _ =
+                        tx.send(json!({"protocol": 1, "type": "answer.delta", "text": message}));
+                    let _ = tx.send(json!({"protocol": 1, "type": "turn.completed",
+                        "status": if passed { "ok" } else { "failed" }}));
+                }
             }
             NativeRoute::Health => {
                 let probe = crate::engine::ollama::probe_ollama(&url, Duration::from_secs(5));
@@ -3929,6 +4061,70 @@ mod tests {
         answer(&mut app, &["see @src/"]);
         press(&mut app, KeyCode::Esc);
         assert!(app.file_items().is_empty());
+    }
+
+    #[test]
+    fn native_model_check_targets_ollama_without_changing_the_current_model() {
+        let tag = "my-team/custom:q4";
+        let mut app = App {
+            provider: "ollama".into(),
+            model: "other:latest".into(),
+            ..App::default()
+        };
+        let command = |text: &str| json!({"type":"turn.submit", "text":text});
+        assert_eq!(
+            classify_native_route(&app, &command(&format!("/model check {tag}"))),
+            Some(NativeRoute::ModelCheck(Some(tag.into()), true, false))
+        );
+        assert_eq!(
+            classify_native_route(&app, &command("/health --model --tools --json")),
+            Some(NativeRoute::ModelCheck(None, true, true))
+        );
+        assert_eq!(app.model, "other:latest");
+        app.provider = "openai".into();
+        assert!(!matches!(
+            classify_native_route(&app, &command("/health --model --tools")),
+            Some(NativeRoute::ModelCheck(..))
+        ));
+    }
+
+    #[test]
+    fn native_model_picker_separates_discovery_chat_and_tool_evidence() {
+        use crate::engine::ollama::ModelCheck;
+        assert_eq!(
+            model_check_note(None, false),
+            "chat unchecked · tools unchecked"
+        );
+        assert_eq!(
+            model_check_note(
+                Some(ModelCheck {
+                    text: true,
+                    tools: None
+                }),
+                false
+            ),
+            "chat passed · tools unchecked"
+        );
+        assert_eq!(
+            model_check_note(
+                Some(ModelCheck {
+                    text: true,
+                    tools: Some(false)
+                }),
+                false
+            ),
+            "chat passed · tools not passed"
+        );
+        assert_eq!(
+            model_check_note(
+                Some(ModelCheck {
+                    text: true,
+                    tools: Some(true)
+                }),
+                true
+            ),
+            "对话通过 · 工具通过"
+        );
     }
 
     // ── The searchable model picker ──────────────────────────────────────
