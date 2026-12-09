@@ -54,6 +54,12 @@ def stream(tmp_path):
                     output = [dict(functionCall=dict(name="read_file", args=dict(path="note.txt")))]
                 elif text == "write note.txt":
                     output = [dict(functionCall=dict(name="write_file", args=dict(path="note.txt", content="Actual SDK native write.\n")))]
+                elif text == "Inspect demo geometry":
+                    output = [dict(functionCall=dict(name="solve_spatial_constraints", args={
+                        "operation": "distance_matrix",
+                        "objects": [{"name": "left", "position": [0, 0, 0]},
+                                    {"name": "right", "position": [0.5, 0, 0]}],
+                    }))]
                 else:
                     output = [{"text": "你好！"}]
             self.send_response(200)
@@ -311,3 +317,19 @@ def test_packaged_exec_applies_rust_local_route_before_network(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+def test_packaged_exec_uses_rust_for_the_spatial_tool(stream):
+    project, _, requests, call = stream
+    process, events = call("Inspect demo geometry", rust=True)
+    assert process.returncode == 0, (process.stdout, process.stderr)
+    assert any(e["type"] == "tool.completed" and e["tool"] == "solve_spatial_constraints"
+               and e["success"] for e in events)
+    result = next(part["functionResponse"]["response"]
+                  for record in requests
+                  for turn in record["contents"]
+                  for part in turn["parts"]
+                  if part.get("functionResponse", {}).get("name") == "solve_spatial_constraints")
+    assert result["success"] is True
+    assert result["data"]["min_clearance_m"] == 0.4
+    assert result["data"]["pairs"][0]["center_distance_m"] == 0.5
+    assert not list(project.iterdir())

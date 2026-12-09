@@ -43,7 +43,7 @@ Usage:
   aria-native update install --to VERSION
   aria-native update auto-install --current VERSION
   aria-native update rollback
-  aria-native physical [jsonl|agent-jsonl|mcp|serve --listen 127.0.0.1:8765]
+  aria-native physical [jsonl|solve|agent-jsonl|mcp|serve --listen 127.0.0.1:8765]
   aria-native mcp-tools PROGRAM [ARGS...]
   aria-native mcp-serve [--allow-write] [--http ADDR]
   aria-native proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N] [--print-config TARGET]
@@ -2581,6 +2581,8 @@ fn main() {
     }
     let options = if args == [OsString::from("--host-model-route-v1")] {
         parse(vec!["model-select".into()])
+    } else if args == [OsString::from("--host-spatial-solve-v1")] {
+        parse(vec!["physical".into(), "solve".into()])
     } else if formal {
         frontend::options(
             args,
