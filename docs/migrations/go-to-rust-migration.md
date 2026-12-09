@@ -123,6 +123,25 @@ host-owned queue envelope, so delayed events from a retired turn cannot be
 reattributed to the active one. This protects the Rust TUI while the Go/Python
 application backend compatibility routes remain in place.
 
+## What can be removed today
+
+Go files with the same name or feature as a Rust module are not necessarily
+duplicates. The paired launcher still dispatches `app`, `stream` and `bridge`
+to `aria-runtime` in shipped builds. These are the current ownership boundaries:
+
+| Area | Rust owns | Go still owns |
+| --- | --- | --- |
+| Local models | Paired startup route and model selection policy | Provider transport, actual stream requests, and the strict standalone compatibility route |
+| Delivery | Shared report view and formatting | Gathering changes/checks/refusals, acceptance decisions, and emitting the completion |
+| Conversations | Export/import conversion and undo, fork, and regeneration transformations | Saved state, IDs, approval, persistence, and checkpoint operations |
+
+Remove an old implementation only after the real entrypoint has switched:
+test the packaged executable and wire output, show compatibility for existing
+state, and check Windows/macOS/Linux where host effects are involved. A
+production bridge or a test oracle is not cleanup simply because both languages
+have a related file. Build tools, relay and project-review are independent
+programs, not duplicates of `rust/cli`.
+
 ## Next migration sequence
 
 1. **Complete session/protocol consumers.** The session and application envelope
