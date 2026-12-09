@@ -3,6 +3,7 @@ pub mod asset_3d;
 pub mod bridge;
 pub mod safety;
 pub mod spatial;
+mod static_replay;
 pub mod task_agent;
 
 use crate::safety::{
@@ -727,9 +728,18 @@ pub fn entry(args: &[String]) -> Result<i32, String> {
                 .map_err(|e| e.to_string())?;
             Ok(0)
         }
+        [arg] if arg == "replay-static" => {
+            let mut out = io::stdout().lock();
+            serde_json::to_writer(&mut out, &static_replay::report()).map_err(|e| e.to_string())?;
+            writeln!(out).map_err(|e| e.to_string())?;
+            Ok(0)
+        }
         [arg] if arg == "serve" => serve("127.0.0.1:8765"),
         [arg, flag, address] if arg == "serve" && flag == "--listen" => serve(address),
-        _ => Err("Usage: physical [jsonl|agent-jsonl|mcp|serve --listen 127.0.0.1:8765]".into()),
+        _ => Err(
+            "Usage: physical [jsonl|agent-jsonl|mcp|replay-static|serve --listen 127.0.0.1:8765]"
+                .into(),
+        ),
     }
 }
 
