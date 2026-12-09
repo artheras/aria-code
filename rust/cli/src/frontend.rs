@@ -27,7 +27,8 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
     }
     let strict_local = args.iter().any(|arg| arg == "--local");
     let mut iter = args.into_iter();
-    let mut interactive = terminal && env::var("ARIA_FRONTEND").as_deref() != Ok("python");
+    let native_frontend = env::var("ARIA_FRONTEND").as_deref() != Ok("python");
+    let mut interactive = terminal && native_frontend;
     while let Some(arg) = iter.next() {
         let Some(flag) = arg.to_str() else {
             interactive = false;
@@ -37,6 +38,23 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
             .split_once('=')
             .map_or((flag, None), |(k, v)| (k, Some(v)));
         match name {
+            // Explicit local execution must take the same native route from
+            // the installed command as it does from the helper executable.
+            // Other product subcommands retain the Python compatibility route.
+            "exec" if inline.is_none() && strict_local && native_frontend => {
+                let (prompt, args, jsonl) =
+                    crate::stream::parse_exec_argv(forwarded.into_iter().chain(iter))?;
+                return Ok(Options {
+                    python,
+                    workspace,
+                    timeout: Duration::from_secs(crate::stream::LOCAL_EXEC_TIMEOUT_SECS),
+                    mode: Mode::Exec {
+                        prompt,
+                        args,
+                        jsonl,
+                    },
+                });
+            }
             "--thinking" | "--local" | "--no-banner" | "--dangerously-skip-permissions"
                 if inline.is_none() =>
             {
@@ -139,6 +157,7 @@ mod tests {
     fn headless_commands_and_pipes_keep_the_python_contract() {
         for input in [
             vec!["-p", "hello"],
+            vec!["exec", "hello without an explicit local route"],
             vec!["--help"],
             vec!["update"],
             vec!["health"],
@@ -150,6 +169,50 @@ mod tests {
         }
         assert!(matches!(args(&[], false).mode, Mode::Run(_)));
     }
+    #[test]
+    fn explicit_local_exec_uses_native_mode_without_a_terminal() {
+        for values in [
+            vec![
+                "-C",
+                "project",
+                "exec",
+                "--jsonl",
+                "hello",
+                "--",
+                "--local",
+                "--model",
+                "local/qwen",
+            ],
+            vec![
+                "code",
+                "--local",
+                "--model=local/qwen",
+                "--cd=project",
+                "exec",
+                "--jsonl",
+                "hello",
+            ],
+        ] {
+            let out = args(&values, false);
+            assert_eq!(out.workspace, env::current_dir().unwrap().join("project"));
+            assert_eq!(
+                out.timeout,
+                Duration::from_secs(crate::stream::LOCAL_EXEC_TIMEOUT_SECS)
+            );
+            let Mode::Exec {
+                prompt,
+                args,
+                jsonl,
+            } = out.mode
+            else {
+                panic!("formal local exec did not select the native mode");
+            };
+            assert_eq!(prompt, "hello");
+            assert_eq!(args, ["--local", "--model", "local/qwen"]);
+            assert!(jsonl);
+        }
+    }
+
     #[test]
     fn project_roots_resolve_relative_to_invocation() {
         let out = args(

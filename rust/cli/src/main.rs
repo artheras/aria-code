@@ -494,7 +494,7 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 let (prompt, rest, jsonl) = stream::parse_exec_argv(args)?;
                 if !timeout_set {
                     timeout = if stream::args_request_local(&rest) {
-                        Duration::from_secs(900)
+                        Duration::from_secs(stream::LOCAL_EXEC_TIMEOUT_SECS)
                     } else {
                         Duration::from_secs(300)
                     };

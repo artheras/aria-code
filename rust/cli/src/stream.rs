@@ -14,6 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) const LOCAL_EXEC_TIMEOUT_SECS: u64 = 900;
+
 pub fn validate_args(args: &[OsString]) -> Result<(), String> {
     let local = args_request_local(args);
     let mut args = args.iter();
