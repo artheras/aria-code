@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -92,7 +93,7 @@ func runXlsxWorker(ctx context.Context, workbook map[string]any) ([]byte, int, i
 	}
 	bin := sessionExportBinary()
 	if bin == "" {
-		return nil, 0, 0, errors.New("Rust XLSX worker is unavailable; install the matching aria-native package")
+		return nil, 0, 0, xlsxWorkerInstallError("Rust XLSX worker is missing")
 	}
 	bin, err = filepath.Abs(bin)
 	if err != nil {
@@ -112,27 +113,55 @@ func runXlsxWorker(ctx context.Context, workbook map[string]any) ([]byte, int, i
 		return nil, 0, 0, run.Err()
 	}
 	if out.exceeded || diag.exceeded {
-		return nil, 0, 0, errors.New("Rust XLSX worker response exceeds limit")
+		return nil, 0, 0, xlsxWorkerInstallError("Rust XLSX worker returned an oversized response")
 	}
 	if err != nil {
-		if detail, ok := strings.CutPrefix(strings.TrimSpace(diag.buffer.String()), "aria-native: "); ok && detail != "" && len(detail) < 512 {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			return nil, 0, 0, xlsxWorkerInstallError("Rust XLSX worker could not start; check that it matches your OS and architecture")
+		}
+		// Only this worker's diagnostic prefix represents workbook errors.
+		// An older aria-native can use the generic prefix for an unknown flag.
+		if detail, ok := strings.CutPrefix(strings.TrimSpace(diag.buffer.String()), "aria-xlsx-v1: "); ok && detail != "" && len(detail) < 512 {
 			return nil, 0, 0, errors.New(detail)
 		}
-		return nil, 0, 0, errors.New("Rust XLSX worker failed; check the matching aria-native package")
+		return nil, 0, 0, xlsxWorkerInstallError("Rust XLSX worker did not complete the export protocol")
 	}
-	line, zip, ok := bytes.Cut(out.buffer.Bytes(), []byte{'\n'})
+	return decodeXlsxWorkerReply(out.buffer.Bytes())
+}
+
+func xlsxWorkerInstallError(reason string) error {
+	guidance := "reinstall Aria Code with aria-runtime and aria-native from the same release"
+	if strings.TrimSpace(os.Getenv("ARIA_NATIVE_BINARY")) != "" {
+		guidance += "; unset ARIA_NATIVE_BINARY to use the bundled worker, or point it to that release's aria-native"
+	}
+	return errors.New(reason + "; " + guidance)
+}
+
+func decodeXlsxWorkerReply(reply []byte) ([]byte, int, int, error) {
+	line, data, ok := bytes.Cut(reply, []byte{'\n'})
 	var meta struct {
 		Bytes        int `json:"bytes"`
 		SheetCount   int `json:"sheet_count"`
 		FormulaCount int `json:"formula_count"`
 	}
 	if !ok || len(line) > 255 || json.Unmarshal(line, &meta) != nil ||
-		meta.Bytes != len(zip) || len(zip) > xlsxWorkerLimit ||
-		!bytes.HasPrefix(zip, []byte("PK\x03\x04")) ||
+		meta.Bytes != len(data) || len(data) > xlsxWorkerLimit ||
+		!bytes.HasPrefix(data, []byte("PK\x03\x04")) ||
 		meta.SheetCount < 1 || meta.SheetCount > 64 || meta.FormulaCount < 0 {
-		return nil, 0, 0, errors.New("invalid result from the Rust XLSX worker")
+		return nil, 0, 0, xlsxWorkerInstallError("Rust XLSX worker returned an invalid response")
 	}
-	return zip, meta.SheetCount, meta.FormulaCount, nil
+	// Reject truncated ZIPs even if the reply advertises their exact byte size.
+	book, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, 0, 0, xlsxWorkerInstallError("Rust XLSX worker returned an incomplete workbook")
+	}
+	for _, part := range book.File {
+		if part.Name == "xl/workbook.xml" && part.UncompressedSize64 > 0 && !part.FileInfo().IsDir() {
+			return data, meta.SheetCount, meta.FormulaCount, nil
+		}
+	}
+	return nil, 0, 0, xlsxWorkerInstallError("Rust XLSX worker returned a ZIP without a workbook")
 }
 
 func mcpReportXlsx(ctx context.Context, args map[string]any) map[string]any {

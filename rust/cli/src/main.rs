@@ -2583,7 +2583,7 @@ fn main() {
         if let Err(error) =
             engine::office_write::run_host_xlsx(std::io::stdin().lock(), std::io::stdout().lock())
         {
-            eprintln!("aria-native: {error}");
+            eprintln!("aria-xlsx-v1: {error}");
             std::process::exit(1);
         }
         return;

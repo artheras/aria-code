@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,5 +53,39 @@ func TestXlsxProposalKeepsGoScopeAndStagesWithoutWriting(t *testing.T) {
 	}
 	if got, err := os.ReadFile(out); err != nil || string(got) != "previous workbook" {
 		t.Fatalf("staging replaced the original: %q (%v)", got, err)
+	}
+}
+
+func TestXlsxWorkerRejectsIncompleteOrWrongArchives(t *testing.T) {
+	t.Setenv("ARIA_NATIVE_BINARY", "")
+	var buffer bytes.Buffer
+	archive := zip.NewWriter(&buffer)
+	part, err := archive.Create("xl/workbook.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte("<workbook/>")); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	content := buffer.Bytes()
+	makeReply := func(data []byte) []byte {
+		header := fmt.Sprintf("{\"bytes\":%d,\"sheet_count\":1,\"formula_count\":0}\n", len(data))
+		return append([]byte(header), data...)
+	}
+	if got, _, _, err := decodeXlsxWorkerReply(makeReply(content)); err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("valid reply failed: %v", err)
+	}
+	for name, malformed := range map[string][]byte{
+		"invalid framing": []byte("wrong command"),
+		"partial zip":     makeReply(content[:len(content)-10]),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if data, _, _, err := decodeXlsxWorkerReply(malformed); data != nil || err == nil || !strings.Contains(err.Error(), "same release") {
+				t.Fatalf("expected actionable failure for an invalid workbook, got %d bytes, %v", len(data), err)
+			}
+		})
 	}
 }
