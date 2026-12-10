@@ -349,8 +349,10 @@ def test_packaged_exec_applies_rust_local_route_before_network(tmp_path):
     ("price_option", {"s": 100, "k": 100, "t": 1, "r": 0.05}, None),
     ("run_backtest", {"bars": [{"close": 100, "signal": 1}, {"close": 110, "signal": 0}]}, None),
     ("price_option", {"s": 100, "k": 100, "t": 1, "is_call": "no"}, "is_call must be a boolean"),
-], ids=["option", "backtest", "tool-error"])
-def test_packaged_local_quant_tool_round_trip(tmp_path, profile, api_path, tool, arguments, error):
+    ("inspect_data", {"path": "review.xlsx", "sheet": "Evidence"}, None),
+    ("aggregate_data", {"path": "review.xlsx", "sheet": "Evidence", "group_by": "Desk", "metric": "Amount", "function": "sum"}, None),
+], ids=["option", "backtest", "tool-error", "excel-inspect", "excel-aggregate"])
+def test_packaged_local_tool_round_trip(tmp_path, profile, api_path, tool, arguments, error):
     # This fixture exercises the OpenAI-compatible protocol, not model quality.
     required = ("ARIA_NATIVE_BINARY", "ARIA_GO_RUNTIME_BINARY", "ARIA_QUANT_BINARY")
     if not all(os.environ.get(key) for key in required):
@@ -366,6 +368,12 @@ def test_packaged_local_quant_tool_round_trip(tmp_path, profile, api_path, tool,
         shutil.copy2(Path(os.environ[env_key]).resolve(strict=True), target)
     project = tmp_path / "workspace"
     project.mkdir()
+    excel = tool in {"inspect_data", "aggregate_data"}
+    workbook = project / "review.xlsx"
+    if excel:
+        shutil.copy2(launcher, internal / ("aria-native" + suffix))
+        write_tabular_book(workbook)
+    workbook_bytes = workbook.read_bytes() if excel else None
     state = tmp_path / "state"
     state.mkdir()
     # Intentionally configure a cloud default; --local must win before any request.
@@ -407,7 +415,7 @@ def test_packaged_local_quant_tool_round_trip(tmp_path, profile, api_path, tool,
                     ({"tool_calls": [{"index": 0, "function": {"arguments": raw[cut:]}}]}, "tool_calls"),
                 ]
             else:
-                deltas = [({"content": "LOCAL_QUANT_DONE"}, "stop")]
+                deltas = [({"content": "LOCAL_TOOL_DONE"}, "stop")]
             payload = "".join("data: " + json.dumps({
                 "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
             }) + "\n\n" for delta, reason in deltas)
@@ -428,7 +436,7 @@ def test_packaged_local_quant_tool_round_trip(tmp_path, profile, api_path, tool,
     try:
         def run(selected):
             return subprocess.run(
-                [str(launcher), "-C", str(project), "exec", "--jsonl", "Do a local quant check.",
+                [str(launcher), "-C", str(project), "exec", "--jsonl", "Do a local tool check.",
                  "--", "--local", "--url", f"http://127.0.0.1:{server.server_port}{api_path}",
                  "--model", f"{profile}/{selected}"],
                 cwd=project, env=env, capture_output=True, text=True, encoding="utf-8", timeout=20,
@@ -452,10 +460,10 @@ def test_packaged_local_quant_tool_round_trip(tmp_path, profile, api_path, tool,
     assert not any(e["type"] in {"approval.requested", "input.requested", "protocol.error"} for e in events)
     assert events[-1]["type"] == "turn.completed"
     final = events[-1]["response"]
-    assert final.splitlines()[0] == "LOCAL_QUANT_DONE"
-    if not error:
+    assert final.splitlines()[0] == "LOCAL_TOOL_DONE"
+    if not error and not excel:
         assert f"aria-quant ({tool}) | verified | not a market quote" in final
-    else:
+    elif error:
         assert "Sources you can check" not in final
     assert ("GET", api_path + "/models") in requests
     assert [path for method, path in requests if method == "POST"] == [api_path + "/chat/completions"] * 2
@@ -473,13 +481,24 @@ def test_packaged_local_quant_tool_round_trip(tmp_path, profile, api_path, tool,
     else:
         assert output["success"] is True
         data = output["data"]
-        assert data["source"] == "aria-quant"
-        if tool == "price_option":
+        if tool == "inspect_data":
+            assert data["sheet"] == "Evidence" and data["formula_count"] == 1
+            assert data["row_count"] == 2 and data["columns"] == ["Desk", "Amount"]
+            assert "avg: 6.00" in data["summary"]
+        elif tool == "aggregate_data":
+            assert data["top_results"] == [{"count": 2, "group": "Research", "value": 12}]
+        elif tool == "price_option":
+            assert data["source"] == "aria-quant"
             assert data["greeks"]["price"] == pytest.approx(10.4506, abs=0.001)
         else:
+            assert data["source"] == "aria-quant"
             assert data["total_return_pct"] > 0 and data["total_trades"] == 2
             assert len(data["recent_trades"]) == 2
-    assert not list(project.iterdir())
+    if excel:
+        assert list(project.iterdir()) == [workbook]
+        assert workbook.read_bytes() == workbook_bytes
+    else:
+        assert not list(project.iterdir())
 
 def test_packaged_exec_uses_rust_for_the_spatial_tool(stream):
     project, _, requests, call = stream

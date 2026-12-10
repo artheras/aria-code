@@ -337,9 +337,8 @@ func inspect3DAssetTool(ctx context.Context, sc *scope, params map[string]any) t
 	return toolResult{Success: true, Data: reply.Result}
 }
 
-// Go authorizes the read through os.Root. It retains the shared OOXML reader
-// used for contextual documents (including worksheet names and cached formula
-// values), but passes only selected worksheet rows to the Rust data worker.
+// Go authorizes the read through os.Root. The Rust worker receives only
+// bounded bytes and the public tool options, never a path to open.
 func tabularDataTool(ctx context.Context, sc *scope, op string, params map[string]any) toolResult {
 	if err := ctx.Err(); err != nil {
 		return failed(err)
@@ -372,22 +371,12 @@ func tabularDataTool(ctx context.Context, sc *scope, op string, params map[strin
 	default:
 		return failed(fmt.Errorf("unsupported tabular format '.%s'", ext))
 	}
-	bin := sessionExportBinary()
-	if bin == "" {
-		return failed(errors.New("Rust tabular worker is unavailable; install the matching aria-native package"))
-	}
-	bin, err = filepath.Abs(bin)
-	if err != nil {
-		return failed(err)
-	}
-	run, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	payload, err := readRegular(p, 32<<20)
 	if err != nil {
 		return failed(err)
 	}
 	meta := map[string]any{"op": op, "format": ext, "name": filepath.Base(p.absolute)}
-	for _, key := range []string{"max_rows", "head", "group_by", "metric", "function", "top_n"} {
+	for _, key := range []string{"max_rows", "head", "group_by", "metric", "function", "top_n", "sheet"} {
 		switch v := params[key].(type) {
 		case string:
 			meta[key] = v
@@ -397,31 +386,24 @@ func tabularDataTool(ctx context.Context, sc *scope, op string, params map[strin
 			meta[key] = v
 		}
 	}
-	if ext == "xlsx" || ext == "xlsm" {
-		limit := 50002 // Header + maximum accepted data rows + overflow sentinel.
-		if op == "inspect_data" {
-			n := integer(params, "max_rows", 10000)
-			if n < 1 {
-				n = 10000
-			}
-			limit = min(n, 50000) + 1
-		}
-		book, err := xlsxReadWorkbook(run, payload, limit)
-		if err != nil {
-			return failed(err)
-		}
-		chosen, names, err := selectXlsxSheet(book, strings.TrimSpace(str(params, "sheet", "")))
-		if err != nil {
-			return failed(err)
-		}
-		payload, err = json.Marshal(map[string]any{
-			"sheet": chosen.Name, "sheets": names, "formula_count": chosen.FormulaCount, "rows": chosen.Rows,
-		})
-		if err != nil {
-			return failed(errors.New("could not encode selected workbook rows"))
-		}
-		meta["format"] = "workbook"
+	result := runTabularWorker(ctx, meta, payload)
+	if result.Success && op == "inspect_data" {
+		result.Data["path"] = p.absolute
 	}
+	return result
+}
+
+func runTabularWorker(ctx context.Context, meta map[string]any, payload []byte) toolResult {
+	bin := sessionExportBinary()
+	if bin == "" {
+		return failed(errors.New("Rust tabular worker is unavailable; install the matching aria-native package"))
+	}
+	bin, err := filepath.Abs(bin)
+	if err != nil {
+		return failed(err)
+	}
+	run, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	header, err := json.Marshal(meta)
 	if err != nil || len(header)+1 > 8<<10 || len(payload) > 32<<20 {
 		return failed(errors.New("tabular arguments or data exceed the worker limit"))
@@ -455,9 +437,6 @@ func tabularDataTool(ctx context.Context, sc *scope, op string, params map[strin
 	}
 	if !*reply.OK || reply.Result == nil {
 		return failed(errors.New("invalid result from the Rust tabular worker"))
-	}
-	if op == "inspect_data" {
-		reply.Result["path"] = p.absolute
 	}
 	return toolResult{Success: true, Data: reply.Result}
 }
