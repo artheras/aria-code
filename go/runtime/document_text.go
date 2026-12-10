@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -30,7 +31,16 @@ func readReferenceDocument(ctx context.Context, file *scopedPath, filename strin
 		if err != nil {
 			return nil, err
 		}
-		return xlsxDocumentText(ctx, body)
+		result := runTabularWorker(ctx, map[string]any{"op": "read_workbook_text", "format": ext[1:]}, body)
+		if !result.Success {
+			return nil, errors.New(result.Error)
+		}
+		b64, _ := result.Data["text_base64"].(string)
+		text, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil || len(text) == 0 || len(text) > documentTextLimit || !utf8.Valid(text) {
+			return nil, errors.New("invalid workbook text from the Rust tabular worker")
+		}
+		return text, nil
 	}
 	if ext != ".docx" && ext != ".pptx" {
 		body, err := readRegular(file, documentTextLimit)

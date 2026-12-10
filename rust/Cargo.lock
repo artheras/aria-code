@@ -74,11 +74,14 @@ dependencies = [
  "libc",
  "pulldown-cmark",
  "ratatui",
+ "rawzip",
  "regex",
+ "roxmltree",
  "serde_json",
  "sha2",
  "tar",
  "tempfile",
+ "time",
  "unicode-segmentation",
  "unicode-width",
  "ureq",
@@ -1162,6 +1165,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawzip"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebe3170012078772481d436f07d89252ed3334a1173de1ea99247459a2931313"
+
+[[package]]
 name = "rayon"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1231,6 +1240,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

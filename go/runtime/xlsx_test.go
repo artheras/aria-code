@@ -83,7 +83,7 @@ func TestXlsxWriteAndReadRoundTrip(t *testing.T) {
 		t.Fatal("styles.xml missing financial modeling color palette")
 	}
 
-	// Verify native Go reader & summarizer can read the generated .xlsx back
+	// Verify Rust workbook reader and summarizer via the Go host can read the generated .xlsx back
 	sc, err := newScope(home, nil, nil, false)
 	if err != nil {
 		t.Fatal(err)

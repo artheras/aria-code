@@ -73,5 +73,6 @@ pub mod training_compare;
 pub mod trajectory;
 pub mod turn_recovery;
 pub mod usage;
+mod workbook;
 pub mod workflow;
 pub mod world_model;

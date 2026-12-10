@@ -2,6 +2,8 @@
 //! the worker sees only a validated format, edit-free options, and bytes.
 
 use super::data_inspect::{json_scalar, parse_delimited, Table};
+use super::workbook;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -43,7 +45,7 @@ fn request(mut input: impl BufRead) -> Result<Value, String> {
     }
     let meta: Value = serde_json::from_slice(&header).map_err(|_| "invalid tabular arguments")?;
     let op = field(&meta, "op");
-    if !matches!(op, "inspect_data" | "aggregate_data") {
+    if !matches!(op, "inspect_data" | "aggregate_data" | "read_workbook_text") {
         return Err("unsupported tabular operation".into());
     }
     let mut payload = Vec::new();
@@ -61,24 +63,24 @@ fn request(mut input: impl BufRead) -> Result<Value, String> {
         bounded_int(&meta, "max_rows", 10_000, 1, MAX_ROWS)
     };
     let fmt = field(&meta, "format");
+    let excel = matches!(fmt, "xlsx" | "xlsm");
+    if op == "read_workbook_text" {
+        if !excel {
+            return Err("unsupported workbook format".into());
+        }
+        return Ok(json!({"text_base64": STANDARD.encode(workbook::document_text(&payload)?)}));
+    }
     let mut sheet = None;
-    let (headers, mut rows) = if fmt == "workbook" {
-        let book: Value = serde_json::from_slice(&payload).map_err(|_| "invalid workbook rows")?;
-        let mut values: Vec<Vec<String>> =
-            serde_json::from_value(book["rows"].clone()).map_err(|_| "invalid workbook rows")?;
+    let (headers, mut rows) = if excel {
+        let mut sheets = workbook::read(&payload, max_rows + 1)?;
+        let idx = workbook::select(&sheets, field(&meta, "sheet"))?;
+        let names = sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        let selected = sheets.swap_remove(idx);
+        let mut values = selected.rows;
         if values.is_empty() {
             return Err("Excel worksheet has no rows".into());
         }
-        let names: Vec<String> = serde_json::from_value(book["sheets"].clone())
-            .map_err(|_| "invalid workbook sheet names")?;
-        let name = field(&book, "sheet").to_owned();
-        let formula = book["formula_count"]
-            .as_u64()
-            .ok_or("invalid workbook formula count")?;
-        if name.is_empty() || !names.contains(&name) {
-            return Err("invalid workbook sheet".into());
-        }
-        sheet = Some((name, names, formula));
+        sheet = Some((selected.name, names, selected.formula_count as u64));
         (values.remove(0), values)
     } else {
         let text = std::str::from_utf8(&payload).map_err(|_| "dataset must be UTF-8 text")?;
