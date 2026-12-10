@@ -266,7 +266,9 @@ def test_installed_official_xlsx_fails_closed_without_matching_worker(installati
     env["ARIA_NATIVE_BINARY"] = str(launcher.with_name("missing-worker"))
     args = {"markdown": TABLE, "output_path": "no-fallback.xlsx"}
     reply = call_stdio([runtime, "mcp"], workspace, env, "aria.report.xlsx", args)
-    assert reply["result"]["isError"] and "install the matching aria-native" in json.dumps(reply), reply
+    diagnostic = json.dumps(reply)
+    assert reply["result"]["isError"] and "same release" in diagnostic, reply
+    assert "unset ARIA_NATIVE_BINARY" in diagnostic
     assert not (workspace / "no-fallback.xlsx").exists()
 
 
@@ -279,3 +281,26 @@ def test_xlsx_worker_accepts_data_only(installation):
     )
     assert result.returncode != 0 and not result.stdout
     assert "not paths" in result.stderr
+
+def test_installed_official_xlsx_points_to_correct_binary_if_worker_cannot_start(installation):
+    launcher, runtime, workspace, env = installation
+    launcher.write_bytes(b"not a native executable")
+    env["ARIA_NATIVE_BINARY"] = str(launcher)
+    path = workspace / "wrong-binary.xlsx"
+    reply = call_stdio([runtime, "mcp"], workspace, env, "aria.report.xlsx",
+                       {"markdown": TABLE, "output_path": path.name})
+    diagnostic = json.dumps(reply)
+    assert reply["result"]["isError"] and "OS and architecture" in diagnostic, reply
+    assert "same release" in diagnostic and "unset ARIA_NATIVE_BINARY" in diagnostic
+    assert not path.exists()
+
+
+def test_installed_official_xlsx_distinguishes_workbook_errors_from_install_errors(installation):
+    _, runtime, workspace, env = installation
+    path = workspace / "invalid.xlsx"
+    reply = call_stdio([runtime, "mcp"], workspace, env, "aria.report.xlsx",
+                       {"sheets": [{"rows": [["=#REF!"]]}], "output_path": path.name})
+    diagnostic = json.dumps(reply)
+    assert reply["result"]["isError"] and "Excel error literal #REF!" in diagnostic, reply
+    assert "same release" not in diagnostic
+    assert not path.exists()
