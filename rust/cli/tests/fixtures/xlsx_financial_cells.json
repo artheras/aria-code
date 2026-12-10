@@ -1,0 +1,54 @@
+{
+    "title": "Synthetic DCF audit",
+    "sheets": [
+        {
+            "name": "Valuation",
+            "columns": [
+                "Metric",
+                "Value"
+            ],
+            "rows": [
+                [
+                    "WACC",
+                    "9.5%"
+                ],
+                [
+                    "Revenue",
+                    "$1,200.00"
+                ],
+                [
+                    "Cost",
+                    "(¥250.00)"
+                ],
+                [
+                    "Count",
+                    "1,200"
+                ],
+                [
+                    "Ratio",
+                    "7.5x"
+                ],
+                [
+                    "Identifier",
+                    "002594"
+                ],
+                [
+                    "Active",
+                    true
+                ],
+                [
+                    "Discounted",
+                    {
+                        "formula": "B3/(1+B2)",
+                        "value": "$1,095.89",
+                        "format": "currency"
+                    }
+                ],
+                [
+                    "As-of",
+                    "2026-12-09"
+                ]
+            ]
+        }
+    ]
+}
