@@ -1,0 +1,27 @@
+{
+  "title": "Synthetic worksheet layout",
+  "sheets": [
+    {
+      "name": "Review",
+      "freeze_header": false,
+      "columns": [
+        {"header": "Ticker", "width": 7},
+        {"name": "经营现金流", "width": 30},
+        {"header": "Notes", "width": 100}
+      ],
+      "rows": [
+        ["002594", "$1,200.00", "需复核", "=SUM(B2:B2)"],
+        ["Other", "9.5%", "Signed"]
+      ]
+    },
+    {
+      "name": "Header only",
+      "headers": ["盘点与审核记录", "Value"],
+      "rows": []
+    },
+    {
+      "name": "Raw",
+      "rows": [["研究记录及方法", true, 123456789012345], ["Other", false]]
+    }
+  ]
+}

@@ -611,6 +611,66 @@ fn markdown_tables_to_sheets(md: &str, default_title: &str) -> Vec<Value> {
     sheets
 }
 
+#[derive(Default)]
+struct XlsxColumn {
+    header: String,
+    format: String,
+    width: Option<f64>,
+}
+
+fn worksheet_columns(sheet: &Value) -> Vec<XlsxColumn> {
+    if let Some(columns) = sheet.get("columns").and_then(Value::as_array) {
+        return columns
+            .iter()
+            .map(|column| match column {
+                Value::Object(spec) => XlsxColumn {
+                    header: spec
+                        .get("header")
+                        .and_then(Value::as_str)
+                        .or_else(|| spec.get("name").and_then(Value::as_str))
+                        .unwrap_or_default()
+                        .to_owned(),
+                    format: spec
+                        .get("format")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    width: spec
+                        .get("width")
+                        .and_then(Value::as_f64)
+                        .filter(|&w| w.is_finite() && w > 0.0),
+                },
+                other => XlsxColumn {
+                    header: other
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| other.to_string()),
+                    ..Default::default()
+                },
+            })
+            .collect();
+    }
+    sheet
+        .get("headers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|header| XlsxColumn {
+            header: header
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| header.to_string()),
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn spreadsheet_display_width(text: &str) -> f64 {
+    text.chars()
+        .map(|c| if c > '\u{2e80}' { 2.1 } else { 1.05 })
+        .sum()
+}
+
 /// Compile a styled multi-sheet `.xlsx` workbook with live formulas and optional `Audit_Provenance`.
 pub fn build_xlsx_bytes(
     params: &Value,
@@ -678,61 +738,74 @@ pub fn build_xlsx_bytes(
     for (s_idx, sheet) in sheets.iter().enumerate() {
         let raw_name = sheet.get("name").and_then(Value::as_str).unwrap_or("");
         let name = sanitize_sheet_name(raw_name, s_idx, &mut used_names);
-        let cols_raw = sheet
-            .get("columns")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let columns = worksheet_columns(sheet);
         let rows_raw = sheet
             .get("rows")
             .and_then(Value::as_array)
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default();
-
-        let mut headers: Vec<(String, String)> = Vec::new();
-        for c in &cols_raw {
-            match c {
-                Value::String(s) => headers.push((s.clone(), String::new())),
-                Value::Object(obj) => {
-                    let h = obj
-                        .get("header")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    let fmt = obj
-                        .get("format")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned();
-                    headers.push((h, fmt));
-                }
-                other => headers.push((other.to_string(), String::new())),
-            }
+        let has_header = !columns.is_empty();
+        let freeze = has_header
+            && sheet
+                .get("freeze_header")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+        let row_count = rows_raw.len() + usize::from(has_header);
+        let col_count = columns
+            .len()
+            .max(
+                rows_raw
+                    .iter()
+                    .filter_map(Value::as_array)
+                    .map(Vec::len)
+                    .max()
+                    .unwrap_or(0),
+            )
+            .max(1);
+        if col_count > 16_384 || row_count > 1_048_576 {
+            return Err(format!(
+                "sheet {name:?} exceeds Excel's row or column limit"
+            ));
         }
 
-        let mut xml = String::from(
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>"#,
-        );
-
+        let mut widths = (0..col_count)
+            .map(|idx| {
+                columns.get(idx).and_then(|c| c.width).unwrap_or_else(|| {
+                    columns.get(idx).map_or(11.0, |c| {
+                        11.0f64.max(spreadsheet_display_width(&c.header) + 4.0)
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        let explicit_width = |idx: usize| columns.get(idx).is_some_and(|c| c.width.is_some());
+        let mut rows_xml = String::new();
         let mut row_num = 1usize;
-        if !headers.is_empty() {
-            xml.push_str(&format!(r#"<row r="{row_num}">"#));
-            for (c_idx, (h, _)) in headers.iter().enumerate() {
+        if has_header {
+            let _ = write!(rows_xml, r#"<row r="{row_num}" ht="24" customHeight="1">"#);
+            for c_idx in 0..col_count {
+                let h = columns
+                    .get(c_idx)
+                    .map(|c| c.header.as_str())
+                    .unwrap_or_default();
                 let r = format!("{}{row_num}", col_name(c_idx));
-                xml.push_str(&format!(
+                let _ = write!(
+                    rows_xml,
                     r#"<c r="{r}" s="1" t="inlineStr"><is><t>{}</t></is></c>"#,
                     xml_escape(h)
-                ));
+                );
             }
-            xml.push_str("</row>");
+            rows_xml.push_str("</row>");
             row_num += 1;
         }
 
         for (row_idx, row) in rows_raw.iter().enumerate() {
-            let cells = row.as_array().cloned().unwrap_or_default();
-            xml.push_str(&format!(r#"<row r="{row_num}">"#));
+            let cells = row.as_array().map(Vec::as_slice).unwrap_or_default();
+            rows_xml.push_str(&format!(r#"<row r="{row_num}">"#));
             for (c_idx, cell_val) in cells.iter().enumerate() {
-                let col_fmt = headers.get(c_idx).map(|(_, f)| f.as_str()).unwrap_or("");
+                let col_fmt = columns
+                    .get(c_idx)
+                    .map(|c| c.format.as_str())
+                    .unwrap_or_default();
                 let r = format!("{}{row_num}", col_name(c_idx));
                 match parse_cell_value(cell_val, col_fmt, highlight_inputs, allow_errors).map_err(
                     |error| {
@@ -746,32 +819,73 @@ pub fn build_xlsx_bytes(
                     XlsxCell::Blank => {}
                     XlsxCell::Number(n, fmt, font) => {
                         let st = value_style(fmt, font);
-                        xml.push_str(&format!(r#"<c r="{r}" s="{st}"><v>{n}</v></c>"#));
+                        let number = n.to_string();
+                        let _ = write!(rows_xml, r#"<c r="{r}" s="{st}"><v>{number}</v></c>"#);
+                        if !explicit_width(c_idx) {
+                            widths[c_idx] =
+                                widths[c_idx].max((number.len() as f64 + 5.0).min(28.0));
+                        }
                     }
                     XlsxCell::Boolean(b) => {
                         let bit = u8::from(b);
-                        xml.push_str(&format!(r#"<c r="{r}" t="b"><v>{bit}</v></c>"#));
+                        rows_xml.push_str(&format!(r#"<c r="{r}" t="b"><v>{bit}</v></c>"#));
                     }
                     XlsxCell::Text(t, st) => {
-                        xml.push_str(&format!(
+                        rows_xml.push_str(&format!(
                             r#"<c r="{r}" s="{st}" t="inlineStr"><is><t>{}</t></is></c>"#,
                             xml_escape(&t)
                         ));
+                        if !explicit_width(c_idx) && !t.is_empty() {
+                            widths[c_idx] =
+                                widths[c_idx].max((spreadsheet_display_width(&t) + 3.5).min(52.0));
+                        }
                     }
                     XlsxCell::Formula(f, st, cached) => {
                         total_formulas += 1;
-                        xml.push_str(&format!(r#"<c r="{r}" s="{st}"><f>{}</f>"#, xml_escape(&f)));
-                        if let Some(value) = cached {
-                            xml.push_str(&format!("<v>{value}</v>"));
+                        if !explicit_width(c_idx) {
+                            widths[c_idx] = widths[c_idx].max(13.0);
                         }
-                        xml.push_str("</c>");
+                        rows_xml
+                            .push_str(&format!(r#"<c r="{r}" s="{st}"><f>{}</f>"#, xml_escape(&f)));
+                        if let Some(value) = cached {
+                            rows_xml.push_str(&format!("<v>{value}</v>"));
+                        }
+                        rows_xml.push_str("</c>");
                     }
                 }
             }
-            xml.push_str("</row>");
+            rows_xml.push_str("</row>");
             row_num += 1;
         }
-        xml.push_str("</sheetData></worksheet>");
+        let mut xml = String::from(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0""#,
+        );
+        if s_idx == 0 {
+            xml.push_str(r#" tabSelected="1""#);
+        }
+        xml.push('>');
+        if freeze {
+            xml.push_str(
+                r#"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>"#,
+            );
+        }
+        xml.push_str(r#"</sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>"#);
+        for (idx, width) in widths.into_iter().enumerate() {
+            let col = idx + 1;
+            let width = width.clamp(10.0, 52.0);
+            let _ = write!(
+                xml,
+                r#"<col min="{col}" max="{col}" width="{width:.2}" customWidth="1"/>"#
+            );
+        }
+        xml.push_str("</cols><sheetData>");
+        xml.push_str(&rows_xml);
+        xml.push_str("</sheetData>");
+        if has_header && row_count > 1 {
+            let last = col_name(col_count - 1);
+            let _ = write!(xml, r#"<autoFilter ref="A1:{last}{row_count}"/>"#);
+        }
+        xml.push_str("</worksheet>");
         sheet_xmls.push((name, xml));
     }
 
@@ -779,7 +893,7 @@ pub fn build_xlsx_bytes(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>"#,
     );
     let mut wb_xml = String::from(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>"#,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><bookViews><workbookView activeTab="0"/></bookViews><sheets>"#,
     );
     let mut wb_rels = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
@@ -1107,6 +1221,95 @@ mod tests {
             .read_to_string(&mut text)
             .unwrap();
         text
+    }
+
+    #[test]
+    fn xlsx_layout_matches_the_go_fixture_through_the_export_tool() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut args: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/xlsx_layout.json")).unwrap();
+        args["path"] = json!("layout.xlsx");
+        let result =
+            super::super::tools::execute_tool(workspace.path(), "export_xlsx", &args, true);
+        assert_eq!(result["ok"], true, "{result}");
+        let bytes = std::fs::read(workspace.path().join("layout.xlsx")).unwrap();
+
+        // Capture of the same JSON fixture via the Go exporter, comparing
+        // worksheet semantics rather than ZIP bytes or shared-string storage.
+        for (idx, (widths, frozen, filter, label, selected)) in [
+            (
+                &["10.00", "30.00", "52.00", "13.00"][..],
+                false,
+                Some("A1:D3"),
+                Some("经营现金流"),
+                true,
+            ),
+            (
+                &["18.70", "11.00"][..],
+                true,
+                None,
+                Some("盘点与审核记录"),
+                false,
+            ),
+            (&["18.20", "11.00", "20.00"][..], false, None, None, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sheet_xml = workbook_member(&bytes, &format!("xl/worksheets/sheet{}.xml", idx + 1));
+            let sheet = roxmltree::Document::parse(&sheet_xml).unwrap();
+            let get = |tag: &str| sheet.descendants().find(|node| node.has_tag_name(tag));
+            let pane = get("pane");
+            assert_eq!(pane.is_some(), frozen, "sheet {}", idx + 1);
+            if let Some(pane) = pane {
+                assert_eq!(pane.attribute("topLeftCell"), Some("A2"));
+                assert_eq!(pane.attribute("ySplit"), Some("1"));
+                assert_eq!(pane.attribute("state"), Some("frozen"));
+            }
+            assert_eq!(
+                get("sheetView").unwrap().attribute("tabSelected"),
+                selected.then_some("1")
+            );
+            assert_eq!(get("autoFilter").and_then(|n| n.attribute("ref")), filter);
+            let actual: Vec<_> = get("cols")
+                .unwrap()
+                .children()
+                .filter(|n| n.has_tag_name("col"))
+                .map(|c| c.attribute("width").unwrap())
+                .collect();
+            assert_eq!(actual, widths);
+            let base_tags = sheet
+                .root_element()
+                .children()
+                .filter(|n| n.is_element())
+                .map(|n| n.tag_name().name())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                &base_tags[..4],
+                &["sheetViews", "sheetFormatPr", "cols", "sheetData"]
+            );
+            let first_row = get("row").unwrap();
+            assert_eq!(first_row.attribute("ht"), label.map(|_| "24"));
+            if let Some(label) = label {
+                assert!(first_row
+                    .descendants()
+                    .any(|n| n.is_text() && n.text() == Some(label)));
+            }
+        }
+        let workbook_xml = workbook_member(&bytes, "xl/workbook.xml");
+        let workbook = roxmltree::Document::parse(&workbook_xml).unwrap();
+        assert!(workbook
+            .descendants()
+            .any(|n| n.has_tag_name("workbookView") && n.attribute("activeTab") == Some("0")));
+    }
+
+    #[test]
+    fn rejects_width_outside_the_xlsx_grid_instead_of_creating_invalid_refs() {
+        let row = vec![Value::Null; 16_385];
+        let args = json!({"sheets": [{"name": "Too wide", "columns": ["a"], "rows": [row]}]});
+        assert!(build_xlsx_bytes(&args, None)
+            .unwrap_err()
+            .contains("row or column limit"));
     }
 
     #[test]
