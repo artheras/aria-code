@@ -213,7 +213,65 @@ fn value_style(fmt: NumberFormat, font: u32) -> u32 {
     5 + (fmt as u32 - 1) * NUMBER_FONTS.len() as u32 + index as u32
 }
 
-fn xlsx_styles_xml() -> String {
+// Keep native style IDs stable; host compatibility styles come after them.
+const HOST_STYLE_START: u32 = AUDIT_LABEL_STYLE + 1;
+const FORMATS: [NumberFormat; 10] = [
+    NumberFormat::General,
+    NumberFormat::Usd,
+    NumberFormat::Cny,
+    NumberFormat::Integer,
+    NumberFormat::Decimal,
+    NumberFormat::Percent,
+    NumberFormat::Multiple,
+    NumberFormat::Date,
+    NumberFormat::Eur,
+    NumberFormat::Gbp,
+];
+// (font, fill, border): plain, blue input, black formula, green link,
+// emphasized total, warning, header, striped ordinary text, striped numeric styles.
+const HOST_DECOR: [(u32, u32, u32); 11] = [
+    (0, 0, 1),
+    (2, 0, 1),
+    (3, 0, 1),
+    (4, 0, 1),
+    (5, 4, 2),
+    (6, 5, 1),
+    (1, 2, 1),
+    (0, 3, 1),
+    (2, 3, 1),
+    (3, 3, 1),
+    (4, 3, 1),
+];
+
+fn host_style(base: u32, cell: &Value, summary: bool, striped: bool) -> u32 {
+    let (fmt, default_role) = if base < 5 {
+        (0, base.saturating_sub(1))
+    } else {
+        let idx = base - 5;
+        (1 + idx / 4, idx % 4)
+    };
+    let role = cell
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let bold = cell.get("bold").and_then(Value::as_bool).unwrap_or(false);
+    let role = match role.as_str() {
+        "warning" => 5,
+        "header" => 6,
+        _ if summary || bold || role == "total" => 4,
+        "input" => 1,
+        "link" => 3,
+        "formula" => 2,
+        "" => default_role,
+        _ => 0,
+    };
+    let group = if striped && role < 4 { 7 + role } else { role };
+    HOST_STYLE_START + group * FORMATS.len() as u32 + fmt
+}
+
+fn xlsx_styles_xml(host: bool) -> String {
     let mut out = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
     );
@@ -227,24 +285,63 @@ fn xlsx_styles_xml() -> String {
         );
     }
     out.push_str("</numFmts>");
+    let _ = write!(out, r#"<fonts count="{}">"#, if host { 7 } else { 6 });
     out.push_str(concat!(
-        r#"<fonts count="6">"#,
         r#"<font><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>"#,
         r#"<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>"#,
         r#"<font><sz val="11"/><color rgb="FF0000FF"/><name val="Calibri"/></font>"#,
         r#"<font><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/></font>"#,
         r#"<font><sz val="11"/><color rgb="FF008000"/><name val="Calibri"/></font>"#,
         r#"<font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>"#,
-        r#"</fonts>"#,
-        r#"<fills count="3">"#,
+    ));
+    if host {
+        out.push_str(
+            r#"<font><b/><sz val="11"/><color rgb="FFB91C1C"/><name val="Calibri"/></font>"#,
+        );
+    }
+    let _ = write!(
+        out,
+        r#"</fonts><fills count="{}">"#,
+        if host { 6 } else { 3 }
+    );
+    out.push_str(concat!(
         r#"<fill><patternFill patternType="none"/></fill>"#,
         r#"<fill><patternFill patternType="gray125"/></fill>"#,
         r#"<fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/></patternFill></fill>"#,
-        r#"</fills>"#,
-        r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
+    ));
+    if host {
+        for color in ["FFF8FAFC", "FFEEF2FF", "FFFEF2F2"] {
+            let _ = write!(
+                out,
+                r#"<fill><patternFill patternType="solid"><fgColor rgb="{color}"/><bgColor indexed="64"/></patternFill></fill>"#
+            );
+        }
+    }
+    let _ = write!(
+        out,
+        r#"</fills><borders count="{}"><border><left/><right/><top/><bottom/><diagonal/></border>"#,
+        if host { 3 } else { 1 }
+    );
+    if host {
+        out.push_str(concat!(
+            r#"<border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom><diagonal/></border>"#,
+            r#"<border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FF334155"/></top><bottom style="double"><color rgb="FF111827"/></bottom><diagonal/></border>"#,
+        ));
+    }
+    out.push_str(concat!(
+        r#"</borders>"#,
         r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
     ));
-    let _ = write!(out, r#"<cellXfs count="{}">"#, AUDIT_LABEL_STYLE + 1);
+    let _ = write!(
+        out,
+        r#"<cellXfs count="{}">"#,
+        HOST_STYLE_START
+            + if host {
+                (HOST_DECOR.len() * FORMATS.len()) as u32
+            } else {
+                0
+            }
+    );
     for font in 0..5 {
         let fill = if font == 1 { 2 } else { 0 };
         let apply_fill = if font == 1 { 1 } else { 0 };
@@ -266,6 +363,23 @@ fn xlsx_styles_xml() -> String {
         out,
         r#"<xf numFmtId="0" fontId="{AUDIT_LABEL_FONT}" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#
     );
+    if host {
+        for (font, fill, border) in HOST_DECOR {
+            for fmt in FORMATS {
+                let num = if fmt == NumberFormat::General {
+                    0
+                } else {
+                    163 + fmt as u32
+                };
+                let num_on = u8::from(num != 0);
+                let fill_on = u8::from(fill != 0);
+                let _ = write!(
+                    out,
+                    r#"<xf numFmtId="{num}" fontId="{font}" fillId="{fill}" borderId="{border}" xfId="0" applyFont="1" applyFill="{fill_on}" applyBorder="1" applyNumberFormat="{num_on}"/>"#
+                );
+            }
+        }
+    }
     out.push_str(r#"</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#);
     out
 }
@@ -287,7 +401,7 @@ fn effective_format(fmt: &str, inferred: NumberFormat) -> NumberFormat {
         "eur" | "euro" | "€" => NumberFormat::Eur,
         "gbp" | "sterling" | "£" => NumberFormat::Gbp,
         "integer" | "int" | "#,##0" => NumberFormat::Integer,
-        "decimal" | "number" | "#,##0.00" => NumberFormat::Decimal,
+        "decimal" | "float" | "number" | "#,##0.00" => NumberFormat::Decimal,
         "percent" | "percentage" | "pct" | "%" => NumberFormat::Percent,
         "multiple" | "x" => NumberFormat::Multiple,
         "date" | "yyyy-mm-dd" => NumberFormat::Date,
@@ -693,12 +807,14 @@ fn spreadsheet_display_width(text: &str) -> f64 {
 const XLSX_AUDIT_SHEET: &str = "Audit_Provenance";
 
 fn audit_worksheet(
-    prov: &serde_json::Map<String, Value>,
+    prov: Option<&serde_json::Map<String, Value>>,
     title: &str,
     highlight_inputs: bool,
+    host_owner_scope: Option<&str>,
 ) -> Result<Value, String> {
-    fn text<'a>(prov: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
-        prov.get(key)
+    fn text<'a>(prov: Option<&'a serde_json::Map<String, Value>>, key: &str) -> Option<&'a str> {
+        prov?
+            .get(key)
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
     }
@@ -712,16 +828,20 @@ fn audit_worksheet(
         clock.minute(),
         clock.second()
     );
-    let colors = if highlight_inputs {
+    let colors = if highlight_inputs || host_owner_scope.is_some() {
         "Blue = hardcoded inputs | Black = same-sheet formulas | Green = cross-sheet links"
     } else {
         "Black = same-sheet formulas | Green = cross-sheet links"
     };
-    // Approved caller metadata is literal workbook content. Do not import
-    // host/tenant environment variables or arbitrary provenance keys.
+    // Metadata is literal content. Only the host protocol can supply an
+    // owner scope; never read it from workbook arguments or the environment.
     let fields = [
         ("Workbook Title", (!title.is_empty()).then_some(title)),
         ("Generated At", Some(generated.as_str())),
+        (
+            "Shipper / Tenant Scope",
+            host_owner_scope.filter(|s| !s.is_empty()),
+        ),
         ("Data Source", text(prov, "source")),
         (
             "As-Of / Period",
@@ -730,7 +850,7 @@ fn audit_worksheet(
         ("Owner / Client", text(prov, "owner_id")),
         ("Assumptions", text(prov, "assumptions")),
         ("Limitations & Gaps", text(prov, "limitations")),
-        ("Color Convention", Some(colors)),
+        ("Color Convention", prov.is_some().then_some(colors)),
     ];
     let mut rows = Vec::new();
     for (label, value) in fields {
@@ -756,6 +876,17 @@ pub fn build_xlsx_bytes(
     params: &Value,
     workspace: Option<&Path>,
 ) -> Result<(Vec<u8>, usize, usize), String> {
+    build_xlsx(params, workspace, None)
+}
+
+// Only the host contract can supply trusted tenant metadata. A normal Rust
+// caller cannot set it through workbook arguments or ambient environment.
+fn build_xlsx(
+    params: &Value,
+    workspace: Option<&Path>,
+    host_owner_scope: Option<&str>,
+) -> Result<(Vec<u8>, usize, usize), String> {
+    let host = host_owner_scope.is_some();
     let title = params
         .get("title")
         .and_then(Value::as_str)
@@ -776,7 +907,8 @@ pub fn build_xlsx_bytes(
         .cloned()
         .unwrap_or_default();
 
-    if sheets.is_empty() {
+    let from_markdown = sheets.is_empty();
+    if from_markdown {
         let md = if let Some(m) = params
             .get("markdown")
             .and_then(Value::as_str)
@@ -804,14 +936,23 @@ pub fn build_xlsx_bytes(
         return Err("export_xlsx requires `sheets` or Markdown containing tables or text".into());
     }
 
-    let audit_index = if let Some(prov) = params.get("provenance").and_then(Value::as_object) {
+    let provenance = params.get("provenance").and_then(Value::as_object);
+    let audit_index = if provenance.is_some() || host_owner_scope.is_some_and(|s| !s.is_empty()) {
         let index = sheets.len();
-        sheets.push(audit_worksheet(prov, title, highlight_inputs)?);
+        sheets.push(audit_worksheet(
+            provenance,
+            title,
+            highlight_inputs,
+            host_owner_scope,
+        )?);
         Some(index)
     } else {
         None
     };
-
+    if host && sheets.len() > 64 {
+        return Err("workbook exceeds 64-sheet limit".into());
+    }
+    let mut remaining_xml = 32 << 20;
     let mut used_names = HashSet::new();
     if audit_index.is_some() {
         // Reserve the real audit tab before resolving user-provided names.
@@ -821,6 +962,9 @@ pub fn build_xlsx_bytes(
     let mut total_formulas = 0usize;
 
     for (s_idx, sheet) in sheets.iter().enumerate() {
+        if host && !sheet.is_object() {
+            return Err(format!("sheets[{s_idx}] must be an object"));
+        }
         let raw_name = sheet.get("name").and_then(Value::as_str).unwrap_or("");
         let is_audit = audit_index == Some(s_idx);
         let name = if is_audit {
@@ -889,8 +1033,23 @@ pub fn build_xlsx_bytes(
         }
 
         for (row_idx, row) in rows_raw.iter().enumerate() {
+            if host && !row.is_array() {
+                return Err(format!("sheets[{s_idx}].rows[{row_idx}] must be an array"));
+            }
             let cells = row.as_array().map(Vec::as_slice).unwrap_or_default();
-            rows_xml.push_str(&format!(r#"<row r="{row_num}">"#));
+            let summary = host && !is_audit && cells.first().is_some_and(is_summary_label);
+            if summary {
+                let _ = write!(rows_xml, r#"<row r="{row_num}" ht="21" customHeight="1">"#);
+            } else {
+                let _ = write!(rows_xml, r#"<row r="{row_num}">"#);
+            }
+            let style = |base, val| {
+                if host {
+                    host_style(base, val, summary, row_idx % 2 == 1)
+                } else {
+                    base
+                }
+            };
             for (c_idx, cell_val) in cells.iter().enumerate() {
                 let col_fmt = columns
                     .get(c_idx)
@@ -907,18 +1066,27 @@ pub fn build_xlsx_bytes(
                     );
                     continue;
                 }
-                match parse_cell_value(cell_val, col_fmt, highlight_inputs, allow_errors).map_err(
-                    |error| {
-                        format!(
-                            "sheet {name:?} row {} col {}: {error}",
-                            row_idx + 1,
-                            c_idx + 1
-                        )
-                    },
-                )? {
-                    XlsxCell::Blank => {}
+                match parse_cell_value(
+                    cell_val,
+                    col_fmt,
+                    highlight_inputs && (!host || from_markdown || c_idx > 0),
+                    allow_errors,
+                )
+                .map_err(|error| {
+                    format!(
+                        "sheet {name:?} row {} col {}: {error}",
+                        row_idx + 1,
+                        c_idx + 1
+                    )
+                })? {
+                    XlsxCell::Blank => {
+                        if host {
+                            let st = style(0, cell_val);
+                            let _ = write!(rows_xml, r#"<c r="{r}" s="{st}"/>"#);
+                        }
+                    }
                     XlsxCell::Number(n, fmt, font) => {
-                        let st = value_style(fmt, font);
+                        let st = style(value_style(fmt, font), cell_val);
                         let number = n.to_string();
                         let _ = write!(rows_xml, r#"<c r="{r}" s="{st}"><v>{number}</v></c>"#);
                         if !explicit_width(c_idx) {
@@ -928,11 +1096,30 @@ pub fn build_xlsx_bytes(
                     }
                     XlsxCell::Boolean(b) => {
                         let bit = u8::from(b);
-                        rows_xml.push_str(&format!(r#"<c r="{r}" t="b"><v>{bit}</v></c>"#));
+                        if host {
+                            let st = style(0, cell_val);
+                            let _ =
+                                write!(rows_xml, r#"<c r="{r}" s="{st}" t="b"><v>{bit}</v></c>"#);
+                        } else {
+                            let _ = write!(rows_xml, r#"<c r="{r}" t="b"><v>{bit}</v></c>"#);
+                        }
                     }
                     XlsxCell::Text(t, st) => {
+                        if host && t.encode_utf16().take(32_768).count() > 32_767 {
+                            return Err(format!(
+                                "sheet {name:?} row {} col {} exceeds Excel's cell text limit",
+                                row_idx + 1,
+                                c_idx + 1
+                            ));
+                        }
+                        let base = if host {
+                            host_text_style(cell_val, col_fmt, &t, st)
+                        } else {
+                            st
+                        };
+                        let st = style(base, cell_val);
                         rows_xml.push_str(&format!(
-                            r#"<c r="{r}" s="{st}" t="inlineStr"><is><t>{}</t></is></c>"#,
+                            r#"<c r="{r}" s="{st}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
                             xml_escape(&t)
                         ));
                         if !explicit_width(c_idx) && !t.is_empty() {
@@ -941,6 +1128,11 @@ pub fn build_xlsx_bytes(
                         }
                     }
                     XlsxCell::Formula(f, st, cached) => {
+                        let st = if host && cell_val.is_string() && st < 5 {
+                            style(value_style(NumberFormat::Decimal, st), cell_val)
+                        } else {
+                            style(st, cell_val)
+                        };
                         total_formulas += 1;
                         if !explicit_width(c_idx) {
                             widths[c_idx] = widths[c_idx].max(13.0);
@@ -956,6 +1148,9 @@ pub fn build_xlsx_bytes(
             }
             rows_xml.push_str("</row>");
             row_num += 1;
+            if host && rows_xml.len() > remaining_xml {
+                return Err("XLSX worksheet data exceeds the worker limit".into());
+            }
         }
         let mut xml = String::from(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0""#,
@@ -986,6 +1181,11 @@ pub fn build_xlsx_bytes(
             let _ = write!(xml, r#"<autoFilter ref="A1:{last}{row_count}"/>"#);
         }
         xml.push_str("</worksheet>");
+        if host {
+            remaining_xml = remaining_xml
+                .checked_sub(xml.len())
+                .ok_or("XLSX worksheet data exceeds the worker limit")?;
+        }
         sheet_xmls.push((name, xml));
     }
 
@@ -1031,10 +1231,7 @@ pub fn build_xlsx_bytes(
     owned_entries.push(("_rels/.rels".into(), root_rels.as_bytes().to_vec()));
     owned_entries.push(("xl/workbook.xml".into(), wb_xml.into_bytes()));
     owned_entries.push(("xl/_rels/workbook.xml.rels".into(), wb_rels.into_bytes()));
-    owned_entries.push((
-        "xl/styles.xml".into(),
-        xlsx_styles_xml().as_bytes().to_vec(),
-    ));
+    owned_entries.push(("xl/styles.xml".into(), xlsx_styles_xml(host).into_bytes()));
 
     let refs: Vec<(&str, Vec<u8>)> = owned_entries
         .iter()
@@ -1042,6 +1239,88 @@ pub fn build_xlsx_bytes(
         .collect();
     let bytes = write_zip_entries(&refs)?;
     Ok((bytes, sheet_xmls.len(), total_formulas))
+}
+
+fn host_text_style(raw: &Value, col_fmt: &str, text: &str, base: u32) -> u32 {
+    let fmt = raw.get("format").and_then(Value::as_str).unwrap_or(col_fmt);
+    let iso_date = text.len() == 10
+        && text.bytes().enumerate().all(|(idx, byte)| {
+            if idx == 4 || idx == 7 {
+                byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        });
+    if (fmt.trim().is_empty() && iso_date)
+        || effective_format(fmt, NumberFormat::General) == NumberFormat::Date
+    {
+        value_style(NumberFormat::Date, 0)
+    } else {
+        base
+    }
+}
+
+fn is_summary_label(cell: &Value) -> bool {
+    let label = cell
+        .as_str()
+        .or_else(|| cell.get("value").and_then(Value::as_str));
+    label.is_some_and(|s| {
+        let lower = s.trim().to_lowercase();
+        [
+            "total",
+            "subtotal",
+            "net ",
+            "ebitda",
+            "free cash flow",
+            "合计",
+            "总计",
+            "小计",
+            "净额",
+        ]
+        .iter()
+        .any(|keyword| lower.starts_with(keyword) || lower == keyword.trim())
+    })
+}
+
+// The subprocess protocol carries approved data only. No request field can
+// name a source or destination file. Stdout is one JSON metadata line + ZIP.
+pub fn run_host_xlsx(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
+    const LIMIT: usize = 4 << 20;
+    let mut body = Vec::new();
+    input
+        .by_ref()
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut body)
+        .map_err(|e| e.to_string())?;
+    if body.len() > LIMIT {
+        return Err("XLSX request exceeds 4 MiB".into());
+    }
+    let request: Value =
+        serde_json::from_slice(&body).map_err(|_| "invalid XLSX worker request")?;
+    let owner_scope = request
+        .get("owner_scope")
+        .and_then(Value::as_str)
+        .ok_or("invalid XLSX worker owner scope")?;
+    let workbook = request
+        .get("workbook")
+        .filter(|v| v.is_object())
+        .ok_or("invalid XLSX worker workbook")?;
+    if workbook.get("markdown_path").is_some() {
+        return Err("XLSX worker accepts workbook data, not paths".into());
+    }
+    let (data, sheet_count, formula_count) = build_xlsx(workbook, None, Some(owner_scope))?;
+    if data.len() > LIMIT {
+        return Err("XLSX output exceeds 4 MiB".into());
+    }
+    writeln!(
+        output,
+        "{}",
+        json!({
+            "bytes": data.len(), "sheet_count": sheet_count, "formula_count": formula_count
+        })
+    )
+    .map_err(|e| e.to_string())?;
+    output.write_all(&data).map_err(|e| e.to_string())
 }
 
 /// Compile Markdown into an executive `.docx` archive.

@@ -671,7 +671,7 @@ func propose(s *scope, tool string, params map[string]any) (fileChange, error) {
 		if !strings.HasSuffix(strings.ToLower(c.path), ".xlsx") {
 			return c, errors.New("export_xlsx path must end with .xlsx")
 		}
-		xlsxBytes, _, _, err := compileXlsxFromParams(s, params)
+		xlsxBytes, _, _, err := compileXlsxFromParams(context.Background(), s, params)
 		if err != nil {
 			return c, err
 		}
