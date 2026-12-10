@@ -2579,6 +2579,15 @@ fn main() {
         println!("aria-code {}", env!("ARIA_PRODUCT_VERSION"));
         return;
     }
+    if args == [OsString::from("--host-xlsx-v1")] {
+        if let Err(error) =
+            engine::office_write::run_host_xlsx(std::io::stdin().lock(), std::io::stdout().lock())
+        {
+            eprintln!("aria-native: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args == [OsString::from("--host-tabular-tool-v1")] {
         if let Err(error) =
             engine::tabular_tool::run_host(std::io::stdin().lock(), std::io::stdout().lock())

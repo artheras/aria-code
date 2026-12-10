@@ -125,7 +125,7 @@ def check_workbook(path, kind, audit_metadata=True):
 
 
 @pytest.mark.parametrize("kind", ["inline", "path", "prose"])
-def test_installed_legacy_report_mcp_preserves_markdown_workbook(installation, kind):
+def test_installed_official_report_mcp_preserves_markdown_workbook(installation, kind):
     _, runtime, workspace, env = installation
     args = dict(export_args(kind), output_path="report.xlsx")
     reply = call_stdio([runtime, "mcp"], workspace, env, "aria.report.xlsx", args)
@@ -185,3 +185,97 @@ def test_native_markdown_input_bound_and_gfm_cells(installation):
     assert not reply.get("error") and not reply["result"]["isError"], reply
     _, sheets = workbook(workspace / "escaped.xlsx")
     assert sheets[0]["C2"][:2] == ("text", "A|B")
+
+def test_installed_official_structured_workbook_preserves_public_contract(installation):
+    _, runtime, workspace, env = installation
+    env["ARIA_OWNER_SCOPE"] = "tenant/test-workspace"
+    args = {
+        "title": "Committee packet",
+        "output_path": "structured.xlsx",
+        "owner_scope": "forged-scope",
+        "sheets": [
+            {"name": "Inputs", "columns": ["Label", {"header": "Value", "width": 21, "format": "usd"}],
+             "rows": [["002594", 1024.25], ["Total assets", {"formula": "=SUM(B2:B2)", "value": 1024.25}],
+                      [{"value": "Review", "role": "warning"}, {"value": -3, "bold": True}]]},
+            {"name": "Summary", "headers": ["Metric", "Source"], "freeze_header": False,
+             "rows": [["NAV", {"formula": "=Inputs!B3", "value": 1024.25, "format": "usd"}],
+                      ["Approved", True], ["Review Date", "2026-09-30"]]},
+        ],
+        "provenance": {"source": "=literal()", "period": "2026-Q3", "owner_id": "Desk A"},
+        "markdown_path": str(workspace.parent / "outside.md"),
+    }
+    reply = call_stdio([runtime, "mcp"], workspace, env, "aria.report.xlsx", args)
+    assert not reply.get("error") and not reply["result"]["isError"], reply
+    result = json.loads(reply["result"]["content"][0]["text"])
+    path = workspace / "structured.xlsx"
+    assert (result["sheet_count"], result["formula_count"], result["bytes"]) == (3, 2, path.stat().st_size)
+    names, data = workbook(path)
+    assert names == ["Inputs", "Summary", "Audit_Provenance"]
+    assert data[0]["A2"][:2] == ("text", "002594")
+    assert data[1]["B3"][:2] == ("b", "1")
+    assert data[1]["B4"] == ("text", "2026-09-30", "yyyy-mm-dd")
+    assert "$" in data[0]["B2"][2]
+    audit = {data[2]["A" + cell[1:]][1]: v for cell, (_, v, _) in data[2].items() if cell.startswith("B")}
+    assert audit["Shipper / Tenant Scope"] == "tenant/test-workspace"
+    assert audit["Data Source"] == "=literal()"
+    assert audit["As-Of / Period"] == "2026-Q3"
+    assert "forged-scope" not in audit.values()
+
+    with zipfile.ZipFile(path) as file:
+        one, two = (ET.fromstring(file.read(f"xl/worksheets/sheet{i}.xml")) for i in (1, 2))
+        styles = ET.fromstring(file.read("xl/styles.xml"))
+        xfs = styles.findall("s:cellXfs/s:xf", NS)
+        fonts = styles.findall("s:fonts/s:font", NS)
+
+        def cell(sheet, ref):
+            return sheet.find(f".//s:c[@r='{ref}']", NS)
+
+        def font(sheet, ref):
+            return fonts[int(xfs[int(cell(sheet, ref).get("s"))].get("fontId"))]
+
+        assert cell(one, "B3").findtext("s:f", namespaces=NS) == "SUM(B2:B2)"
+        assert cell(two, "B2").findtext("s:f", namespaces=NS) == "Inputs!B3"
+        assert data[0]["B3"][1] == data[1]["B2"][1] == 1024.25
+        assert font(one, "B2").find("s:color", NS).get("rgb") == "FF0000FF"
+        assert font(two, "B2").find("s:color", NS).get("rgb") == "FF008000"
+        assert font(one, "A4").find("s:color", NS).get("rgb") == "FFB91C1C"
+        assert font(one, "A3").find("s:b", NS) is not None
+        assert font(one, "B4").find("s:b", NS) is not None
+        assert one.find(".//s:pane", NS).get("state") == "frozen"
+        assert two.find(".//s:pane", NS) is None
+        assert one.find("s:autoFilter", NS).get("ref") == "A1:B4"
+        assert float(one.find("s:cols/s:col[@min='2']", NS).get("width")) == 21
+
+
+@pytest.mark.parametrize("args, expected", [
+    ({"sheets": [{"rows": [["=#REF!"]]}]}, "#REF!"),
+    ({"sheets": [{"rows": ["not-a-row"]}]}, "must be an array"),
+    ({"markdown_path": "../outside.md"}, "paths must be inside"),
+    ({"markdown": TABLE, "output_path": "../outside.xlsx"}, "paths must be inside"),
+])
+def test_installed_official_xlsx_denies_invalid_input_without_workbook(installation, args, expected):
+    _, runtime, workspace, env = installation
+    reply = call_stdio([runtime, "mcp"], workspace, env, "aria.report.xlsx", {"output_path": "rejected.xlsx", **args})
+    assert reply["result"]["isError"] and expected in json.dumps(reply), reply
+    assert not (workspace / "rejected.xlsx").exists()
+    assert not (workspace.parent / "outside.xlsx").exists()
+
+
+def test_installed_official_xlsx_fails_closed_without_matching_worker(installation):
+    launcher, runtime, workspace, env = installation
+    env["ARIA_NATIVE_BINARY"] = str(launcher.with_name("missing-worker"))
+    args = {"markdown": TABLE, "output_path": "no-fallback.xlsx"}
+    reply = call_stdio([runtime, "mcp"], workspace, env, "aria.report.xlsx", args)
+    assert reply["result"]["isError"] and "install the matching aria-native" in json.dumps(reply), reply
+    assert not (workspace / "no-fallback.xlsx").exists()
+
+
+def test_xlsx_worker_accepts_data_only(installation):
+    launcher, _, workspace, env = installation
+    result = subprocess.run(
+        [str(launcher), "--host-xlsx-v1"], cwd=workspace, env=env,
+        input=json.dumps({"owner_scope": "", "workbook": {"markdown_path": "watchlist.md"}}),
+        capture_output=True, text=True, encoding="utf-8", timeout=20,
+    )
+    assert result.returncode != 0 and not result.stdout
+    assert "not paths" in result.stderr

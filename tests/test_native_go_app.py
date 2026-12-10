@@ -497,8 +497,8 @@ def test_installed_xlsx_mcp_never_replaces_an_existing_workbook(tmp_path, backen
     import threading
 
     key = "ARIA_GO_RUNTIME_BINARY" if backend == "official-go" else "ARIA_NATIVE_BINARY"
-    if not os.getenv(key):
-        pytest.skip(f"Build {key} first")
+    if not os.getenv(key) or not os.getenv("ARIA_NATIVE_BINARY"):
+        pytest.skip("Build the matching native and Go executables first")
     go = backend == "official-go"
     suffix = ".exe" if os.name == "nt" else ""
     install, workspace, home, empty = [
@@ -508,6 +508,8 @@ def test_installed_xlsx_mcp_never_replaces_an_existing_workbook(tmp_path, backen
         folder.mkdir()
     binary = install / (("aria-runtime" if go else "aria-native") + suffix)
     shutil.copy2(Path(os.environ[key]).resolve(strict=True), binary)
+    if go:
+        shutil.copy2(Path(os.environ["ARIA_NATIVE_BINARY"]).resolve(strict=True), install / ("aria-native" + suffix))
     command = [str(binary), "mcp"] if go else [str(binary), "mcp-serve", "--allow-write"]
     tool = "aria.report.xlsx" if go else "export_xlsx"
     path_key = "output_path" if go else "path"
