@@ -266,6 +266,9 @@ func (s *server) command(ctx context.Context, turn, text string) (string, error)
 	case "/screenshot":
 		return s.screenshotCommand(ctx, turn)
 	case "/login":
+		if s.cfg.boolean("local_model_only", false) {
+			return "", errors.New("cloud sign-in is disabled in --local mode")
+		}
 		return s.loginCommand(ctx, turn)
 	case "/canvas":
 		return s.canvasCommand(ctx, fields[1:])
@@ -338,7 +341,8 @@ func (s *server) command(ctx context.Context, turn, text string) (string, error)
 		if len(fields) == 2 {
 			arg := fields[1]
 			// Support /model provider/model (e.g. /model ollama/qwen2.5:7b or /model google/gemini-2.5-flash)
-			if p, m, ok := strings.Cut(arg, "/"); ok && p != "" && m != "" && !strings.HasPrefix(arg, "projects/") {
+			strict := s.cfg.boolean("local_model_only", false)
+			if p, m, ok := strings.Cut(arg, "/"); ok && p != "" && m != "" && !strings.HasPrefix(arg, "projects/") && (!strict || isProviderName(p) || cloudModelProviderPrefix(p)) {
 				return s.selectModel(ctx, p, m)
 			}
 			// If arg is a known provider name, list models for that provider (e.g. /model ollama)
@@ -347,6 +351,9 @@ func (s *server) command(ctx context.Context, turn, text string) (string, error)
 			}
 			// Otherwise switch model within current provider
 			name := providerName(s.cfg)
+			if strict {
+				return s.selectModel(ctx, name, arg)
+			}
 			model := arg
 			if name == "google" {
 				model = strings.TrimPrefix(model, "google/")
@@ -513,7 +520,7 @@ func mappingHas(value any, key string) (any, bool) {
 
 func isProviderName(name string) bool {
 	switch strings.ToLower(name) {
-	case "google", "ollama", "vertexai", "gcp", "vllm", "llamacpp", "local":
+	case "google", "ollama", "vertexai", "gcp", "lmstudio", "vllm", "llamacpp", "local":
 		return true
 	default:
 		return false

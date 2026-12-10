@@ -455,10 +455,13 @@ func buildSingleProvider(c config) (modelProvider, error) {
 		return googleModelProvider(c), nil
 	}
 	model := c.text("model", "")
-	if c["model"] == nil || strings.TrimSpace(model) == "" {
+	explicitPicker := spec.ID == "lmstudio" && spec.loopbackOnly
+	if !explicitPicker && (c["model"] == nil || strings.TrimSpace(model) == "") {
 		model = spec.Model
 	}
-	if model == "" {
+	// The local picker needs a live session before a model has been selected.
+	// Generate still verifies a nonempty exact ID before sending any prompt.
+	if model == "" && !explicitPicker {
 		return nil, fmt.Errorf("provider %q needs a model: set model in the configuration or in its model_providers entry", spec.ID)
 	}
 	return &openAIProvider{cfg: c, model: model, declared: spec}, nil
@@ -472,6 +475,9 @@ func sessionModel(c config) string {
 	}
 	if providerName(c) == "ollama" {
 		return "qwen2.5-coder:7b"
+	}
+	if c.boolean("local_model_only", false) {
+		return ""
 	}
 	return "gemini-3.8-flash"
 }
