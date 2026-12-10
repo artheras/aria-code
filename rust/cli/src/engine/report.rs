@@ -691,18 +691,7 @@ pub fn export_markdown_pptx(
     Ok(abs_out)
 }
 
-fn xlsx_col_ref(col: usize) -> String {
-    let mut n = col + 1;
-    let mut chars = Vec::new();
-    while n > 0 {
-        n -= 1;
-        chars.push((b'A' + (n % 26) as u8) as char);
-        n /= 26;
-    }
-    chars.into_iter().rev().collect()
-}
-
-/// Export GFM tables (or summary sections) from Markdown into a valid `.xlsx` workbook.
+/// Export Markdown through the same typed workbook writer as the Rust tool.
 pub fn export_markdown_xlsx(
     workspace: &Path,
     in_path: &Path,
@@ -713,202 +702,11 @@ pub fn export_markdown_xlsx(
     } else {
         workspace.join(in_path)
     };
-    let md = fs::read_to_string(&abs_in)
-        .map_err(|e| format!("failed to read {}: {e}", abs_in.display()))?;
-
-    let mut sheets: Vec<(String, Vec<Vec<String>>)> = Vec::new();
-    let mut cur_heading = String::from("Summary");
-    let mut cur_text = String::new();
-    let mut in_heading = false;
-    let mut table_rows: Vec<Vec<String>> = Vec::new();
-    let mut cur_row: Vec<String> = Vec::new();
-    let mut in_cell = false;
-
-    for ev in Parser::new_ext(&md, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
-        match ev {
-            Event::Start(Tag::Heading { .. }) => {
-                in_heading = true;
-                cur_text.clear();
-            }
-            Event::End(TagEnd::Heading(_)) => {
-                in_heading = false;
-                let h = cur_text.trim().to_owned();
-                if !h.is_empty() {
-                    cur_heading = h;
-                }
-                cur_text.clear();
-            }
-            Event::Start(Tag::Table(_)) => {
-                table_rows.clear();
-            }
-            Event::End(TagEnd::Table) => {
-                if !table_rows.is_empty() {
-                    let clean_name: String = cur_heading
-                        .chars()
-                        .filter(|c| !matches!(c, ':' | '\\' | '/' | '?' | '*' | '[' | ']'))
-                        .take(28)
-                        .collect();
-                    let name = if clean_name.trim().is_empty() {
-                        format!("Sheet{}", sheets.len() + 1)
-                    } else {
-                        clean_name.trim().to_owned()
-                    };
-                    sheets.push((name, std::mem::take(&mut table_rows)));
-                }
-            }
-            Event::Start(Tag::TableHead) | Event::Start(Tag::TableRow) => {
-                cur_row.clear();
-            }
-            Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
-                if !cur_row.is_empty() {
-                    table_rows.push(std::mem::take(&mut cur_row));
-                }
-            }
-            Event::Start(Tag::TableCell) => {
-                in_cell = true;
-                cur_text.clear();
-            }
-            Event::End(TagEnd::TableCell) => {
-                in_cell = false;
-                cur_row.push(cur_text.trim().to_owned());
-                cur_text.clear();
-            }
-            Event::Text(t) | Event::Code(t) if in_heading || in_cell => {
-                cur_text.push_str(&t);
-            }
-            _ => {}
-        }
-    }
-
-    if sheets.is_empty() {
-        let mut fallback_rows = vec![vec!["Line".to_owned(), "Content".to_owned()]];
-        for (i, line) in md.lines().filter(|l| !l.trim().is_empty()).enumerate() {
-            fallback_rows.push(vec![(i + 1).to_string(), line.trim().to_owned()]);
-        }
-        sheets.push(("Summary".to_owned(), fallback_rows));
-    }
-
-    let mut shared: Vec<String> = Vec::new();
-    let mut shared_map = std::collections::HashMap::<String, usize>::new();
-    let mut intern = |s: &str| -> usize {
-        if let Some(&idx) = shared_map.get(s) {
-            return idx;
-        }
-        let idx = shared.len();
-        shared.push(s.to_owned());
-        shared_map.insert(s.to_owned(), idx);
-        idx
-    };
-
-    let mut overrides = String::from(
-        "  <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>\n\
-         <Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>\n\
-         <Override PartName=\"/xl/sharedStrings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml\"/>\n",
-    );
-    let mut wb_sheets = String::new();
-    let mut wb_rels = String::new();
-    let mut sheet_files: Vec<(String, Vec<u8>)> = Vec::new();
-
-    for (idx, (name, rows)) in sheets.iter().enumerate() {
-        let n = idx + 1;
-        let path = format!("xl/worksheets/sheet{n}.xml");
-        overrides.push_str(&format!(
-            "  <Override PartName=\"/{path}\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\n"
-        ));
-        wb_sheets.push_str(&format!(
-            "<sheet name=\"{}\" sheetId=\"{n}\" r:id=\"rId{n}\"/>",
-            xml_escape(name)
-        ));
-        wb_rels.push_str(&format!(
-            "<Relationship Id=\"rId{n}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"
-        ));
-
-        let mut rows_xml = String::new();
-        for (r_idx, row) in rows.iter().enumerate() {
-            let r_num = r_idx + 1;
-            rows_xml.push_str(&format!("<row r=\"{r_num}\">"));
-            for (c_idx, val) in row.iter().enumerate() {
-                let cell_ref = format!("{}{}", xlsx_col_ref(c_idx), r_num);
-                let trimmed = val.trim();
-                let style = if r_idx == 0 { "1" } else { "0" };
-                if r_idx > 0 && trimmed.starts_with('=') && trimmed.len() > 1 {
-                    rows_xml.push_str(&format!(
-                        "<c r=\"{cell_ref}\" s=\"{style}\"><f>{}</f></c>",
-                        xml_escape(trimmed.trim_start_matches('='))
-                    ));
-                } else if r_idx > 0 && trimmed.parse::<f64>().is_ok() {
-                    rows_xml.push_str(&format!(
-                        "<c r=\"{cell_ref}\" s=\"{style}\"><v>{trimmed}</v></c>"
-                    ));
-                } else {
-                    let s_id = intern(trimmed);
-                    rows_xml.push_str(&format!(
-                        "<c r=\"{cell_ref}\" s=\"{style}\" t=\"s\"><v>{s_id}</v></c>"
-                    ));
-                }
-            }
-            rows_xml.push_str("</row>");
-        }
-        let sheet_xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-             <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
-             <sheetData>{rows_xml}</sheetData></worksheet>"
-        );
-        sheet_files.push((path, sheet_xml.into_bytes()));
-    }
-
-    let style_rid = sheets.len() + 1;
-    let ss_rid = sheets.len() + 2;
-    wb_rels.push_str(&format!(
-        "<Relationship Id=\"rId{style_rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\
-         <Relationship Id=\"rId{ss_rid}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/>"
-    ));
-
-    let content_types = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
-         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
-         {overrides}</Types>"
-    );
-    let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
-    let wb_xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">\
-         <sheets>{wb_sheets}</sheets><calcPr calcId=\"191029\" fullCalcOnLoad=\"1\"/></workbook>"
-    );
-    let wb_rels_xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{wb_rels}</Relationships>"
-    );
-    let styles_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F2937"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs></styleSheet>"#;
-
-    let mut ss_xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" count=\"{}\" uniqueCount=\"{}\">",
-        shared.len(),
-        shared.len()
-    );
-    for s in &shared {
-        ss_xml.push_str(&format!(
-            "<si><t xml:space=\"preserve\">{}</t></si>",
-            xml_escape(s)
-        ));
-    }
-    ss_xml.push_str("</sst>");
-
-    let mut entries: Vec<(&str, &[u8])> = vec![
-        ("[Content_Types].xml", content_types.as_bytes()),
-        ("_rels/.rels", root_rels.as_bytes()),
-        ("xl/workbook.xml", wb_xml.as_bytes()),
-        ("xl/_rels/workbook.xml.rels", wb_rels_xml.as_bytes()),
-        ("xl/styles.xml", styles_xml.as_bytes()),
-        ("xl/sharedStrings.xml", ss_xml.as_bytes()),
-    ];
-    for (path, bytes) in &sheet_files {
-        entries.push((path.as_str(), bytes.as_slice()));
-    }
-    let zip_bytes = write_store_zip(&entries);
-
+    let md = super::office_write::read_xlsx_markdown(&abs_in)?;
+    let (bytes, _, _) = super::office_write::build_xlsx_bytes(
+        &serde_json::json!({"title": "Summary", "markdown": md}),
+        None,
+    )?;
     let abs_out = if out_path.is_absolute() {
         out_path.to_path_buf()
     } else {
@@ -917,7 +715,7 @@ pub fn export_markdown_xlsx(
     if let Some(parent) = abs_out.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("failed to create output dir: {e}"))?;
     }
-    fs::write(&abs_out, zip_bytes)
+    fs::write(&abs_out, bytes)
         .map_err(|e| format!("failed to write {}: {e}", abs_out.display()))?;
     Ok(abs_out)
 }

@@ -8,7 +8,7 @@ use flate2::{write::DeflateEncoder, Compression, Crc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 fn xml_escape(s: &str) -> String {
@@ -479,6 +479,9 @@ fn parse_cell_value(
             XlsxCell::Number(f, effective_format(col_fmt, inferred), font)
         }
         Value::Bool(b) => XlsxCell::Boolean(*b),
+        Value::String(s) if col_fmt.trim().eq_ignore_ascii_case("text") => {
+            XlsxCell::Text(s.clone(), 0)
+        }
         Value::String(s) => {
             let trimmed = s.trim();
             if trimmed.starts_with('=') && trimmed.len() > 1 {
@@ -492,9 +495,7 @@ fn parse_cell_value(
                     return Err(format!("cell contains Excel error literal {error}"));
                 }
             }
-            if col_fmt.trim().eq_ignore_ascii_case("text") {
-                XlsxCell::Text(s.clone(), 0)
-            } else if let Some((n, inferred)) = financial_scalar(trimmed) {
+            if let Some((n, inferred)) = financial_scalar(trimmed) {
                 let fmt = effective_format(col_fmt, inferred);
                 // An explicit display style must not relabel one unit as another.
                 if has_financial_unit(inferred) && has_financial_unit(fmt) && inferred != fmt {
@@ -536,81 +537,96 @@ fn parse_cell_value(
     })
 }
 
-fn markdown_tables_to_sheets(md: &str, default_title: &str) -> Vec<Value> {
+const XLSX_MARKDOWN_MAX_BYTES: usize = 1 << 20;
+
+pub(super) fn read_xlsx_markdown(path: &Path) -> Result<String, String> {
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("XLSX Markdown input must be a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(XLSX_MARKDOWN_MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    if bytes.len() > XLSX_MARKDOWN_MAX_BYTES {
+        return Err("XLSX Markdown exceeds 1 MiB".into());
+    }
+    String::from_utf8(bytes).map_err(|_| "XLSX Markdown input must be UTF-8".into())
+}
+
+fn flush_xlsx_prose(section: &str, pending: &mut String, prose: &mut Vec<Value>) {
+    let text = pending.trim();
+    if !text.is_empty() {
+        prose.push(json!([section, text]));
+    }
+    pending.clear();
+}
+
+fn markdown_tables_to_sheets(md: &str, title: &str) -> Vec<Value> {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+    let mut section = title.to_owned();
+    let mut buffer = String::new();
+    let mut prose = Vec::new();
     let mut sheets = Vec::new();
-    let mut current_title = if default_title.is_empty() {
-        "Data".to_owned()
-    } else {
-        default_title.to_owned()
-    };
-    let mut headers: Vec<String> = Vec::new();
-    let mut rows: Vec<Vec<Value>> = Vec::new();
+    let mut header = Vec::new();
+    let mut row = Vec::new();
+    let mut rows = Vec::new();
     let mut in_table = false;
-
-    let flush =
-        |title: &str, hdrs: &mut Vec<String>, rws: &mut Vec<Vec<Value>>, out: &mut Vec<Value>| {
-            if !hdrs.is_empty() {
-                out.push(json!({
-                    "name": title,
-                    "columns": hdrs.clone(),
-                    "rows": rws.clone(),
-                }));
-                hdrs.clear();
-                rws.clear();
-            }
-        };
-
-    for line in md.lines() {
-        let trimmed = line.trim();
-        if let Some(h) = trimmed.strip_prefix('#') {
-            flush(&current_title, &mut headers, &mut rows, &mut sheets);
-            in_table = false;
-            let clean = h.trim_start_matches('#').trim();
-            if !clean.is_empty() {
-                current_title = clean.to_owned();
-            }
-            continue;
-        }
-        if trimmed.starts_with('|') && trimmed.ends_with('|') {
-            let cells: Vec<String> = trimmed
-                .trim_matches('|')
-                .split('|')
-                .map(|c| c.trim().to_owned())
-                .collect();
-            if cells
-                .iter()
-                .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':'))
-            {
-                continue;
-            }
-            if !in_table {
-                headers = cells;
+    for event in Parser::new_ext(md, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH) {
+        match event {
+            Event::Start(Tag::Table(_)) => {
+                flush_xlsx_prose(&section, &mut buffer, &mut prose);
                 in_table = true;
-            } else {
-                let row_vals: Vec<Value> = cells
-                    .into_iter()
-                    .map(|c| {
-                        if c.starts_with('=') {
-                            Value::String(c)
-                        } else if let Ok(n) = c.replace(',', "").parse::<f64>() {
-                            if n.is_finite() {
-                                json!(n)
-                            } else {
-                                Value::String(c)
-                            }
-                        } else {
-                            Value::String(c)
-                        }
-                    })
-                    .collect();
-                rows.push(row_vals);
             }
-        } else if in_table {
-            flush(&current_title, &mut headers, &mut rows, &mut sheets);
-            in_table = false;
+            Event::End(TagEnd::TableCell) => {
+                // Type each cell once, in parse_cell_value. Eager float parsing
+                // would lose leading zeros and misread locale-specific text.
+                row.push(Value::String(buffer.trim().to_owned()));
+                buffer.clear();
+            }
+            Event::End(TagEnd::TableHead) => header = std::mem::take(&mut row),
+            Event::End(TagEnd::TableRow) => rows.push(std::mem::take(&mut row)),
+            Event::End(TagEnd::Table) => {
+                let name = if section.is_empty() {
+                    format!("Table_{}", sheets.len() + 1)
+                } else {
+                    std::mem::take(&mut section)
+                };
+                sheets.push(json!({
+                    "name": name,
+                    "columns": std::mem::take(&mut header),
+                    "rows": std::mem::take(&mut rows),
+                }));
+                in_table = false;
+            }
+            Event::Start(Tag::Heading { .. } | Tag::Item | Tag::CodeBlock(_)) if !in_table => {
+                flush_xlsx_prose(&section, &mut buffer, &mut prose);
+            }
+            Event::End(TagEnd::Heading(_)) if !in_table => {
+                let heading = buffer.trim();
+                if !heading.is_empty() {
+                    section = heading.to_owned();
+                }
+                buffer.clear();
+            }
+            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::CodeBlock) if !in_table => {
+                flush_xlsx_prose(&section, &mut buffer, &mut prose);
+            }
+            Event::Text(text) | Event::Code(text) => buffer.push_str(&text),
+            Event::SoftBreak | Event::HardBreak => buffer.push(' '),
+            _ => {}
         }
     }
-    flush(&current_title, &mut headers, &mut rows, &mut sheets);
+    flush_xlsx_prose(&section, &mut buffer, &mut prose);
+    if sheets.is_empty() && !prose.is_empty() {
+        sheets.push(json!({
+            "name": "Summary",
+            "columns": [{"header":"Section", "width":24, "format":"text"}, {"header":"Content", "width":52, "format":"text"}],
+            "rows": prose,
+        }));
+    }
     sheets
 }
 
@@ -761,26 +777,31 @@ pub fn build_xlsx_bytes(
         .unwrap_or_default();
 
     if sheets.is_empty() {
-        let md = if let Some(m) = params.get("markdown").and_then(Value::as_str) {
+        let md = if let Some(m) = params
+            .get("markdown")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
             m.to_owned()
         } else if let Some(mp) = params.get("markdown_path").and_then(Value::as_str) {
             let p = match workspace {
                 Some(ws) => super::tools::resolve_read_path(ws, mp)?,
                 None => Path::new(mp).to_path_buf(),
             };
-            std::fs::read_to_string(&p).map_err(|e| format!("Failed to read `{mp}`: {e}"))?
+            read_xlsx_markdown(&p)?
         } else {
             String::new()
         };
+        if md.len() > XLSX_MARKDOWN_MAX_BYTES {
+            return Err("XLSX Markdown exceeds 1 MiB".into());
+        }
         if !md.trim().is_empty() {
             sheets = markdown_tables_to_sheets(&md, title);
         }
     }
 
     if sheets.is_empty() {
-        return Err(
-            "export_xlsx requires `sheets`, `markdown`, or `markdown_path` with tables".into(),
-        );
+        return Err("export_xlsx requires `sheets` or Markdown containing tables or text".into());
     }
 
     let audit_index = if let Some(prov) = params.get("provenance").and_then(Value::as_object) {
