@@ -39,3 +39,19 @@ and vertical speed have absolute tolerances of 1 µm and 10 µm/s, respectively.
 A mismatch exits nonzero and names the failing field, without printing a
 success result. This checks agreement with the local rerun, not who generated
 the receipt, or whether it describes any real equipment.
+
+Compare timestep sensitivity for this fixed scene:
+
+```sh
+/tmp/aria-mujoco-smoke/bin/python examples/passive-tabletop-smoke/smoke.py --compare-timesteps
+```
+
+This runs the scene at 2 ms and 1 ms for the same simulated 2 s, sampling
+positions at common 100 ms intervals. It reports first contact and final
+settling measurements, including the largest height difference at the sampled
+times. Contact is observed at discrete step boundaries. The comparison uses
+post-step positions and contacts aligned to the timestamp; the original v1
+receipt and `--verify` keep their existing observation convention.
+
+This is a two-point sensitivity comparison, not proof of numerical convergence
+or validation against a real experiment. No real equipment is involved.

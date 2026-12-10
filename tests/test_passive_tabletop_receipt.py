@@ -92,3 +92,59 @@ def test_cli_stdout_only_asserts_success_after_validation(
     result = capsys.readouterr()
     assert not result.out
     assert "$.simulation_only" in result.err
+
+
+def timestep_run(steps, midpoint, final, *, midpoint_time=1.0, actuators=0):
+    return {
+        "actuator_count": actuators,
+        "sensor_count": 0,
+        "first_contact": {"time_s": 0.228 if steps == 1000 else 0.227},
+        "samples": [
+            {"step": 0, "time_s": 0.0, "center_height_m": 0.3, "vertical_speed_m_s": 0},
+            {"step": steps // 2, "time_s": midpoint_time,
+             "center_height_m": midpoint, "vertical_speed_m_s": 0},
+            {"step": steps, "time_s": 2.0, "center_height_m": final, "vertical_speed_m_s": 0},
+        ],
+    }
+
+
+def test_timestep_comparison_reports_observations_not_convergence():
+    result = smoke.summarize_timestep_difference(
+        timestep_run(1000, 0.055, 0.05), timestep_run(2000, 0.053, 0.0501)
+    )
+
+    assert result["coarse"]["timestep_s"] == 0.002
+    assert result["fine"]["timestep_s"] == 0.001
+    assert result["common_sample_count"] == 3
+    assert result["absolute_first_contact_difference_s"] == 0.001
+    assert result["absolute_final_height_difference_m"] == 0.0001
+    assert result["max_sampled_height_difference_m"] == 0.002
+    assert "converged" not in result
+
+
+@pytest.mark.parametrize(("kwargs", "midpoint", "match"), [
+    ({"midpoint_time": 1.5}, 0.05, "sample schedule"),
+    ({"midpoint_time": 0.0}, 0.05, "sample schedule"),
+    ({"actuators": 1}, 0.05, "passive"),
+    ({}, float("inf"), "non-finite"),
+])
+def test_rejects_noncomparable_timestep_runs(kwargs, midpoint, match):
+    with pytest.raises(ValueError, match=match):
+        smoke.summarize_timestep_difference(
+            timestep_run(1000, 0.055, 0.05),
+            timestep_run(2000, midpoint, 0.05, **kwargs),
+        )
+
+
+def test_comparison_error_emits_no_result(monkeypatch, capsys):
+    def failed_comparison():
+        raise ValueError("run did not settle")
+
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), "--compare-timesteps"])
+    monkeypatch.setattr(smoke, "make_timestep_comparison", failed_comparison)
+    with pytest.raises(SystemExit) as failure:
+        smoke.main()
+    assert failure.value.code == 1
+    result = capsys.readouterr()
+    assert not result.out
+    assert "run did not settle" in result.err
