@@ -1,0 +1,18 @@
+{
+  "title": "Synthetic due-diligence review",
+  "sheets": [
+    {
+      "name": "Valuation",
+      "columns": ["Metric", "Value"],
+      "rows": [["Margin", "9.5%"], ["Estimate", "=B2*2"]]
+    }
+  ],
+  "provenance": {
+    "source": "Public filing fixtures & sample ledger",
+    "period": "2026-09-30",
+    "owner_id": "Synthetic Research Desk",
+    "assumptions": "Reported figures only",
+    "limitations": "No verification beyond the supplied sample",
+    "unrecognized": "IGNORE_UNDOCUMENTED_AUDIT_FIELDS"
+  }
+}

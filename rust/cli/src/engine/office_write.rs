@@ -199,6 +199,8 @@ const FINANCIAL_FORMATS: [&str; 9] = [
 // Header, input, ordinary formula and cross-sheet formula fonts are independent
 // of number formatting: a formatted currency cell can still be a green link.
 const NUMBER_FONTS: [u32; 4] = [0, 2, 3, 4];
+const AUDIT_LABEL_FONT: u32 = 5;
+const AUDIT_LABEL_STYLE: u32 = (5 + FINANCIAL_FORMATS.len() * NUMBER_FONTS.len()) as u32;
 
 fn value_style(fmt: NumberFormat, font: u32) -> u32 {
     if fmt == NumberFormat::General {
@@ -226,12 +228,13 @@ fn xlsx_styles_xml() -> String {
     }
     out.push_str("</numFmts>");
     out.push_str(concat!(
-        r#"<fonts count="5">"#,
+        r#"<fonts count="6">"#,
         r#"<font><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>"#,
         r#"<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>"#,
         r#"<font><sz val="11"/><color rgb="FF0000FF"/><name val="Calibri"/></font>"#,
         r#"<font><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/></font>"#,
         r#"<font><sz val="11"/><color rgb="FF008000"/><name val="Calibri"/></font>"#,
+        r#"<font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>"#,
         r#"</fonts>"#,
         r#"<fills count="3">"#,
         r#"<fill><patternFill patternType="none"/></fill>"#,
@@ -241,11 +244,7 @@ fn xlsx_styles_xml() -> String {
         r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
         r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
     ));
-    let _ = write!(
-        out,
-        r#"<cellXfs count="{}">"#,
-        5 + FINANCIAL_FORMATS.len() * NUMBER_FONTS.len()
-    );
+    let _ = write!(out, r#"<cellXfs count="{}">"#, AUDIT_LABEL_STYLE + 1);
     for font in 0..5 {
         let fill = if font == 1 { 2 } else { 0 };
         let apply_fill = if font == 1 { 1 } else { 0 };
@@ -263,6 +262,10 @@ fn xlsx_styles_xml() -> String {
             );
         }
     }
+    let _ = write!(
+        out,
+        r#"<xf numFmtId="0" fontId="{AUDIT_LABEL_FONT}" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#
+    );
     out.push_str(r#"</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#);
     out
 }
@@ -671,6 +674,67 @@ fn spreadsheet_display_width(text: &str) -> f64 {
         .sum()
 }
 
+const XLSX_AUDIT_SHEET: &str = "Audit_Provenance";
+
+fn audit_worksheet(
+    prov: &serde_json::Map<String, Value>,
+    title: &str,
+    highlight_inputs: bool,
+) -> Result<Value, String> {
+    fn text<'a>(prov: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+        prov.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+    }
+    let clock = time::OffsetDateTime::now_utc();
+    let generated = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        clock.year(),
+        clock.month() as u8,
+        clock.day(),
+        clock.hour(),
+        clock.minute(),
+        clock.second()
+    );
+    let colors = if highlight_inputs {
+        "Blue = hardcoded inputs | Black = same-sheet formulas | Green = cross-sheet links"
+    } else {
+        "Black = same-sheet formulas | Green = cross-sheet links"
+    };
+    // Approved caller metadata is literal workbook content. Do not import
+    // host/tenant environment variables or arbitrary provenance keys.
+    let fields = [
+        ("Workbook Title", (!title.is_empty()).then_some(title)),
+        ("Generated At", Some(generated.as_str())),
+        ("Data Source", text(prov, "source")),
+        (
+            "As-Of / Period",
+            text(prov, "as_of").or_else(|| text(prov, "period")),
+        ),
+        ("Owner / Client", text(prov, "owner_id")),
+        ("Assumptions", text(prov, "assumptions")),
+        ("Limitations & Gaps", text(prov, "limitations")),
+        ("Color Convention", Some(colors)),
+    ];
+    let mut rows = Vec::new();
+    for (label, value) in fields {
+        if let Some(value) = value {
+            if value.encode_utf16().take(32_768).count() > 32_767 {
+                return Err(format!(
+                    "audit field {label:?} exceeds Excel's cell text limit"
+                ));
+            }
+            rows.push(json!([label, value]));
+        }
+    }
+    Ok(json!({
+        "name": XLSX_AUDIT_SHEET,
+        "columns": [{"header": "Attribute", "width": 26}, {"header": "Detail", "width": 52}],
+        "freeze_header": true,
+        "rows": rows,
+    }))
+}
+
 /// Compile a styled multi-sheet `.xlsx` workbook with live formulas and optional `Audit_Provenance`.
 pub fn build_xlsx_bytes(
     params: &Value,
@@ -719,25 +783,30 @@ pub fn build_xlsx_bytes(
         );
     }
 
-    if let Some(prov) = params.get("provenance").and_then(Value::as_object) {
-        let prov_rows: Vec<Value> = prov
-            .iter()
-            .map(|(k, v)| json!([k, v.to_string().trim_matches('"')]))
-            .collect();
-        sheets.push(json!({
-            "name": "Audit_Provenance",
-            "columns": ["Field", "Value"],
-            "rows": prov_rows,
-        }));
-    }
+    let audit_index = if let Some(prov) = params.get("provenance").and_then(Value::as_object) {
+        let index = sheets.len();
+        sheets.push(audit_worksheet(prov, title, highlight_inputs)?);
+        Some(index)
+    } else {
+        None
+    };
 
     let mut used_names = HashSet::new();
+    if audit_index.is_some() {
+        // Reserve the real audit tab before resolving user-provided names.
+        used_names.insert(XLSX_AUDIT_SHEET.to_ascii_lowercase());
+    }
     let mut sheet_xmls: Vec<(String, String)> = Vec::with_capacity(sheets.len());
     let mut total_formulas = 0usize;
 
     for (s_idx, sheet) in sheets.iter().enumerate() {
         let raw_name = sheet.get("name").and_then(Value::as_str).unwrap_or("");
-        let name = sanitize_sheet_name(raw_name, s_idx, &mut used_names);
+        let is_audit = audit_index == Some(s_idx);
+        let name = if is_audit {
+            XLSX_AUDIT_SHEET.to_owned()
+        } else {
+            sanitize_sheet_name(raw_name, s_idx, &mut used_names)
+        };
         let columns = worksheet_columns(sheet);
         let rows_raw = sheet
             .get("rows")
@@ -807,6 +876,16 @@ pub fn build_xlsx_bytes(
                     .map(|c| c.format.as_str())
                     .unwrap_or_default();
                 let r = format!("{}{row_num}", col_name(c_idx));
+                if is_audit {
+                    let style = if c_idx == 0 { AUDIT_LABEL_STYLE } else { 0 };
+                    let text = cell_val.as_str().unwrap_or_default();
+                    let _ = write!(
+                        rows_xml,
+                        r#"<c r="{r}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
+                        xml_escape(text)
+                    );
+                    continue;
+                }
                 match parse_cell_value(cell_val, col_fmt, highlight_inputs, allow_errors).map_err(
                     |error| {
                         format!(
@@ -1221,6 +1300,129 @@ mod tests {
             .read_to_string(&mut text)
             .unwrap();
         text
+    }
+
+    fn inline_rows(xml: &str) -> Vec<Vec<String>> {
+        let sheet = roxmltree::Document::parse(xml).unwrap();
+        sheet
+            .descendants()
+            .filter(|n| n.has_tag_name("row"))
+            .map(|r| {
+                r.children()
+                    .filter(|n| n.has_tag_name("c"))
+                    .map(|c| {
+                        assert_eq!(c.attribute("t"), Some("inlineStr"));
+                        assert!(!c.children().any(|n| n.has_tag_name("f")));
+                        c.descendants()
+                            .find(|n| n.has_tag_name("t"))
+                            .and_then(|n| n.text())
+                            .unwrap_or_default()
+                            .to_owned()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn audit_provenance_matches_go_metadata_and_layout_through_the_export_tool() {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut args: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/xlsx_audit_provenance.json"
+        ))
+        .unwrap();
+        args["path"] = json!("review.xlsx");
+
+        let export =
+            super::super::tools::execute_tool(workspace.path(), "export_xlsx", &args, true);
+        assert_eq!(export["ok"], true, "{export}");
+        let bytes = std::fs::read(workspace.path().join("review.xlsx")).unwrap();
+        let audit = workbook_member(&bytes, "xl/worksheets/sheet2.xml");
+        let rows = inline_rows(&audit);
+        let expected = [
+            ("Attribute", "Detail"),
+            ("Workbook Title", "Synthetic due-diligence review"),
+            ("Generated At", ""),
+            ("Data Source", "Public filing fixtures & sample ledger"),
+            ("As-Of / Period", "2026-09-30"),
+            ("Owner / Client", "Synthetic Research Desk"),
+            ("Assumptions", "Reported figures only"),
+            (
+                "Limitations & Gaps",
+                "No verification beyond the supplied sample",
+            ),
+            (
+                "Color Convention",
+                "Blue = hardcoded inputs | Black = same-sheet formulas | Green = cross-sheet links",
+            ),
+        ];
+        assert_eq!(rows.len(), expected.len());
+        let timestamp = regex::Regex::new(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC$").unwrap();
+        for (actual, (key, value)) in rows.iter().zip(expected) {
+            assert_eq!(actual.len(), 2);
+            assert_eq!(actual[0], key);
+            if key == "Generated At" {
+                assert!(timestamp.is_match(&actual[1]));
+            } else {
+                assert_eq!(actual[1], value);
+            }
+        }
+        let doc = roxmltree::Document::parse(&audit).unwrap();
+        assert_eq!(
+            doc.descendants()
+                .filter(|n| n.has_tag_name("col"))
+                .map(|n| n.attribute("width").unwrap())
+                .collect::<Vec<_>>(),
+            ["26.00", "52.00"]
+        );
+        assert!(doc
+            .descendants()
+            .any(|n| n.has_tag_name("pane") && n.attribute("topLeftCell") == Some("A2")));
+        let workbook = workbook_member(&bytes, "xl/workbook.xml");
+        assert!(workbook.contains(r#"name="Audit_Provenance" sheetId="2""#));
+        let regular_sheet = workbook_member(&bytes, "xl/worksheets/sheet1.xml");
+        assert!(regular_sheet.contains("<f>B2*2</f>"));
+    }
+
+    #[test]
+    fn audit_tab_is_opt_in_canonical_and_formula_free() {
+        let mut args = json!({
+            "title": "=SUM(1,2)",
+            "highlight_inputs": false,
+            "owner_scope": "not an export field",
+            "sheets": [{"name": "aUdit_Provenance", "columns": ["Label"], "rows": [["Caller sheet"]]}],
+        });
+        assert_eq!(build_xlsx_bytes(&args, None).unwrap().1, 1);
+
+        args["provenance"] = json!({
+            "source": "=SUM(3,4)",
+            "as_of": "2026-09-30",
+            "period": "Do not use this fallback",
+            "owner_id": "00032",
+            "assumptions": "  ",
+            "limitations": ["not a string"],
+            "token": "hidden test marker",
+        });
+        let (bytes, sheets, formulas) = build_xlsx_bytes(&args, None).unwrap();
+        assert_eq!((sheets, formulas), (2, 0));
+        let wb = workbook_member(&bytes, "xl/workbook.xml");
+        assert!(wb.contains(r#"name="aUdit_Provenance_2" sheetId="1""#));
+        assert!(wb.contains(r#"name="Audit_Provenance" sheetId="2""#));
+        let rows = inline_rows(&workbook_member(&bytes, "xl/worksheets/sheet2.xml"));
+        assert!(rows.iter().any(|r| r == &["Workbook Title", "=SUM(1,2)"]));
+        assert!(rows.iter().any(|r| r == &["Data Source", "=SUM(3,4)"]));
+        assert!(rows.iter().any(|r| r == &["As-Of / Period", "2026-09-30"]));
+        assert!(rows.iter().any(|r| r == &["Owner / Client", "00032"]));
+        assert!(!rows.iter().flatten().any(|v| v.contains("Blue =")
+            || v.contains("not an export field")
+            || v.contains("hidden test marker")
+            || v.contains("Do not use")
+            || v.contains("not a string")));
+
+        args["provenance"]["source"] = json!("a".repeat(32_768));
+        assert!(build_xlsx_bytes(&args, None)
+            .unwrap_err()
+            .contains("cell text limit"));
     }
 
     #[test]
