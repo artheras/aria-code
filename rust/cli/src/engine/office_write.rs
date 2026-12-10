@@ -7,6 +7,7 @@
 use flate2::{write::DeflateEncoder, Compression, Crc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
@@ -163,22 +164,68 @@ fn sanitize_sheet_name(raw: &str, idx: usize, used: &mut HashSet<String>) -> Str
 
 enum XlsxCell {
     Blank,
-    Number(f64, u32),
+    Number(f64, NumberFormat, u32),
+    Boolean(bool),
     Text(String, u32),
     Formula(String, u32, Option<serde_json::Number>),
 }
 
-// Style indices in styles.xml:
-// 0 = default text, 1 = bold header (dark slate fill, white text), 2 = blue numeric input,
-// 3 = black formula, 4 = green cross-sheet formula, 5 = currency (#,##0.00), 6 = percent (0.00%)
-fn xlsx_styles_xml() -> &'static str {
-    concat!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#,
-        r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
-        r#"<numFmts count="2">"#,
-        r#"<numFmt numFmtId="164" formatCode="$#,##0.00;($#,##0.00);&quot;-&quot;"/>"#,
-        r#"<numFmt numFmtId="165" formatCode="0.00%"/>"#,
-        r#"</numFmts>"#,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberFormat {
+    General,
+    Usd,
+    Cny,
+    Integer,
+    Decimal,
+    Percent,
+    Multiple,
+    Date,
+    Eur,
+    Gbp,
+}
+
+const FINANCIAL_FORMATS: [&str; 9] = [
+    "$#,##0.00;($#,##0.00);\"-\"",
+    "\"¥\"#,##0.00;(\"¥\"#,##0.00);\"-\"",
+    "#,##0;(#,##0);\"-\"",
+    "#,##0.00;(#,##0.00);\"-\"",
+    "0.00%",
+    "0.0\"x\"",
+    "yyyy-mm-dd",
+    "\"€\"#,##0.00;(\"€\"#,##0.00);\"-\"",
+    "\"£\"#,##0.00;(\"£\"#,##0.00);\"-\"",
+];
+
+// Header, input, ordinary formula and cross-sheet formula fonts are independent
+// of number formatting: a formatted currency cell can still be a green link.
+const NUMBER_FONTS: [u32; 4] = [0, 2, 3, 4];
+
+fn value_style(fmt: NumberFormat, font: u32) -> u32 {
+    if fmt == NumberFormat::General {
+        return font;
+    }
+    let index = NUMBER_FONTS
+        .iter()
+        .position(|&candidate| candidate == font)
+        .unwrap_or(0);
+    5 + (fmt as u32 - 1) * NUMBER_FONTS.len() as u32 + index as u32
+}
+
+fn xlsx_styles_xml() -> String {
+    let mut out = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#,
+    );
+    let _ = write!(out, r#"<numFmts count="{}">"#, FINANCIAL_FORMATS.len());
+    for (index, format) in FINANCIAL_FORMATS.iter().enumerate() {
+        let _ = write!(
+            out,
+            r#"<numFmt numFmtId="{}" formatCode="{}"/>"#,
+            164 + index,
+            xml_escape(format)
+        );
+    }
+    out.push_str("</numFmts>");
+    out.push_str(concat!(
         r#"<fonts count="5">"#,
         r#"<font><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>"#,
         r#"<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>"#,
@@ -193,25 +240,167 @@ fn xlsx_styles_xml() -> &'static str {
         r#"</fills>"#,
         r#"<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"#,
         r#"<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>"#,
-        r#"<cellXfs count="7">"#,
-        r#"<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>"#,
-        r#"<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>"#,
-        r#"<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#,
-        r#"<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#,
-        r#"<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1"/>"#,
-        r#"<xf numFmtId="164" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/>"#,
-        r#"<xf numFmtId="165" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/>"#,
-        r#"</cellXfs>"#,
-        r#"</styleSheet>"#,
+    ));
+    let _ = write!(
+        out,
+        r#"<cellXfs count="{}">"#,
+        5 + FINANCIAL_FORMATS.len() * NUMBER_FONTS.len()
+    );
+    for font in 0..5 {
+        let fill = if font == 1 { 2 } else { 0 };
+        let apply_fill = if font == 1 { 1 } else { 0 };
+        let _ = write!(
+            out,
+            r#"<xf numFmtId="0" fontId="{font}" fillId="{fill}" borderId="0" xfId="0" applyFont="1" applyFill="{apply_fill}"/>"#
+        );
+    }
+    for index in 0..FINANCIAL_FORMATS.len() {
+        for font in NUMBER_FONTS {
+            let _ = write!(
+                out,
+                r#"<xf numFmtId="{}" fontId="{font}" fillId="0" borderId="0" xfId="0" applyFont="1" applyNumberFormat="1"/>"#,
+                164 + index
+            );
+        }
+    }
+    out.push_str(r#"</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#);
+    out
+}
+
+fn effective_format(fmt: &str, inferred: NumberFormat) -> NumberFormat {
+    let fmt = fmt.trim().to_ascii_lowercase();
+    match fmt.as_str() {
+        "" => inferred,
+        "currency" | "money"
+            if matches!(
+                inferred,
+                NumberFormat::Cny | NumberFormat::Eur | NumberFormat::Gbp
+            ) =>
+        {
+            inferred
+        }
+        "currency" | "usd" | "money" | "$" => NumberFormat::Usd,
+        "cny" | "rmb" | "yuan" | "¥" => NumberFormat::Cny,
+        "eur" | "euro" | "€" => NumberFormat::Eur,
+        "gbp" | "sterling" | "£" => NumberFormat::Gbp,
+        "integer" | "int" | "#,##0" => NumberFormat::Integer,
+        "decimal" | "number" | "#,##0.00" => NumberFormat::Decimal,
+        "percent" | "percentage" | "pct" | "%" => NumberFormat::Percent,
+        "multiple" | "x" => NumberFormat::Multiple,
+        "date" | "yyyy-mm-dd" => NumberFormat::Date,
+        "text" | "general" => NumberFormat::General,
+        _ => inferred,
+    }
+}
+
+fn has_financial_unit(fmt: NumberFormat) -> bool {
+    matches!(
+        fmt,
+        NumberFormat::Usd
+            | NumberFormat::Cny
+            | NumberFormat::Eur
+            | NumberFormat::Gbp
+            | NumberFormat::Percent
+            | NumberFormat::Multiple
+            | NumberFormat::Date
     )
 }
 
-fn style_for_format(fmt: &str, default_style: u32) -> u32 {
-    match fmt.trim().to_ascii_lowercase().as_str() {
-        "currency" | "usd" | "money" => 5,
-        "percent" | "pct" | "%" => 6,
-        _ => default_style,
+fn grouped_number(token: &str) -> Option<f64> {
+    let unsigned = token.strip_prefix(['-', '+']).unwrap_or(token);
+    let (whole, fraction) = unsigned
+        .split_once('.')
+        .map_or((unsigned, None), |(l, r)| (l, Some(r)));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    if fraction.is_some_and(|f| !digits(f)) {
+        return None;
     }
+    let mut groups = whole.split(',');
+    let first = groups.next()?;
+    if !digits(first)
+        || (whole.contains(',') && first.len() > 3)
+        || !groups.all(|g| g.len() == 3 && digits(g))
+    {
+        return None;
+    }
+    if token.contains(',') {
+        token
+            .replace(',', "")
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+    } else {
+        token.parse::<f64>().ok().filter(|v| v.is_finite())
+    }
+}
+
+fn financial_scalar(s: &str) -> Option<(f64, NumberFormat)> {
+    if let Some(raw) = s.strip_suffix('%') {
+        return Some((grouped_number(raw)? / 100.0, NumberFormat::Percent));
+    }
+    if let Some(raw) = s.strip_suffix('x') {
+        if !raw.contains(',') {
+            return Some((grouped_number(raw)?, NumberFormat::Multiple));
+        }
+        return None;
+    }
+    let accounting = s.starts_with('(') && s.ends_with(')');
+    let raw = if accounting {
+        s[1..s.len() - 1].trim()
+    } else {
+        s
+    };
+    let sign = if raw.starts_with('-') {
+        Some(-1.0)
+    } else if raw.starts_with('+') {
+        Some(1.0)
+    } else {
+        None
+    };
+    if accounting && sign.is_some() {
+        return None;
+    }
+    let unsigned = if sign.is_some() {
+        raw[1..].trim_start()
+    } else {
+        raw
+    };
+    let symbol = unsigned.chars().next().and_then(|c| {
+        let format = match c {
+            '$' => NumberFormat::Usd,
+            '¥' => NumberFormat::Cny,
+            '€' => NumberFormat::Eur,
+            '£' => NumberFormat::Gbp,
+            _ => return None,
+        };
+        Some((c, format))
+    });
+    if let Some((symbol, format)) = symbol {
+        let token = unsigned[symbol.len_utf8()..].trim_start();
+        if token.starts_with(['+', '-']) {
+            return None;
+        }
+        let factor = if accounting {
+            -1.0
+        } else {
+            sign.unwrap_or(1.0)
+        };
+        return Some((factor * grouped_number(token)?, format));
+    }
+    if accounting {
+        return Some((-grouped_number(raw)?, NumberFormat::Decimal));
+    }
+    // Stock codes and other leading-zero identifiers must remain literal text.
+    let bare = raw.strip_prefix(['-', '+']).unwrap_or(raw);
+    if bare.starts_with('0') && bare.len() > 1 && !bare.starts_with("0.") {
+        return None;
+    }
+    let style = if raw.contains('.') {
+        NumberFormat::Decimal
+    } else {
+        NumberFormat::Integer
+    };
+    Some((grouped_number(raw)?, style))
 }
 
 const EXCEL_ERROR_LITERALS: [&str; 7] = [
@@ -265,23 +454,32 @@ fn parse_cell_value(
     highlight_inputs: bool,
     allow_errors: bool,
 ) -> Result<XlsxCell, String> {
-    let formula_cell = |raw: &str, cached| {
+    let formula_cell = |raw: &str, fmt, cached, inferred| {
         let formula = validate_xlsx_formula(raw, allow_errors)?;
         let style = if formula.contains('!') { 4 } else { 3 };
-        Ok(XlsxCell::Formula(formula.into(), style, cached))
+        Ok(XlsxCell::Formula(
+            formula.into(),
+            value_style(effective_format(fmt, inferred), style),
+            cached,
+        ))
     };
     Ok(match raw {
         Value::Null => XlsxCell::Blank,
         Value::Number(n) => {
             let f = n.as_f64().unwrap_or(0.0);
-            let base = if highlight_inputs { 2 } else { 0 };
-            XlsxCell::Number(f, style_for_format(col_fmt, base))
+            let font = if highlight_inputs { 2 } else { 0 };
+            let inferred = if f.fract() == 0.0 {
+                NumberFormat::Integer
+            } else {
+                NumberFormat::Decimal
+            };
+            XlsxCell::Number(f, effective_format(col_fmt, inferred), font)
         }
-        Value::Bool(b) => XlsxCell::Text(if *b { "TRUE" } else { "FALSE" }.to_owned(), 0),
+        Value::Bool(b) => XlsxCell::Boolean(*b),
         Value::String(s) => {
             let trimmed = s.trim();
             if trimmed.starts_with('=') && trimmed.len() > 1 {
-                return formula_cell(trimmed, None);
+                return formula_cell(trimmed, col_fmt, None, NumberFormat::General);
             }
             if !allow_errors {
                 if let Some(error) = EXCEL_ERROR_LITERALS
@@ -291,7 +489,20 @@ fn parse_cell_value(
                     return Err(format!("cell contains Excel error literal {error}"));
                 }
             }
-            XlsxCell::Text(s.clone(), 0)
+            if col_fmt.trim().eq_ignore_ascii_case("text") {
+                XlsxCell::Text(s.clone(), 0)
+            } else if let Some((n, inferred)) = financial_scalar(trimmed) {
+                let fmt = effective_format(col_fmt, inferred);
+                // An explicit display style must not relabel one unit as another.
+                if has_financial_unit(inferred) && has_financial_unit(fmt) && inferred != fmt {
+                    XlsxCell::Text(s.clone(), 0)
+                } else {
+                    let font = if highlight_inputs { 2 } else { 0 };
+                    XlsxCell::Number(n, fmt, font)
+                }
+            } else {
+                XlsxCell::Text(s.clone(), 0)
+            }
         }
         Value::Object(obj) => {
             let fmt = obj.get("format").and_then(Value::as_str).unwrap_or(col_fmt);
@@ -301,15 +512,17 @@ fn parse_cell_value(
                 .map(str::trim)
                 .filter(|f| !f.is_empty())
             {
-                let cached = if let Some(v) = obj.get("value") {
+                let (cached, cached_format) = if let Some(v) = obj.get("value") {
                     match parse_cell_value(v, fmt, false, allow_errors)? {
-                        XlsxCell::Number(value, _) => serde_json::Number::from_f64(value),
-                        _ => None,
+                        XlsxCell::Number(value, format, _) => {
+                            (serde_json::Number::from_f64(value), format)
+                        }
+                        _ => (None, NumberFormat::General),
                     }
                 } else {
-                    None
+                    (None, NumberFormat::General)
                 };
-                return formula_cell(f, cached);
+                return formula_cell(f, fmt, cached, cached_format);
             }
             if let Some(v) = obj.get("value") {
                 return parse_cell_value(v, fmt, highlight_inputs, allow_errors);
@@ -531,8 +744,13 @@ pub fn build_xlsx_bytes(
                     },
                 )? {
                     XlsxCell::Blank => {}
-                    XlsxCell::Number(n, st) => {
+                    XlsxCell::Number(n, fmt, font) => {
+                        let st = value_style(fmt, font);
                         xml.push_str(&format!(r#"<c r="{r}" s="{st}"><v>{n}</v></c>"#));
+                    }
+                    XlsxCell::Boolean(b) => {
+                        let bit = u8::from(b);
+                        xml.push_str(&format!(r#"<c r="{r}" t="b"><v>{bit}</v></c>"#));
                     }
                     XlsxCell::Text(t, st) => {
                         xml.push_str(&format!(
@@ -873,6 +1091,152 @@ pub fn build_pptx_bytes(
 mod tests {
     use super::*;
     use crate::engine::office_read::extract_office_text;
+
+    fn workbook_member(bytes: &[u8], name: &str) -> String {
+        use std::io::Read as _;
+        let zip = rawzip::ZipArchive::from_slice(bytes).unwrap();
+        let item = zip
+            .entries()
+            .map(Result::unwrap)
+            .find(|e| e.file_path().as_ref() == name.as_bytes())
+            .unwrap();
+        let entry = zip.get_entry(item.wayfinder()).unwrap();
+        let mut text = String::new();
+        entry
+            .verifying_reader(flate2::bufread::DeflateDecoder::new(entry.data()))
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    }
+
+    #[test]
+    fn packaged_export_writes_financial_values_as_typed_ooxml_cells() {
+        let work = tempfile::tempdir().unwrap();
+        let mut args: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/xlsx_financial_cells.json"
+        ))
+        .unwrap();
+        args["path"] = json!("review.xlsx");
+        let target = work.path().join("review.xlsx");
+        let denied = super::super::tools::execute_tool(work.path(), "export_xlsx", &args, false);
+        assert_eq!(denied["ok"], false);
+        assert!(!target.exists());
+        let export = super::super::tools::execute_tool(work.path(), "export_xlsx", &args, true);
+        assert_eq!(export["ok"], true, "{export}");
+        let bytes = std::fs::read(target).unwrap();
+        let sheet_xml = workbook_member(&bytes, "xl/worksheets/sheet1.xml");
+        let styles_xml = workbook_member(&bytes, "xl/styles.xml");
+        let sheet = roxmltree::Document::parse(&sheet_xml).unwrap();
+        let styles = roxmltree::Document::parse(&styles_xml).unwrap();
+        let xfs = styles
+            .root_element()
+            .children()
+            .find(|n| n.has_tag_name("cellXfs"))
+            .unwrap();
+        let number_formats = styles
+            .root_element()
+            .children()
+            .find(|n| n.has_tag_name("numFmts"))
+            .unwrap();
+
+        let cell = |r: &str| {
+            sheet
+                .descendants()
+                .find(|n| n.has_tag_name("c") && n.attribute("r") == Some(r))
+                .unwrap()
+        };
+        let text = |cell: roxmltree::Node<'_, '_>| {
+            cell.descendants()
+                .find(|n| n.has_tag_name("t"))
+                .and_then(|t| t.text())
+                .map(str::to_owned)
+        };
+        let value = |r: &str| {
+            cell(r)
+                .children()
+                .find(|n| n.has_tag_name("v"))
+                .and_then(|v| v.text())
+                .unwrap()
+        };
+        let format = |r: &str| {
+            let idx: usize = cell(r).attribute("s").unwrap().parse().unwrap();
+            let xf = xfs
+                .children()
+                .filter(|n| n.has_tag_name("xf"))
+                .nth(idx)
+                .unwrap();
+            let id = xf.attribute("numFmtId").unwrap();
+            number_formats
+                .children()
+                .find(|n| n.attribute("numFmtId") == Some(id))
+                .and_then(|n| n.attribute("formatCode"))
+                .unwrap()
+                .to_owned()
+        };
+        for (r, expected, format_prefix) in [
+            ("B2", 0.095, "0.00%"),
+            ("B3", 1200.0, "$#,##0.00"),
+            ("B4", -250.0, "\"¥\""),
+            ("B5", 1200.0, "#,##0;"),
+            ("B6", 7.5, "0.0\"x\""),
+            ("B9", 1095.89, "$#,##0.00"),
+        ] {
+            assert!(cell(r).attribute("t").is_none(), "{r}");
+            assert_eq!(value(r).parse::<f64>().unwrap(), expected);
+            assert!(format(r).starts_with(format_prefix), "{r}: {}", format(r));
+        }
+        assert_eq!(text(cell("B7")).as_deref(), Some("002594"));
+        assert_eq!(cell("B8").attribute("t"), Some("b"));
+        assert_eq!(value("B8"), "1");
+        assert_eq!(
+            cell("B9")
+                .children()
+                .find(|n| n.has_tag_name("f"))
+                .unwrap()
+                .text(),
+            Some("B3/(1+B2)")
+        );
+        assert_eq!(text(cell("B10")).as_deref(), Some("2026-12-09"));
+    }
+
+    #[test]
+    fn preserves_ambiguous_and_explicit_text_instead_of_guessing() {
+        for (input, fmt) in [
+            ("1,20", ""),
+            ("€1.200,00", ""),
+            ("001234", ""),
+            ("2026-12-09", ""),
+            ("9.5%", "text"),
+            ("10.5", "text"),
+            ("€20", "USD"),
+            ("9.5%", "USD"),
+            ("($-10)", ""),
+        ] {
+            assert!(
+                matches!(parse_cell_value(&json!(input), fmt, true, false).unwrap(),
+                XlsxCell::Text(s, _) if s == input),
+                "{input} / {fmt}"
+            );
+        }
+        assert!(matches!(
+            parse_cell_value(&json!("€20"), "currency", false, false).unwrap(),
+            XlsxCell::Number(20.0, NumberFormat::Eur, 0)
+        ));
+        assert!(matches!(
+            parse_cell_value(&json!(0.095), "percentage", false, false).unwrap(),
+            XlsxCell::Number(0.095, NumberFormat::Percent, 0)
+        ));
+        let XlsxCell::Formula(_, style, _) = parse_cell_value(
+            &json!({"formula": "=Assumptions!B2", "value": "$1,200.00"}),
+            "",
+            true,
+            false,
+        )
+        .unwrap() else {
+            panic!("expected a cross-sheet formula")
+        };
+        assert_eq!(style, value_style(NumberFormat::Usd, 4));
+    }
 
     #[test]
     fn spreadsheet_formula_validation_keeps_the_go_contract() {
