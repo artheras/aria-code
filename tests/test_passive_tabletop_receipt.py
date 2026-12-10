@@ -148,3 +148,47 @@ def test_comparison_error_emits_no_result(monkeypatch, capsys):
     result = capsys.readouterr()
     assert not result.out
     assert "run did not settle" in result.err
+
+
+@pytest.mark.parametrize(("budget", "expected_code"), [
+    ("0.001", 0), ("0.000981", 0), ("0.0005", 3),
+])
+def test_opt_in_budget_reports_decision(budget, expected_code, monkeypatch, capsys):
+    script_args = [
+        str(SCRIPT), "--compare-timesteps", "--max-height-difference-m", budget,
+    ]
+    monkeypatch.setattr("sys.argv", script_args)
+    base = {"max_sampled_height_difference_m": 0.000981, "simulation_only": True}
+    monkeypatch.setattr(smoke, "make_timestep_comparison", lambda: dict(base))
+    assert smoke.main() == expected_code
+    report = json.loads(capsys.readouterr().out)
+    assert report.pop("regression_gate") == {
+        "max_height_difference_m": float(budget),
+        "observed_max_sampled_height_difference_m": 0.000981,
+        "within_budget": expected_code == 0,
+    }
+    assert report == base
+
+
+@pytest.mark.parametrize("budget", ["0", "-0.125", "nan", "inf", "1e999", "no"])
+def test_budget_requires_positive_finite_number(budget, monkeypatch, capsys):
+    monkeypatch.setattr(
+        "sys.argv", [str(SCRIPT), "--compare-timesteps", "--max-height-difference-m", budget],
+    )
+    with pytest.raises(SystemExit) as failure:
+        smoke.main()
+    assert failure.value.code == 2
+    result = capsys.readouterr()
+    assert not result.out
+    assert "positive finite value in meters" in result.err
+
+
+@pytest.mark.parametrize("mode", [[], ["--verify", "receipt.json"]])
+def test_budget_requires_comparison_mode(mode, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", [str(SCRIPT), *mode, "--max-height-difference-m", "0.001"])
+    with pytest.raises(SystemExit) as failure:
+        smoke.main()
+    assert failure.value.code == 2
+    result = capsys.readouterr()
+    assert not result.out
+    assert "requires --compare-timesteps" in result.err
