@@ -26,3 +26,16 @@ equality across different platforms or MuJoCo versions is not claimed.
 
 This is distinct from Aria's [static observation replay](../../docs/static-observation-replay.md),
 which does not use a physics engine.
+
+Verify a saved receipt against a fresh offline replay of the checked-in scene:
+
+```sh
+/tmp/aria-mujoco-smoke/bin/python examples/passive-tabletop-smoke/smoke.py --verify replay.json
+```
+
+The engine version, scene SHA-256, step and event times, contact counts,
+sample layout, and simulation-only metadata must match exactly. Sampled height
+and vertical speed have absolute tolerances of 1 µm and 10 µm/s, respectively.
+A mismatch exits nonzero and names the failing field, without printing a
+success result. This checks agreement with the local rerun, not who generated
+the receipt, or whether it describes any real equipment.

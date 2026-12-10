@@ -1,17 +1,24 @@
 """Optional headless MuJoCo check for a passive tabletop scene."""
+import argparse
 import hashlib
 import json
 import math
 from pathlib import Path
 
-import mujoco
-
 SCENE = Path(__file__).with_name("bench.xml")
 STEPS = 1000
+MAX_RECEIPT_BYTES = 64 * 1024
+TOLERANCES = {"center_height_m": 1e-6, "vertical_speed_m_s": 1e-5}
 
-def replay():
-    model = mujoco.MjModel.from_xml_path(str(SCENE))
-    assert model.nu == 0 and model.nsensor == 0
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def replay(mujoco, scene_bytes):
+    model = mujoco.MjModel.from_xml_string(scene_bytes.decode("utf-8"))
+    require(model.nu == 0 and model.nsensor == 0, "scene is not passive")
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     ball = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "sample_ball")
@@ -23,7 +30,7 @@ def replay():
             mujoco.mj_step(model, data)
         z = float(data.xpos[ball, 2])
         vz = float(data.qvel[2])
-        assert math.isfinite(z) and math.isfinite(vz)
+        require(math.isfinite(z) and math.isfinite(vz), f"non-finite state at step {step}")
         contact = data.ncon > 0
         if contact and not previous_contact and first_contact is None:
             first_contact = {"step": step, "time_s": round(float(data.time), 6)}
@@ -34,25 +41,96 @@ def replay():
                 "center_height_m": round(z, 9), "vertical_speed_m_s": round(vz, 9),
                 "contact_count": int(data.ncon),
             })
-    assert first_contact and 0.15 < first_contact["time_s"] < 0.4
-    assert samples[0]["center_height_m"] == 0.3
-    assert abs(samples[-1]["center_height_m"] - 0.05) < 0.002
-    assert abs(samples[-1]["vertical_speed_m_s"]) < 0.0001
-    assert samples[-1]["contact_count"] > 0
+    require(first_contact and 0.15 < first_contact["time_s"] < 0.4, "contact outside expected time")
+    require(samples[0]["center_height_m"] == 0.3, "unexpected starting height")
+    require(abs(samples[-1]["center_height_m"] - 0.05) < 0.002, "unexpected final height")
+    require(abs(samples[-1]["vertical_speed_m_s"]) < 0.0001, "ball did not settle")
+    require(samples[-1]["contact_count"] > 0, "no final contact")
     return {"actuator_count": model.nu, "sensor_count": model.nsensor,
             "first_contact": first_contact, "samples": samples}
 
-def main():
-    first, second = replay(), replay()
-    assert first == second
-    print(json.dumps({
+def make_receipt():
+    import mujoco
+
+    scene_bytes = SCENE.read_bytes()
+    first, second = replay(mujoco, scene_bytes), replay(mujoco, scene_bytes)
+    require(first == second, "fresh simulations differ")
+    return {
         "schema": "arthera.passive_tabletop_smoke.v1",
         "engine": "MuJoCo", "engine_version": mujoco.__version__,
         "simulation_only": True, "headless": True, "steps": STEPS,
-        "scene_sha256": hashlib.sha256(SCENE.read_bytes()).hexdigest(),
+        "scene_sha256": hashlib.sha256(scene_bytes).hexdigest(),
         "identical_replays_same_process": True,
         **first,
-    }, indent=2, sort_keys=True))
+    }
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, f"duplicate receipt field: {key}")
+        result[key] = value
+    return result
+
+
+def load_receipt(path):
+    with path.open("rb") as f:
+        receipt_bytes = f.read(MAX_RECEIPT_BYTES + 1)
+    require(len(receipt_bytes) <= MAX_RECEIPT_BYTES, "receipt exceeds 64 KiB")
+    return json.loads(receipt_bytes.decode("utf-8"), object_pairs_hook=unique_object)
+
+
+def verify_receipt(saved, fresh, path="$", tolerance=None):
+    """Compare against a new replay; numeric tolerances apply only to sampled state."""
+    if tolerance is not None:
+        require(
+            type(saved) in (int, float)
+            and fresh - tolerance <= saved <= fresh + tolerance,
+            f"{path}: differs beyond absolute tolerance {tolerance}",
+        )
+        return
+
+    require(type(saved) is type(fresh), f"{path}: unexpected value type")
+    if isinstance(fresh, dict):
+        require(saved.keys() == fresh.keys(), f"{path}: unexpected or missing fields")
+        for key, value in fresh.items():
+            # Only height and velocity within samples admit rounding differences.
+            limit = TOLERANCES.get(key) if path.startswith("$.samples[") else None
+            verify_receipt(saved[key], value, f"{path}.{key}", limit)
+    elif isinstance(fresh, list):
+        require(len(saved) == len(fresh), f"{path}: unexpected length")
+        for i, value in enumerate(fresh):
+            verify_receipt(saved[i], value, f"{path}[{i}]")
+    else:
+        require(saved == fresh, f"{path}: value differs from fresh replay")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify", type=Path, metavar="RECEIPT",
+                        help="compare a saved receipt against a fresh offline replay")
+    args = parser.parse_args()
+    try:
+        if args.verify is None:
+            result = make_receipt()
+        else:
+            saved = load_receipt(args.verify)
+            fresh = make_receipt()
+            verify_receipt(saved, fresh)
+            result = {
+                "schema": "arthera.passive_tabletop_verification.v1",
+                "verified": True,
+                "simulation_only": True,
+                "engine_version": fresh["engine_version"],
+                "scene_sha256": fresh["scene_sha256"],
+                "absolute_sample_tolerances": TOLERANCES,
+            }
+    except ImportError:
+        parser.exit(1, "Install the optional MuJoCo dependency; see the example README.\n")
+    except (OSError, ValueError, RecursionError) as exc:
+        parser.exit(1, f"Passive tabletop check failed: {exc}\n")
+    print(json.dumps(result, indent=2, sort_keys=True))
+
 
 if __name__ == "__main__":
     main()
