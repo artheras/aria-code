@@ -7,6 +7,7 @@ from pathlib import Path
 
 SCENE = Path(__file__).with_name("bench.xml")
 STEPS = 1000
+SAMPLE_EVERY = 50
 MAX_RECEIPT_BYTES = 64 * 1024
 TOLERANCES = {"center_height_m": 1e-6, "vertical_speed_m_s": 1e-5}
 
@@ -16,18 +17,24 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def replay(mujoco, scene_bytes):
+def replay(mujoco, scene_bytes, *, refinement=1, observe_current_position=False):
     model = mujoco.MjModel.from_xml_string(scene_bytes.decode("utf-8"))
     require(model.nu == 0 and model.nsensor == 0, "scene is not passive")
+    model.opt.timestep /= refinement
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     ball = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "sample_ball")
     previous_contact = False
     first_contact = None
     samples = []
-    for step in range(STEPS + 1):
+    for step in range(STEPS * refinement + 1):
         if step:
             mujoco.mj_step(model, data)
+            if observe_current_position:
+                # mj_step can leave position/contacts cached at the pre-integration
+                # state. Match them to data.time for this comparison, without
+                # changing the observation semantics of the v1 receipt.
+                mujoco.mj_fwdPosition(model, data)
         z = float(data.xpos[ball, 2])
         vz = float(data.qvel[2])
         require(math.isfinite(z) and math.isfinite(vz), f"non-finite state at step {step}")
@@ -35,7 +42,7 @@ def replay(mujoco, scene_bytes):
         if contact and not previous_contact and first_contact is None:
             first_contact = {"step": step, "time_s": round(float(data.time), 6)}
         previous_contact = contact
-        if not step % 50:
+        if not step % (SAMPLE_EVERY * refinement):
             samples.append({
                 "step": step, "time_s": round(float(data.time), 6),
                 "center_height_m": round(z, 9), "vertical_speed_m_s": round(vz, 9),
@@ -62,6 +69,75 @@ def make_receipt():
         "scene_sha256": hashlib.sha256(scene_bytes).hexdigest(),
         "identical_replays_same_process": True,
         **first,
+    }
+
+
+def summarize_timestep_difference(coarse, fine):
+    coarse_samples, fine_samples = coarse["samples"], fine["samples"]
+    times = [sample["time_s"] for sample in coarse_samples]
+    require(
+        len(times) > 1
+        and times == [sample["time_s"] for sample in fine_samples]
+        and all(a < b for a, b in zip(times, times[1:])),
+        "timestep runs do not share an increasing sample schedule",
+    )
+    require(
+        all(run["actuator_count"] == run["sensor_count"] == 0 for run in (coarse, fine)),
+        "timestep comparison requires two passive runs",
+    )
+    require(
+        all(
+            math.isfinite(sample[key])
+            for samples in (coarse_samples, fine_samples)
+            for sample in samples
+            for key in ("center_height_m", "vertical_speed_m_s")
+        ),
+        "timestep comparison received a non-finite sample",
+    )
+
+    def summary(run):
+        ending = run["samples"][-1]
+        return {
+            "steps": ending["step"],
+            "timestep_s": round(ending["time_s"] / ending["step"], 9),
+            "first_contact": run["first_contact"],
+            "final_height_m": ending["center_height_m"],
+            "final_vertical_speed_m_s": ending["vertical_speed_m_s"],
+        }
+
+    return {
+        "coarse": summary(coarse),
+        "fine": summary(fine),
+        "common_sample_count": len(times),
+        "final_sample_time_s": times[-1],
+        "absolute_first_contact_difference_s": round(
+            abs(coarse["first_contact"]["time_s"] - fine["first_contact"]["time_s"]), 9
+        ),
+        "absolute_final_height_difference_m": round(abs(
+            coarse_samples[-1]["center_height_m"] - fine_samples[-1]["center_height_m"]
+        ), 9),
+        "max_sampled_height_difference_m": round(max(
+            abs(a["center_height_m"] - b["center_height_m"])
+            for a, b in zip(coarse_samples, fine_samples)
+        ), 9),
+    }
+
+
+def make_timestep_comparison():
+    import mujoco
+
+    scene_bytes = SCENE.read_bytes()
+    coarse = replay(mujoco, scene_bytes, observe_current_position=True)
+    fine = replay(mujoco, scene_bytes, refinement=2, observe_current_position=True)
+    return {
+        "schema": "arthera.passive_tabletop_timestep_comparison.v1",
+        "engine": "MuJoCo",
+        "engine_version": mujoco.__version__,
+        "scene_sha256": hashlib.sha256(scene_bytes).hexdigest(),
+        "simulation_only": True,
+        "headless": True,
+        "interpretation": "two_timestep_sensitivity_only",
+        **summarize_timestep_difference(coarse, fine),
     }
 
 
@@ -107,11 +183,16 @@ def verify_receipt(saved, fresh, path="$", tolerance=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify", type=Path, metavar="RECEIPT",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", type=Path, metavar="RECEIPT",
                         help="compare a saved receipt against a fresh offline replay")
+    mode.add_argument("--compare-timesteps", action="store_true",
+                      help="compare the fixed scene at its default and half timestep")
     args = parser.parse_args()
     try:
-        if args.verify is None:
+        if args.compare_timesteps:
+            result = make_timestep_comparison()
+        elif args.verify is None:
             result = make_receipt()
         else:
             saved = load_receipt(args.verify)
