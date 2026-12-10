@@ -193,9 +193,15 @@ pub fn mcp_tools_list(allow_write: bool) -> Vec<Value> {
                     if !allow_write && !read_only {
                         return None;
                     }
+                    let description = func.get("description").and_then(Value::as_str).unwrap_or("");
+                    let description = if name == "export_xlsx" {
+                        format!("{description} Creates a new workbook and never overwrites an existing file.")
+                    } else {
+                        description.to_owned()
+                    };
                     Some(json!({
                         "name": name,
-                        "description": func.get("description").and_then(Value::as_str).unwrap_or(""),
+                        "description": description,
                         "inputSchema": func.get("parameters").cloned().unwrap_or_else(|| json!({"type": "object"})),
                         "annotations": {
                             "readOnlyHint": read_only
@@ -426,7 +432,7 @@ pub fn handle_jsonrpc_request(req: &Value, workspace: &Path, allow_write: bool) 
                         }
                     }
                 } else {
-                    tools::execute_tool(workspace, name, &args, allow_write)
+                    tools::execute_mcp_tool(workspace, name, &args, allow_write)
                 };
                 let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 record_mcp_audit(workspace, name, ok, if ok { "ok" } else { "error" });

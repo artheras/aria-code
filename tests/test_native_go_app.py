@@ -487,3 +487,76 @@ def test_installed_terminal_picks_lm_studio_locally_and_keeps_context(tmp_path):
         service.shutdown()
         service.server_close()
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("backend", ["official-go", "native-rust"])
+def test_installed_xlsx_mcp_never_replaces_an_existing_workbook(tmp_path, backend):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    import shutil
+    import threading
+
+    key = "ARIA_GO_RUNTIME_BINARY" if backend == "official-go" else "ARIA_NATIVE_BINARY"
+    if not os.getenv(key):
+        pytest.skip(f"Build {key} first")
+    go = backend == "official-go"
+    suffix = ".exe" if os.name == "nt" else ""
+    install, workspace, home, empty = [
+        tmp_path / folder for folder in ("installed Aria", "workspace", "home", "empty PATH")
+    ]
+    for folder in (install, workspace, home, empty):
+        folder.mkdir()
+    binary = install / (("aria-runtime" if go else "aria-native") + suffix)
+    shutil.copy2(Path(os.environ[key]).resolve(strict=True), binary)
+    command = [str(binary), "mcp"] if go else [str(binary), "mcp-serve", "--allow-write"]
+    tool = "aria.report.xlsx" if go else "export_xlsx"
+    path_key = "output_path" if go else "path"
+    env = dict(os.environ, PATH=str(empty), HOME=str(home), USERPROFILE=str(home),
+               ARIA_HOME=str(home / ".aria"), ARIA_OFFLINE="1")
+    for key in ("ARIA_GO_RUNTIME_BINARY", "ARIA_NATIVE_BINARY", "ARIA_RUNTIME", "ARIA_OWNER_SCOPE"):
+        env.pop(key, None)
+
+    def call(path, value="synthetic data", invocation=None):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": tool, "arguments": {
+                       path_key: path, "sheets": [{"name": "Report", "columns": ["Evidence"], "rows": [[value]]}],
+                   }}}
+        res = subprocess.run(
+            invocation or command, input=json.dumps(request) + "\n", cwd=workspace, env=env,
+            capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+        assert res.returncode == 0, (res.stdout, res.stderr)
+        reply = next(event for event in map(json.loads, res.stdout.splitlines()) if event.get("id") == 1)
+        return reply
+
+    if not go:
+        denied = call("without-write.xlsx", invocation=command[:-1])
+        assert denied.get("error") or denied["result"]["isError"], denied
+        assert not (workspace / "without-write.xlsx").exists()
+
+    existing = workspace / "existing.xlsx"
+    payload = b"existing user workbook"
+    existing.write_bytes(payload)
+    rejected = call("existing.xlsx")
+    assert rejected["result"]["isError"] and "already exists" in json.dumps(rejected), rejected
+    assert existing.read_bytes() == payload
+    assert not any(path.name.startswith(".tmp") for path in workspace.iterdir())
+
+    barrier = threading.Barrier(2)
+
+    def competing_export(marker):
+        barrier.wait(timeout=5)
+        return call("same.xlsx", marker)
+
+    markers = ["EXPORT_ALPHA", "EXPORT_BETA"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(competing_export, markers))
+    winners = [marker for marker, response in zip(markers, results)
+               if response.get("result", {}).get("isError") is False]
+    assert len(winners) == 1, results
+    loser = next(marker for marker in markers if marker not in winners)
+    with zipfile.ZipFile(workspace / "same.xlsx") as book:
+        assert book.testzip() is None
+        text = b"".join(book.read(name) for name in book.namelist())
+        assert winners[0].encode() in text and loser.encode() not in text
+    assert not any(path.name.startswith(".tmp") for path in workspace.iterdir())

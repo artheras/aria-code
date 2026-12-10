@@ -3,7 +3,7 @@
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Component, Path, PathBuf},
     process::Command,
     sync::{OnceLock, RwLock},
@@ -2198,11 +2198,42 @@ fn execute_code_diagnostics(workspace: &Path, args: &Value) -> Result<Value, Str
     }))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExportWriteMode {
+    ReplaceWithCheckpoint,
+    CreateNew,
+}
+
+fn persist_new_workbook(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = target
+        .parent()
+        .ok_or("XLSX output must have a parent directory")?;
+    let mut pending = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| format!("Failed to stage new workbook: {e}"))?;
+    pending
+        .write_all(bytes)
+        .map_err(|e| format!("Failed to stage new workbook: {e}"))?;
+    pending
+        .as_file()
+        .sync_all()
+        .map_err(|e| format!("Failed to sync new workbook: {e}"))?;
+    pending
+        .persist_noclobber(target)
+        .map_err(|e| match e.error.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                "XLSX path already exists; choose a new file".to_owned()
+            }
+            _ => format!("Failed to publish new workbook: {}", e.error),
+        })?;
+    Ok(())
+}
+
 fn execute_office_export(
     workspace: &Path,
     kind: &str,
     args: &Value,
     allow_write: bool,
+    mode: ExportWriteMode,
 ) -> Result<Value, String> {
     if !allow_write {
         return Err(format!(
@@ -2222,6 +2253,9 @@ fn execute_office_export(
         return Err(format!("export_{kind} path must end with {expected_ext}"));
     }
     let target = resolve_workspace_path(workspace, rel)?;
+    if mode == ExportWriteMode::CreateNew && fs::symlink_metadata(&target).is_ok() {
+        return Err("XLSX path already exists; choose a new file".into());
+    }
     let (bytes, extra) = match kind {
         "xlsx" => {
             let (b, sheets, formulas) =
@@ -2241,8 +2275,13 @@ fn execute_office_export(
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent dir: {e}"))?;
     }
-    save_checkpoint(workspace, &target, rel);
-    fs::write(&target, &bytes).map_err(|e| format!("Failed to write `{rel}`: {e}"))?;
+    match mode {
+        ExportWriteMode::CreateNew => persist_new_workbook(&target, &bytes)?,
+        ExportWriteMode::ReplaceWithCheckpoint => {
+            save_checkpoint(workspace, &target, rel);
+            fs::write(&target, &bytes).map_err(|e| format!("Failed to write `{rel}`: {e}"))?;
+        }
+    }
     let mut out = json!({
         "path": target.to_string_lossy(),
         "bytes": bytes.len(),
@@ -2492,6 +2531,37 @@ fn execute_subagent_tool(
 }
 
 pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: bool) -> Value {
+    execute_tool_with_xlsx_write_mode(
+        workspace,
+        name,
+        args,
+        allow_write,
+        ExportWriteMode::ReplaceWithCheckpoint,
+    )
+}
+
+pub(super) fn execute_mcp_tool(
+    workspace: &Path,
+    name: &str,
+    args: &Value,
+    allow_write: bool,
+) -> Value {
+    execute_tool_with_xlsx_write_mode(
+        workspace,
+        name,
+        args,
+        allow_write,
+        ExportWriteMode::CreateNew,
+    )
+}
+
+fn execute_tool_with_xlsx_write_mode(
+    workspace: &Path,
+    name: &str,
+    args: &Value,
+    allow_write: bool,
+    xlsx_write_mode: ExportWriteMode,
+) -> Value {
     let started = std::time::Instant::now();
     match super::tool_policy::persistent_tool_policy_with_params(
         &workspace.join(".aria"),
@@ -2652,9 +2722,23 @@ pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: boo
                 super::data_inspect::inspect_data(workspace, &path, max_rows, head)
             })
         }
-        "export_xlsx" => execute_office_export(workspace, "xlsx", args, allow_write),
-        "export_docx" => execute_office_export(workspace, "docx", args, allow_write),
-        "export_pptx" => execute_office_export(workspace, "pptx", args, allow_write),
+        "export_xlsx" => {
+            execute_office_export(workspace, "xlsx", args, allow_write, xlsx_write_mode)
+        }
+        "export_docx" => execute_office_export(
+            workspace,
+            "docx",
+            args,
+            allow_write,
+            ExportWriteMode::ReplaceWithCheckpoint,
+        ),
+        "export_pptx" => execute_office_export(
+            workspace,
+            "pptx",
+            args,
+            allow_write,
+            ExportWriteMode::ReplaceWithCheckpoint,
+        ),
         "code_diagnostics" => execute_code_diagnostics(workspace, args),
         "spawn_subagent" => execute_subagent_tool(workspace, args, allow_write),
         "web_search" => execute_web_search(args),
@@ -3027,6 +3111,37 @@ fn execute_web_fetch(args: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn new_workbook_publication_never_clobbers_a_concurrent_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("report.xlsx");
+        let barrier = std::sync::Barrier::new(2);
+        let (left, right) = std::thread::scope(|scope| {
+            let left = scope.spawn(|| {
+                barrier.wait();
+                persist_new_workbook(&target, b"first")
+            });
+            let right = scope.spawn(|| {
+                barrier.wait();
+                persist_new_workbook(&target, b"second")
+            });
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        let expected: &[u8] = match (left, right) {
+            (Ok(()), Err(e)) => {
+                assert!(e.contains("already exists"), "{e}");
+                b"first"
+            }
+            (Err(e), Ok(())) => {
+                assert!(e.contains("already exists"), "{e}");
+                b"second"
+            }
+            outcomes => panic!("expected exactly one complete workbook: {outcomes:?}"),
+        };
+        assert_eq!(std::fs::read(&target).unwrap(), expected);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn xlsx_export_keeps_cached_formula_value_and_rejects_invalid_formula_before_writes() {
         let dir = tempfile::tempdir().unwrap();
         let workbook = |row: Value| {
@@ -3036,7 +3151,14 @@ mod tests {
             })
         };
         let bad = workbook(json!("=A1+#REF!"));
-        let error = execute_office_export(dir.path(), "xlsx", &bad, true).unwrap_err();
+        let error = execute_office_export(
+            dir.path(),
+            "xlsx",
+            &bad,
+            true,
+            ExportWriteMode::ReplaceWithCheckpoint,
+        )
+        .unwrap_err();
         assert!(
             error.contains("#REF!") && error.contains("row 1 col 2"),
             "{error}"
@@ -3044,16 +3166,29 @@ mod tests {
         assert!(!dir.path().join("reports").exists());
 
         let good = workbook(json!({"formula": "=B2*2", "value": 1095.89}));
-        execute_office_export(dir.path(), "xlsx", &good, true).unwrap();
+        execute_office_export(
+            dir.path(),
+            "xlsx",
+            &good,
+            true,
+            ExportWriteMode::ReplaceWithCheckpoint,
+        )
+        .unwrap();
         let path = dir.path().join("reports/model.xlsx");
         let bytes = std::fs::read(&path).unwrap();
         let out = super::super::office_read::extract_office_text(&bytes, "xlsx").unwrap();
         assert!(out.contains("1095.89") && out.contains("B2*2"), "{out}");
 
         let bad_object = workbook(json!({"formula": "=SUM(1", "value": 1}));
-        assert!(execute_office_export(dir.path(), "xlsx", &bad_object, true)
-            .unwrap_err()
-            .contains("unbalanced parentheses"));
+        assert!(execute_office_export(
+            dir.path(),
+            "xlsx",
+            &bad_object,
+            true,
+            ExportWriteMode::ReplaceWithCheckpoint
+        )
+        .unwrap_err()
+        .contains("unbalanced parentheses"));
         assert_eq!(std::fs::read(path).unwrap(), bytes);
     }
 
