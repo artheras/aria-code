@@ -102,7 +102,7 @@ aria update --rollback   # macOS/Linux 独立安装：离线恢复上一个受�
 
 macOS/Linux 独立安装的更新器会保留中断下载；GitHub 下载失败时，可自动尝试同版本的官方 npm 平台包并校验完整性。用 `aria health --model --tools --json` 可验证当前模型的文本输出和工具调用。详见[更新、恢复及模型诊断](docs/update-and-model-diagnostics.md)。
 
-使用本地模型时，先安装 [Ollama](https://ollama.com/download)，拉取一个编码模型，再以仅本地模式启动。`--local` 只连接 Ollama，不会请求 Google；即使没有写 `--model`，也不会继续使用先前保存的 Google 模型。未指定模型时，若当前没有已保存的非 Google 模型，则使用 `qwen2.5-coder:7b`。
+使用本地模型时，先安装 [Ollama](https://ollama.com/download)，拉取一个编码模型，再以仅本地模式启动。`--local` 只连接本机的模型服务，默认是 Ollama，不会请求 Google。已安装的 Rust 终端也可以用 LM Studio：用 `aria-code --local --provider lmstudio --url http://127.0.0.1:1234/v1` 启动，再在会话里用 `/model` 按准确的模型 ID 选择；llama.cpp 和 vLLM 仍需走 Go 命令行路径。即使没有写 `--model`，也不会继续使用先前保存的 Google 模型。未指定模型时，若当前没有已保存的非 Google 模型，则使用 `qwen2.5-coder:7b`。
 
 ```bash
 ollama pull qwen2.5-coder:7b

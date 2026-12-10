@@ -126,7 +126,12 @@ namespace and letter case. To use a downloaded model with a cloud-looking
 name, qualify it with the actual local provider, such as
 `ollama/openai/gpt-oss:20b`.
 
-The native interactive shell still supports only Ollama. Go retains its other
+The native interactive shell supports Ollama directly. The installed Rust terminal
+can also start an LM Studio session with `aria-code --local --provider lmstudio`;
+that session sends its requests through the bundled Go transport for
+OpenAI-compatible local models. llama.cpp and vLLM are not supported in the
+native interactive terminal and still require the Go-backed command-line route
+below. Go retains its other
 local adapters and versioned API paths. Model listing and API transport stay
 in their respective runtime; Go retains local-only compatibility for older
 launchers that do not provide the Rust policy helper. A helper refusal is a
