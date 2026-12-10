@@ -55,3 +55,27 @@ receipt and `--verify` keep their existing observation convention.
 
 This is a two-point sensitivity comparison, not proof of numerical convergence
 or validation against a real experiment. No real equipment is involved.
+
+For a numerical regression check, supply an explicit budget. The same command
+can serve as an opt-in job in your own test pipeline after installing the
+pinned MuJoCo version in the optional environment above:
+
+```sh
+set -eu
+/tmp/aria-mujoco-smoke/bin/python examples/passive-tabletop-smoke/smoke.py \
+  --compare-timesteps --max-height-difference-m 0.001 > tabletop-regression.json
+```
+
+The job can archive `tabletop-regression.json` even when the command exits 3.
+Exit 0 means the reported maximum sampled height difference met the inclusive
+budget; exit 3 means it exceeded the budget. Both write the simulation report,
+with a `regression_gate` object containing the input budget, reported
+observation, and `within_budget` Boolean. Exit 1 indicates a simulation or
+environment error and exit 2 indicates invalid arguments; neither writes a
+report. Run without the budget option to get the unchanged observational report.
+This adds no MuJoCo installation or workload to Aria Code's regular CI.
+
+The 1 mm budget above is an example, not a default or recommended physical
+tolerance. It applies only to the sampled discrepancy for this fixed,
+simulation-only example, not to physical accuracy, numerical convergence,
+safety, or worst-case differences between sample times.

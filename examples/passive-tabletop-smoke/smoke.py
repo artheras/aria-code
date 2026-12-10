@@ -181,6 +181,16 @@ def verify_receipt(saved, fresh, path="$", tolerance=None):
         require(saved == fresh, f"{path}: value differs from fresh replay")
 
 
+def positive_finite_meters(value):
+    try:
+        meters = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a positive finite value in meters") from None
+    if not math.isfinite(meters) or meters <= 0:
+        raise argparse.ArgumentTypeError("expected a positive finite value in meters")
+    return meters
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -188,10 +198,26 @@ def main():
                         help="compare a saved receipt against a fresh offline replay")
     mode.add_argument("--compare-timesteps", action="store_true",
                       help="compare the fixed scene at its default and half timestep")
+    parser.add_argument("--max-height-difference-m", type=positive_finite_meters, metavar="METERS",
+                        help="opt in to a regression budget on the reported maximum sampled difference")
     args = parser.parse_args()
+    budget = args.max_height_difference_m
+    if budget is not None and not args.compare_timesteps:
+        parser.error("--max-height-difference-m requires --compare-timesteps")
+    exit_code = 0
     try:
         if args.compare_timesteps:
             result = make_timestep_comparison()
+            if budget is not None:
+                observed = result["max_sampled_height_difference_m"]
+                within_budget = observed <= budget
+                result["regression_gate"] = {
+                    "max_height_difference_m": budget,
+                    "observed_max_sampled_height_difference_m": observed,
+                    "within_budget": within_budget,
+                }
+                if not within_budget:
+                    exit_code = 3
         elif args.verify is None:
             result = make_receipt()
         else:
@@ -211,7 +237,8 @@ def main():
     except (OSError, ValueError, RecursionError) as exc:
         parser.exit(1, f"Passive tabletop check failed: {exc}\n")
     print(json.dumps(result, indent=2, sort_keys=True))
+    return exit_code
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
