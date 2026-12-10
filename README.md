@@ -111,7 +111,7 @@ ollama pull qwen2.5-coder:7b
 aria-code --local --model ollama/qwen2.5-coder:7b --url http://127.0.0.1:11434
 ```
 
-Without a model argument, Aria uses an installed Ollama model when available. A raw model file is not a running Ollama server. LM Studio, llama.cpp, and vLLM require the Go-backed command-line route described in [updates and model diagnostics](docs/update-and-model-diagnostics.md), not the native interactive selector. `--local` applies to model routing, not to separately authorized commands, tools, or integrations.
+Without a model argument, Aria uses an installed Ollama model when available. A raw model file is not a running Ollama server. The installed Rust terminal can also use LM Studio: start it with `aria-code --local --provider lmstudio --url http://127.0.0.1:1234/v1`, then use `/model` to select a model by its exact ID. llama.cpp and vLLM still require the Go-backed command-line route described in [updates and model diagnostics](docs/update-and-model-diagnostics.md), not the native interactive terminal. `--local` applies to model routing, not to separately authorized commands, tools, or integrations.
 
 Inside the session, switch to the tag you pulled. These three commands select the same local model:
 
