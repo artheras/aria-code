@@ -346,7 +346,11 @@ func (s *server) approve(ctx context.Context, name string, params map[string]any
 	}
 	if change.path != "" {
 		contextText += "\nBefore SHA-256: " + change.sha + fmt.Sprintf("\nNew content: %d bytes", len(change.after))
-		contextText += "\n" + changePreview(change)
+		if change.createOnly {
+			contextText += fmt.Sprintf("\nSource: %s\nCreate new workbook only (never replace an existing file).", str(params, "markdown_path", ""))
+		} else {
+			contextText += "\n" + changePreview(change)
+		}
 	}
 	if name == "restore_checkpoint" || name == "run_workflow" {
 		contextText += "\n" + str(params, "preview", "")

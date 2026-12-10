@@ -304,3 +304,130 @@ def test_installed_official_xlsx_distinguishes_workbook_errors_from_install_erro
     assert reply["result"]["isError"] and "Excel error literal #REF!" in diagnostic, reply
     assert "same release" not in diagnostic
     assert not path.exists()
+
+
+@pytest.mark.parametrize("scenario", ["approve", "decline", "appears-while-approving", "outside"])
+def test_installed_fixed_xlsx_command_without_model(installation, scenario):
+    """Use the same native app protocol as the paired/LM Studio terminal."""
+    import queue
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    launcher, runtime, workspace, env = installation
+    source = workspace / "ledger sample.md"
+    source.write_text("""## Margin
+| Period | Revenue | Cost | Margin |
+| --- | ---: | ---: | ---: |
+| FY2025 | 1000 | 650 | =(B2-C2)/B2 |
+| FY2026 | 1250 | 750 | =(B3-C3)/B3 |
+""", encoding="utf-8")
+    destination = workspace / "margin review.xlsx"
+    calls = []
+
+    class ModelTrap(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            calls.append(self.path)
+            self.send_error(503, "no model in this test")
+
+        do_POST = do_GET
+
+    service = ThreadingHTTPServer(("127.0.0.1", 0), ModelTrap)
+    worker = threading.Thread(target=service.serve_forever, daemon=True)
+    worker.start()
+    scratch = workspace / "temp"
+    scratch.mkdir()
+    env = dict(env, ARIA_RUNTIME=str(runtime), TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
+    cmd = [str(launcher), "-C", str(workspace), "chat", "--jsonl", "--", "--local",
+           "--provider", "lmstudio", "--url", f"http://127.0.0.1:{service.server_port}/v1"]
+    proc = subprocess.Popen(cmd, cwd=workspace, env=env, text=True, encoding="utf-8",
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    inbox = queue.Queue()
+    observed = []
+
+    def read_events():
+        for line in proc.stdout:
+            inbox.put(json.loads(line))
+        inbox.put(None)
+
+    def send(kind, **fields):
+        proc.stdin.write(json.dumps({"protocol": 1, "type": kind, **fields}) + "\n")
+        proc.stdin.flush()
+
+    def until(*types):
+        end = time.monotonic() + 18
+        while time.monotonic() < end:
+            event = inbox.get(timeout=max(.01, end - time.monotonic()))
+            assert event is not None, proc.stderr.read()
+            observed.append(event)
+            assert event["type"] not in {"session.failed", "protocol.error"}, event
+            if event["type"] in types:
+                return event
+        pytest.fail(f"missing {types}; received {observed[-7:]!r}")
+
+    threading.Thread(target=read_events, daemon=True).start()
+    try:
+        assert "/export-xlsx" in until("session.ready")["commands"]
+        if scenario == "outside":
+            output = "../outside.xlsx"
+        else:
+            output = destination.name
+        text = f'/export-xlsx "{source.name}" "{output}" --as-of "FY 2026"'
+        send("turn.submit", turn_id="export", text=text)
+        first = until("approval.requested", "turn.completed")
+        if scenario == "outside":
+            assert first["type"] == "turn.completed" and "outside the selected roots" in first["error"], first
+            assert not (workspace.parent / "outside.xlsx").exists()
+        else:
+            assert first["type"] == "approval.requested", first
+            assert "Create new workbook only" in first["context"]
+            assert source.name in first["context"] and destination.name in first["context"]
+            assert "Gross margin" not in first["context"]
+            assert not destination.exists()
+            if scenario == "appears-while-approving":
+                destination.write_bytes(b"created while Aria waited for approval")
+            send("dialog.respond", turn_id="export", request_id=first["request_id"],
+                 choice=2 if scenario == "decline" else 0)
+            if scenario == "decline":
+                question = until("input.requested")
+                send("dialog.respond", turn_id="export", request_id=question["request_id"],
+                     text="Leave the workbook unwritten.")
+            final = until("turn.completed")
+            if scenario == "approve":
+                assert final["status"] == "ok", final
+                completed = [e for e in observed if e["type"] == "tool.completed"]
+                assert len(completed) == 1 and completed[0]["success"] and completed[0]["formula_count"] == 2
+                names, sheets = workbook(destination)
+                assert names == ["Margin", "Audit_Provenance"]
+                assert sheets[1]["B4"][:2] == ("text", source.name)
+                assert sheets[1]["B5"][:2] == ("text", "FY 2026")
+                with zipfile.ZipFile(destination) as archive:
+                    cells = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+                    assert [node.text for node in cells.findall(".//s:f", NS)] == ["(B2-C2)/B2", "(B3-C3)/B3"]
+                original = destination.read_bytes()
+                send("turn.submit", turn_id="repeat", text=text)
+                repeated = until("approval.requested", "turn.completed")
+                assert repeated["type"] == "turn.completed" and "already exists" in repeated["error"], repeated
+                assert destination.read_bytes() == original
+            else:
+                assert final["status"] != "ok", final
+                if scenario == "appears-while-approving":
+                    assert "already exists" in final["error"]
+                    assert destination.read_bytes() == b"created while Aria waited for approval"
+                else:
+                    assert not destination.exists()
+        assert not calls, calls
+        assert not list(workspace.glob(".aria-edit-*"))
+        send("shutdown")
+        until("session.closed")
+        assert proc.wait(timeout=8) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=8)
+        service.shutdown()
+        service.server_close()
+        worker.join(timeout=5)

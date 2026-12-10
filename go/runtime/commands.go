@@ -10,7 +10,7 @@ import (
 )
 
 func nativeCommands() []string {
-	return []string{"/help", "/model", "/config", "/health", "/sessions", "/export", "/import", "/new", "/resume", "/permissions", "/undo", "/rewind", "/changes", "/apply-change", "/reject-change", "/clear", "/status", "/context", "/tools", "/diff", "/compact", "/btw", "/recap", "/regen", "/history", "/rename", "/fork", "/save", "/load", "/init", "/memory", "/note", "/recall", "/todo", "/project", "/plan", "/apply-plan", "/checkpoint", "/git", "/commit", "/pr", "/gh", "/review", "/test", "/verify", "/fix", "/bug", "/trace", "/quality", "/search", "/read", "/ls", "/write", "/edit", "/code", "/run", "/build", "/task", "/worktree", "/tasks", "/delegate", "/agents", "/workflow", "/wf", "/consult", "/mcp", "/skills", "/vision", "/upload-image", "/providers", "/apikey", "/whoami", "/logout", "/doctor", "/update", "/feedback", "/privacy", "/cost", "/thinking", "/graph", "/impact", "/lsp", "/hooks", "/browser", "/screenshot", "/login", "/finance", "/broker", "/canvas", "/artifacts"}
+	return []string{"/help", "/model", "/config", "/health", "/sessions", "/export", "/export-xlsx", "/import", "/new", "/resume", "/permissions", "/undo", "/rewind", "/changes", "/apply-change", "/reject-change", "/clear", "/status", "/context", "/tools", "/diff", "/compact", "/btw", "/recap", "/regen", "/history", "/rename", "/fork", "/save", "/load", "/init", "/memory", "/note", "/recall", "/todo", "/project", "/plan", "/apply-plan", "/checkpoint", "/git", "/commit", "/pr", "/gh", "/review", "/test", "/verify", "/fix", "/bug", "/trace", "/quality", "/search", "/read", "/ls", "/write", "/edit", "/code", "/run", "/build", "/task", "/worktree", "/tasks", "/delegate", "/agents", "/workflow", "/wf", "/consult", "/mcp", "/skills", "/vision", "/upload-image", "/providers", "/apikey", "/whoami", "/logout", "/doctor", "/update", "/feedback", "/privacy", "/cost", "/thinking", "/graph", "/impact", "/lsp", "/hooks", "/browser", "/screenshot", "/login", "/finance", "/broker", "/canvas", "/artifacts"}
 }
 
 // commandInfo describes each command for the "/" list: [English, Chinese].
@@ -21,6 +21,7 @@ var commandInfo = map[string][2]string{
 	"/health":        {"Check the model connection", "检查模型连接"},
 	"/sessions":      {"List saved sessions", "列出已保存的会话"},
 	"/export":        {"Export this conversation or diagnostics", "导出当前会话或诊断包"},
+	"/export-xlsx":   {"Export a Markdown file to a new Excel workbook without a model", "不调用模型，将 Markdown 导出到新的 Excel 工作簿"},
 	"/import":        {"Start a session from exported JSON", "从导出的 JSON 新建会话"},
 	"/new":           {"Start a new session", "开始新会话"},
 	"/resume":        {"Resume a saved session", "恢复已保存的会话"},
@@ -132,6 +133,8 @@ func (s *server) command(ctx context.Context, turn, text string) (string, error)
 		return s.command(ctx, turn, "/help")
 	case "/models":
 		return s.modelsCommand(ctx, fields[1:])
+	case "/export-xlsx":
+		return s.exportXlsxCommand(ctx, turn, strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "/export-xlsx")))
 	case "/export":
 		return s.exportCommand(ctx, turn, fields[1:])
 	case "/changes", "/apply-change", "/reject-change":
@@ -279,7 +282,7 @@ func (s *server) command(ctx context.Context, turn, text string) (string, error)
 		return "", fmt.Errorf("%s runs as a turn in the interactive application", fields[0])
 	case "/help":
 		extraHelp := "\n/import <path> — create a new session from JSON\n/export session [path] — complete session including file snapshots\n/export bundle [path] — private diagnostics and lifecycle trace (no conversation or config)\n@ references extract DOCX/PPTX text and PDF text/OCR.\n/config set document_ocr=true — OCR empty PDF pages (Tesseract language data required)\n/config set ocr_language=eng+chi_sim+chi_tra\n/config set document_vision=true — send image/PDF-page evidence to your selected vision-capable provider; off by default\n"
-		return "Aria native interface\n\nEnter sends · Ctrl+J / Alt+Enter adds a line\nEsc cancels · Ctrl+O shows operation details · F1 opens help\nTab completes /commands and @file references\n\n/model — interactive model picker, or /model [provider] to list, /model <provider> <model> to switch\n@file:path or @\"path with spaces\" — read a text file into this turn\n/config set gcp_project=PROJECT · gcp_location=REGION · ollama_base_url=URL\n/export <format> [path] — export saved conversation\n/changes · /apply-change ID · /reject-change ID — review edits\n\n" + strings.Join(nativeCommands(), " · ") + extraHelp, nil
+		return "Aria native interface\n\nEnter sends · Ctrl+J / Alt+Enter adds a line\nEsc cancels · Ctrl+O shows operation details · F1 opens help\nTab completes /commands and @file references\n\n/model — interactive model picker, or /model [provider] to list, /model <provider> <model> to switch\n@file:path or @\"path with spaces\" — read a text file into this turn\n/config set gcp_project=PROJECT · gcp_location=REGION · ollama_base_url=URL\n/export <format> [path] — export saved conversation\n/export-xlsx <source.md> <new-output.xlsx> [--as-of <period>] — export Excel without a model\n/changes · /apply-change ID · /reject-change ID — review edits\n\n" + strings.Join(nativeCommands(), " · ") + extraHelp, nil
 	case "/sessions":
 		sessions, err := listSessions(s.opts.root, 20)
 		if err != nil {

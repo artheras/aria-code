@@ -501,12 +501,13 @@ func fileList(ctx context.Context, s *scope, params map[string]any) toolResult {
 }
 
 type fileChange struct {
-	path    string
-	before  []byte
-	existed bool
-	after   []byte
-	mode    fs.FileMode
-	sha     string
+	createOnly bool // explicit new-file actions must not replace a concurrent writer
+	path       string
+	before     []byte
+	existed    bool
+	after      []byte
+	mode       fs.FileMode
+	sha        string
 }
 
 func propose(s *scope, tool string, params map[string]any) (fileChange, error) {
@@ -844,18 +845,26 @@ func applyChange(s *scope, c fileChange) toolResult {
 	if p.absolute != c.path {
 		return failed(errors.New("file path resolves to a different target since review"))
 	}
-	current, err := readRegular(p, 4<<20)
-	if os.IsNotExist(err) && !c.existed {
-		current = nil
-	} else if err != nil {
-		return failed(err)
-	}
-	if (err == nil) != c.existed {
-		return failed(errors.New("file existence changed during approval; review the new file first"))
-	}
-	hash := sha256.Sum256(current)
-	if hex.EncodeToString(hash[:]) != c.sha {
-		return failed(errors.New("file changed during approval; read it again before editing"))
+	if c.createOnly {
+		if _, err := p.root.Lstat(p.relative); err == nil {
+			return failed(errors.New("output already exists; choose a new file"))
+		} else if !os.IsNotExist(err) {
+			return failed(err)
+		}
+	} else {
+		current, err := readRegular(p, 4<<20)
+		if os.IsNotExist(err) && !c.existed {
+			current = nil
+		} else if err != nil {
+			return failed(err)
+		}
+		if (err == nil) != c.existed {
+			return failed(errors.New("file existence changed during approval; review the new file first"))
+		}
+		hash := sha256.Sum256(current)
+		if hex.EncodeToString(hash[:]) != c.sha {
+			return failed(errors.New("file changed during approval; read it again before editing"))
+		}
 	}
 	parent := filepath.Dir(p.relative)
 	if err := p.root.MkdirAll(parent, 0755); err != nil {
@@ -886,7 +895,16 @@ func applyChange(s *scope, c fileChange) toolResult {
 	if err := f.Close(); err != nil {
 		return failed(err)
 	}
-	if err := p.root.Rename(temporary, p.relative); err != nil {
+	if c.createOnly {
+		// Unlike Rename, Link cannot replace an existing entry. The full
+		// workbook is already closed and synced before publishing the link.
+		if err := p.root.Link(temporary, p.relative); err != nil {
+			if os.IsExist(err) {
+				return failed(errors.New("output already exists; choose a new file"))
+			}
+			return failed(fmt.Errorf("could not create the new file without overwriting: %w", err))
+		}
+	} else if err := p.root.Rename(temporary, p.relative); err != nil {
 		return failed(err)
 	}
 	return toolResult{Success: true, Data: map[string]any{"path": c.path, "bytes": len(c.after), "changed": string(c.before) != string(c.after)}}
