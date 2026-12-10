@@ -165,7 +165,7 @@ enum XlsxCell {
     Blank,
     Number(f64, u32),
     Text(String, u32),
-    Formula(String, u32),
+    Formula(String, u32, Option<serde_json::Number>),
 }
 
 // Style indices in styles.xml:
@@ -214,8 +214,63 @@ fn style_for_format(fmt: &str, default_style: u32) -> u32 {
     }
 }
 
-fn parse_cell_value(raw: &Value, col_fmt: &str, highlight_inputs: bool) -> XlsxCell {
-    match raw {
+const EXCEL_ERROR_LITERALS: [&str; 7] = [
+    "#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#NUM!", "#N/A", "#NULL!",
+];
+
+fn validate_xlsx_formula(raw: &str, allow_errors: bool) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    let formula = trimmed.strip_prefix('=').unwrap_or(trimmed);
+    if formula.is_empty() {
+        return Err("empty Excel formula".into());
+    }
+    if !allow_errors {
+        let upper = formula.to_ascii_uppercase();
+        if let Some(error) = EXCEL_ERROR_LITERALS.iter().find(|&&e| upper.contains(e)) {
+            return Err(format!(
+                "formula {raw:?} contains Excel error literal {error}"
+            ));
+        }
+    }
+    let mut depth = 0usize;
+    let mut string = false;
+    let mut chars = formula.bytes().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            b'"' if string && chars.peek() == Some(&b'"') => {
+                chars.next();
+            }
+            b'"' => string = !string,
+            b'(' if !string => depth += 1,
+            b')' if !string => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| format!("unbalanced parentheses in formula {raw:?}"))?;
+            }
+            _ => {}
+        }
+    }
+    if string {
+        return Err(format!("unclosed string literal in formula {raw:?}"));
+    }
+    if depth != 0 {
+        return Err(format!("unbalanced parentheses in formula {raw:?}"));
+    }
+    Ok(formula)
+}
+
+fn parse_cell_value(
+    raw: &Value,
+    col_fmt: &str,
+    highlight_inputs: bool,
+    allow_errors: bool,
+) -> Result<XlsxCell, String> {
+    let formula_cell = |raw: &str, cached| {
+        let formula = validate_xlsx_formula(raw, allow_errors)?;
+        let style = if formula.contains('!') { 4 } else { 3 };
+        Ok(XlsxCell::Formula(formula.into(), style, cached))
+    };
+    Ok(match raw {
         Value::Null => XlsxCell::Blank,
         Value::Number(n) => {
             let f = n.as_f64().unwrap_or(0.0);
@@ -225,27 +280,44 @@ fn parse_cell_value(raw: &Value, col_fmt: &str, highlight_inputs: bool) -> XlsxC
         Value::Bool(b) => XlsxCell::Text(if *b { "TRUE" } else { "FALSE" }.to_owned(), 0),
         Value::String(s) => {
             let trimmed = s.trim();
-            if let Some(formula) = trimmed.strip_prefix('=') {
-                let st = if formula.contains('!') { 4 } else { 3 };
-                XlsxCell::Formula(formula.to_owned(), st)
-            } else {
-                XlsxCell::Text(s.clone(), 0)
+            if trimmed.starts_with('=') && trimmed.len() > 1 {
+                return formula_cell(trimmed, None);
             }
+            if !allow_errors {
+                if let Some(error) = EXCEL_ERROR_LITERALS
+                    .iter()
+                    .find(|e| trimmed.eq_ignore_ascii_case(e))
+                {
+                    return Err(format!("cell contains Excel error literal {error}"));
+                }
+            }
+            XlsxCell::Text(s.clone(), 0)
         }
         Value::Object(obj) => {
             let fmt = obj.get("format").and_then(Value::as_str).unwrap_or(col_fmt);
-            if let Some(f) = obj.get("formula").and_then(Value::as_str) {
-                let formula = f.trim().trim_start_matches('=').to_owned();
-                let st = if formula.contains('!') { 4 } else { 3 };
-                return XlsxCell::Formula(formula, st);
+            if let Some(f) = obj
+                .get("formula")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|f| !f.is_empty())
+            {
+                let cached = if let Some(v) = obj.get("value") {
+                    match parse_cell_value(v, fmt, false, allow_errors)? {
+                        XlsxCell::Number(value, _) => serde_json::Number::from_f64(value),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                return formula_cell(f, cached);
             }
             if let Some(v) = obj.get("value") {
-                return parse_cell_value(v, fmt, highlight_inputs);
+                return parse_cell_value(v, fmt, highlight_inputs, allow_errors);
             }
             XlsxCell::Blank
         }
         other => XlsxCell::Text(other.to_string(), 0),
-    }
+    })
 }
 
 fn markdown_tables_to_sheets(md: &str, default_title: &str) -> Vec<Value> {
@@ -340,6 +412,10 @@ pub fn build_xlsx_bytes(
         .get("highlight_inputs")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let allow_errors = params
+        .get("allow_error_literals")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let mut sheets: Vec<Value> = params
         .get("sheets")
@@ -439,13 +515,21 @@ pub fn build_xlsx_bytes(
             row_num += 1;
         }
 
-        for row in &rows_raw {
+        for (row_idx, row) in rows_raw.iter().enumerate() {
             let cells = row.as_array().cloned().unwrap_or_default();
             xml.push_str(&format!(r#"<row r="{row_num}">"#));
             for (c_idx, cell_val) in cells.iter().enumerate() {
                 let col_fmt = headers.get(c_idx).map(|(_, f)| f.as_str()).unwrap_or("");
                 let r = format!("{}{row_num}", col_name(c_idx));
-                match parse_cell_value(cell_val, col_fmt, highlight_inputs) {
+                match parse_cell_value(cell_val, col_fmt, highlight_inputs, allow_errors).map_err(
+                    |error| {
+                        format!(
+                            "sheet {name:?} row {} col {}: {error}",
+                            row_idx + 1,
+                            c_idx + 1
+                        )
+                    },
+                )? {
                     XlsxCell::Blank => {}
                     XlsxCell::Number(n, st) => {
                         xml.push_str(&format!(r#"<c r="{r}" s="{st}"><v>{n}</v></c>"#));
@@ -456,12 +540,13 @@ pub fn build_xlsx_bytes(
                             xml_escape(&t)
                         ));
                     }
-                    XlsxCell::Formula(f, st) => {
+                    XlsxCell::Formula(f, st, cached) => {
                         total_formulas += 1;
-                        xml.push_str(&format!(
-                            r#"<c r="{r}" s="{st}"><f>{}</f></c>"#,
-                            xml_escape(&f)
-                        ));
+                        xml.push_str(&format!(r#"<c r="{r}" s="{st}"><f>{}</f>"#, xml_escape(&f)));
+                        if let Some(value) = cached {
+                            xml.push_str(&format!("<v>{value}</v>"));
+                        }
+                        xml.push_str("</c>");
                     }
                 }
             }
@@ -505,7 +590,7 @@ pub fn build_xlsx_bytes(
         r#"<Relationship Id="rId{style_rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#
     ));
     content_types.push_str("</Types>");
-    wb_xml.push_str("</sheets></workbook>");
+    wb_xml.push_str(r#"</sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>"#);
     wb_rels.push_str("</Relationships>");
 
     let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
@@ -788,6 +873,27 @@ pub fn build_pptx_bytes(
 mod tests {
     use super::*;
     use crate::engine::office_read::extract_office_text;
+
+    #[test]
+    fn spreadsheet_formula_validation_keeps_the_go_contract() {
+        assert_eq!(
+            validate_xlsx_formula(r#"=IF(A1=1,"a""(b)","")"#, false).unwrap(),
+            r#"IF(A1=1,"a""(b)","")"#
+        );
+        assert!(validate_xlsx_formula("=A1+#ref!", false)
+            .unwrap_err()
+            .contains("#REF!"));
+        assert_eq!(
+            validate_xlsx_formula("=A1+#REF!", true).unwrap(),
+            "A1+#REF!"
+        );
+        assert!(validate_xlsx_formula("=SUM(1", false)
+            .unwrap_err()
+            .contains("unbalanced parentheses"));
+        assert!(validate_xlsx_formula(r#"=LOWER("unterminated)"#, false)
+            .unwrap_err()
+            .contains("unclosed string"));
+    }
 
     #[test]
     fn round_trips_xlsx_docx_and_pptx_through_office_read() {

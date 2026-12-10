@@ -3026,6 +3026,37 @@ fn execute_web_fetch(args: &Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xlsx_export_keeps_cached_formula_value_and_rejects_invalid_formula_before_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let workbook = |row: Value| {
+            json!({
+                "path": "reports/model.xlsx",
+                "sheets": [{"name": "Model", "columns": ["Metric", "Value"], "rows": [["Total", row]]}]
+            })
+        };
+        let bad = workbook(json!("=A1+#REF!"));
+        let error = execute_office_export(dir.path(), "xlsx", &bad, true).unwrap_err();
+        assert!(
+            error.contains("#REF!") && error.contains("row 1 col 2"),
+            "{error}"
+        );
+        assert!(!dir.path().join("reports").exists());
+
+        let good = workbook(json!({"formula": "=B2*2", "value": 1095.89}));
+        execute_office_export(dir.path(), "xlsx", &good, true).unwrap();
+        let path = dir.path().join("reports/model.xlsx");
+        let bytes = std::fs::read(&path).unwrap();
+        let out = super::super::office_read::extract_office_text(&bytes, "xlsx").unwrap();
+        assert!(out.contains("1095.89") && out.contains("B2*2"), "{out}");
+
+        let bad_object = workbook(json!({"formula": "=SUM(1", "value": 1}));
+        assert!(execute_office_export(dir.path(), "xlsx", &bad_object, true)
+            .unwrap_err()
+            .contains("unbalanced parentheses"));
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+
     use super::*;
     use tempfile::tempdir;
 
