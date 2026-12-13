@@ -270,6 +270,7 @@ enum Mode {
         allow_write: bool,
         http_addr: Option<String>,
     },
+    McpVersion,
     Proxy {
         listen: Option<String>,
         upstream: Option<String>,
@@ -742,20 +743,27 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     args: rest,
                 };
             }
-            Some("mcp-serve") => {
+            Some("mcp") | Some("mcp-serve") => {
                 let mut allow_write = false;
                 let mut http_addr: Option<String> = None;
+                let mut show_version = false;
                 while let Some(arg) = args.next() {
                     match arg.to_str() {
-                        Some("--allow-write") => allow_write = true,
-                        Some("--http") => {
+                        Some("--version") | Some("-V") if !allow_write && http_addr.is_none() => {
+                            show_version = true;
+                        }
+                        Some("--allow-write") if !show_version => allow_write = true,
+                        Some("--http") if !show_version => {
                             http_addr = Some(utf8(
                                 args.next(),
-                                "Usage: mcp-serve [--allow-write] [--http ADDR]",
+                                "Usage: mcp [--allow-write] [--http ADDR]",
                             )?);
                         }
-                        _ => return Err("Usage: mcp-serve [--allow-write] [--http ADDR]".into()),
+                        _ => return Err("Usage: mcp [--allow-write] [--http ADDR]".into()),
                     }
+                }
+                if show_version {
+                    break Mode::McpVersion;
                 }
                 break Mode::McpServe {
                     allow_write,
@@ -1949,6 +1957,10 @@ fn run(options: Options) -> Result<i32, String> {
             }
             Ok(0)
         }
+        Mode::McpVersion => {
+            println!("aria-native mcp {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
         Mode::Proxy {
             listen,
             upstream,
@@ -2932,5 +2944,29 @@ mod tests {
             .unwrap()
             .iter()
             .any(|v| v.as_str() == Some("hello.txt")));
+    }
+
+    #[test]
+    fn mcp_subcommand_parses_alias_and_version() {
+        assert!(matches!(
+            options(&["mcp"]).unwrap().mode,
+            Mode::McpServe {
+                allow_write: false,
+                http_addr: None
+            }
+        ));
+        assert!(matches!(
+            options(&["mcp", "--allow-write", "--http", "127.0.0.1:8765"])
+                .unwrap()
+                .mode,
+            Mode::McpServe {
+                allow_write: true,
+                http_addr: Some(_)
+            }
+        ));
+        assert!(matches!(
+            options(&["mcp", "--version"]).unwrap().mode,
+            Mode::McpVersion
+        ));
     }
 }
