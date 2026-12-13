@@ -25,6 +25,9 @@ const READ_ONLY_TOOLS = new Set([
   "browser_tabs",
   "browser_downloads",
   "browser_export_recording",
+  "macos_permissions",
+  "macos_windows",
+  "macos_observe",
 ]);
 
 const DESTRUCTIVE_TOOLS = new Set([
@@ -35,6 +38,10 @@ const DESTRUCTIVE_TOOLS = new Set([
   "browser_upload",
   "browser_drag",
   "browser_batch",
+  "macos_activate",
+  "macos_click",
+  "macos_type",
+  "macos_press",
 ]);
 
 function toolSchema(
@@ -212,4 +219,48 @@ export const TOOLS: McpToolSchema[] = [
     { output_path: { type: "string" } },
   ),
   toolSchema("browser_close", "Close this isolated browser session."),
+  toolSchema(
+    "macos_permissions",
+    "Check macOS Accessibility and Screen Recording permissions for desktop control.",
+  ),
+  toolSchema(
+    "macos_windows",
+    "List visible on-screen macOS application windows with logical point bounds.",
+  ),
+  toolSchema(
+    "macos_observe",
+    "Inspect the macOS Accessibility element tree (roles, titles, logical point frames) of the active or target app.",
+    { pid: { type: "integer" } },
+  ),
+  toolSchema(
+    "macos_activate",
+    "Activate a running macOS application by bundle identifier after user approval.",
+    { bundle_id: { type: "string" } },
+    ["bundle_id"],
+  ),
+  toolSchema(
+    "macos_click",
+    "Click logical screen coordinates on macOS via CGEvent after user approval.",
+    {
+      x: { type: "number" },
+      y: { type: "number" },
+      button: { type: "string", enum: ["left", "right"] },
+    },
+    ["x", "y"],
+  ),
+  toolSchema(
+    "macos_type",
+    "Type Unicode text into the focused macOS application via CGEvent after user approval.",
+    { text: { type: "string" } },
+    ["text"],
+  ),
+  toolSchema(
+    "macos_press",
+    "Press a key with optional modifiers (cmd, shift, alt, ctrl) on macOS after user approval.",
+    {
+      key: { type: "string" },
+      modifiers: { type: "array", items: { type: "string" } },
+    },
+    ["key"],
+  ),
 ];

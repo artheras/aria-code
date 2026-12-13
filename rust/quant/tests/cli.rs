@@ -191,3 +191,34 @@ fn agent_backtest_rejects_invalid_required_bars() {
         assert_eq!(String::from_utf8(out.stderr).unwrap().trim(), expected);
     }
 }
+
+#[test]
+fn walk_forward_cli_runs_purged_folds() {
+    use serde_json::{json, Value};
+    let bars: Vec<_> = (0..120)
+        .map(|i| {
+            let base = 100.0 + (i as f64) * 0.4;
+            json!({
+                "date": format!("2026-01-{:02}", (i % 28) + 1),
+                "open": base,
+                "high": base + 0.5,
+                "low": base - 0.5,
+                "close": base + 0.3,
+                "volume": 10000.0,
+                "signal": 1.0,
+            })
+        })
+        .collect();
+    let out = invoke(
+        "walk-forward",
+        json!({"bars": bars, "n_splits": 3, "purge_gap": 2, "embargo_bars": 2}),
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["total_folds"], 3);
+    assert_eq!(parsed["folds"].as_array().unwrap().len(), 3);
+}

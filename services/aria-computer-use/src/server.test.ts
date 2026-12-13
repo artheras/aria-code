@@ -197,7 +197,7 @@ test("cross-platform human approval adapters and fail-closed headless", () => {
   );
 });
 
-test("MCP JSON-RPC dispatch lists all 19 tools and executes full workflow", async () => {
+test("MCP JSON-RPC dispatch lists all 26 tools and executes full workflow", async () => {
   const session = new BrowserSession(["https://example.com"], {
     approval: () => true,
     clock: () => 1_000,
@@ -208,7 +208,7 @@ test("MCP JSON-RPC dispatch lists all 19 tools and executes full workflow", asyn
   const listResp = await dispatch(session, { jsonrpc: "2.0", id: 1, method: "tools/list" });
   assert.ok(listResp && typeof listResp.result === "object");
   const listed = (listResp.result as { tools: typeof TOOLS }).tools;
-  assert.equal(listed.length, 19);
+  assert.equal(listed.length, 26);
 
   const capsResp = await dispatch(session, {
     jsonrpc: "2.0",
@@ -219,7 +219,7 @@ test("MCP JSON-RPC dispatch lists all 19 tools and executes full workflow", asyn
   const capsText = ((capsResp!.result as { content: Array<{ text: string }> }).content[0]).text;
   const caps = JSON.parse(capsText);
   assert.equal(caps.engine, "node-typescript-playwright");
-  assert.equal(caps.tools_count, 19);
+  assert.equal(caps.tools_count, 26);
   assert.equal(caps.shadow_dom, true);
   assert.equal(caps.same_origin_iframes, true);
   assert.equal(caps.ax_tree, true);

@@ -54,10 +54,17 @@ func verificationFixture(mode string) int {
 			time.Sleep(10 * time.Second)
 			return 0
 		}
-		if mode == "python-engine" {
+		switch mode {
+		case "python-engine":
 			fmt.Println(`{"protocol":1,"type":"session.ready","version":"0.152.0","robot":[[],[],[],[]]}`)
-		} else {
-			fmt.Println(`{"protocol":1,"type":"session.ready","version":"0.152.0","robot":{"design":"cream-block-v2","theme":"dark"}}`)
+		case "legacy-go-engine":
+			fmt.Println(`{"protocol":1,"type":"session.ready","version":"0.152.0","robot":{"design":"cream-block-v2"}}`)
+		case "runtime-version-mismatch":
+			fmt.Println(`{"protocol":1,"type":"session.ready","runtime":"aria-native","version":"0.0.0"}`)
+		case "missing-runtime-version":
+			fmt.Println(`{"protocol":1,"type":"session.ready","runtime":"aria-native"}`)
+		default:
+			fmt.Println(`{"protocol":1,"type":"session.ready","runtime":"aria-native","version":"0.152.0"}`)
 		}
 		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 		if !strings.Contains(line, `"shutdown"`) {
@@ -128,7 +135,7 @@ func TestVerifyDistribution(t *testing.T) {
 
 func TestVerifyRejectsBrokenDistribution(t *testing.T) {
 	root := verifierDistribution(t, true)
-	for _, mode := range []string{"mismatch", "python-engine", "malformed", "oversized", "exit", "no-close", "false-read", "version-flood"} {
+	for _, mode := range []string{"mismatch", "python-engine", "legacy-go-engine", "runtime-version-mismatch", "missing-runtime-version", "malformed", "oversized", "exit", "no-close", "false-read", "version-flood"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("BUILDTOOLS_VERIFY_FIXTURE", mode)
 			if err := verifyFrontend(context.Background(), root, io.Discard); err == nil {

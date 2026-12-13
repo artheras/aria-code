@@ -580,6 +580,124 @@
         "destructiveHint": false,
         "openWorldHint": true
       }
+    },
+    {
+      "name": "macos_permissions",
+      "description": "Check macOS Accessibility and Screen Recording permissions for desktop control.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "macos_windows",
+      "description": "List visible on-screen macOS application windows with logical point bounds.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "macos_observe",
+      "description": "Inspect the macOS Accessibility element tree (roles, titles, logical point frames) of the active or target app.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pid": { "type": "integer" }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "macos_activate",
+      "description": "Activate a running macOS application by bundle identifier after user approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "bundle_id": { "type": "string" }
+        },
+        "required": ["bundle_id"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "macos_click",
+      "description": "Click logical screen coordinates on macOS via CGEvent after user approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "button": { "type": "string", "enum": ["left", "right"] }
+        },
+        "required": ["x", "y"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "macos_type",
+      "description": "Type Unicode text into the focused macOS application via CGEvent after user approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": { "type": "string" }
+        },
+        "required": ["text"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "macos_press",
+      "description": "Press a key with optional modifiers (cmd, shift, alt, ctrl) on macOS after user approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string" },
+          "modifiers": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["key"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
     }
   ]
 }
