@@ -261,15 +261,13 @@ func verifyFrontend(ctx context.Context, directory string, output io.Writer) err
 	if err != nil {
 		return err
 	}
-	var readyVersion string
-	var robot struct {
-		Design string `json:"design"`
+	// Check the native app protocol, not the retired Go engine's robot payload.
+	var readyRuntime, readyVersion string
+	if err := json.Unmarshal(ready["runtime"], &readyRuntime); err != nil || readyRuntime != "aria-native" {
+		return fmt.Errorf("session.ready did not identify the bundled aria-native runtime")
 	}
-	_ = json.Unmarshal(ready["version"], &readyVersion)
-	// The Go engine sends the robot as its design; the Rust frontend draws it.
-	_ = json.Unmarshal(ready["robot"], &robot)
-	if "aria-code "+readyVersion != version || robot.Design != "cream-block-v2" {
-		return fmt.Errorf("invalid ready version or robot: the session did not come from the bundled Go engine")
+	if err := json.Unmarshal(ready["version"], &readyVersion); err != nil || "aria-code "+readyVersion != version {
+		return fmt.Errorf("aria-native session version %q does not match frontend %q", readyVersion, version)
 	}
 	const marker = "bundled runtime file access"
 	if err := os.WriteFile(filepath.Join(temp, "note.txt"), []byte(marker), 0o600); err != nil {
@@ -291,6 +289,6 @@ func verifyFrontend(ctx context.Context, directory string, output io.Writer) err
 	if !response.Result.Success || !bytes.Contains(response.Result.Data, []byte(marker)) {
 		return fmt.Errorf("bundled file tool did not return the fixture contents")
 	}
-	_, err = fmt.Fprintf(output, "%s: Rust frontend, Go engine, frozen worker, robot, file tool and shutdown passed\n", version)
+	_, err = fmt.Fprintf(output, "%s: Rust frontend, native runtime, frozen worker, file tool and shutdown passed\n", version)
 	return err
 }

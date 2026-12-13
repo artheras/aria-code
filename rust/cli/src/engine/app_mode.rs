@@ -200,6 +200,7 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
             "type": "session.ready",
             "session_id": session_id,
             "runtime": "aria-native",
+            "version": env!("ARIA_PRODUCT_VERSION"),
             "provider": provider_id,
             "model": model
         }),
@@ -348,6 +349,7 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                             "type": "session.ready",
                             "session_id": session_id,
                             "runtime": "aria-native",
+                            "version": env!("ARIA_PRODUCT_VERSION"),
                             "provider": provider_id,
                             "model": model
                         }),
@@ -385,6 +387,7 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                                 "session_id": session_id,
                                 "restored_messages": restored_count,
                                 "runtime": "aria-native",
+                                "version": env!("ARIA_PRODUCT_VERSION"),
                                 "provider": provider_id,
                                 "model": model
                             }),
@@ -685,6 +688,10 @@ mod tests {
         assert_eq!(events[2]["session_id"], "native-app-session-2");
         assert_eq!(events[3]["type"], "session.ready");
         assert_eq!(events[3]["session_id"], "saved-42");
+        for ready in [&events[0], &events[2], &events[3]] {
+            assert_eq!(ready["runtime"], "aria-native");
+            assert_eq!(ready["version"], env!("ARIA_PRODUCT_VERSION"));
+        }
         assert_eq!(events[4]["type"], "protocol.error");
         assert_eq!(events[5]["type"], "protocol.error");
         assert_eq!(events[5]["error"], "unknown turn");
