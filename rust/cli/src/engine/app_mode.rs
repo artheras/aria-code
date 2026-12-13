@@ -110,6 +110,32 @@ fn is_valid_turn_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+fn load_session_history_from(root: &Path, id: &str) -> Vec<(String, String)> {
+    let Ok(data) = crate::sessions::show(root, id, false) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for msg in data["messages"].as_array().into_iter().flatten() {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+        if !matches!(role, "user" | "assistant") {
+            continue;
+        }
+        let text = match msg.get("content") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(blocks)) => blocks
+                .iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => continue,
+        };
+        if !text.is_empty() {
+            out.push((role.to_string(), text));
+        }
+    }
+    out
+}
+
 struct ActiveTurn<'scope> {
     turn_id: String,
     cancel: Arc<AtomicBool>,
@@ -325,8 +351,12 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                         )?;
                     } else {
                         session_id = target_id.to_string();
+                        let loaded = crate::sessions::root()
+                            .map(|r| load_session_history_from(&r, &session_id))
+                            .unwrap_or_default();
+                        let restored_count = loaded.len();
                         if let Ok(mut h) = history.lock() {
-                            h.clear();
+                            *h = loaded;
                         }
                         emit_event(
                             &out_sync,
@@ -334,6 +364,7 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                                 "protocol": 1,
                                 "type": "session.ready",
                                 "session_id": session_id,
+                                "restored_messages": restored_count,
                                 "runtime": "aria-native",
                                 "provider": provider_id,
                                 "model": model
@@ -391,6 +422,8 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                     let model_ref = model.clone();
                     let url_ref = resolved_url.clone();
                     let turn_id_worker = turn_id.clone();
+                    let session_id_worker = session_id.clone();
+                    let workspace_str = workspace.display().to_string();
                     let allow_write = opts.allow_write;
                     let local_only = opts.local;
 
@@ -520,8 +553,18 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                         match answer_res {
                             Ok(answer) => {
                                 if let Ok(mut h) = history_worker.lock() {
-                                    h.push(("user".to_string(), text));
-                                    h.push(("assistant".to_string(), answer));
+                                    h.push(("user".to_string(), text.clone()));
+                                    h.push(("assistant".to_string(), answer.clone()));
+                                }
+                                if let Ok(root) = crate::sessions::root() {
+                                    let _ = crate::sessions::save_native_turn(
+                                        &root,
+                                        &session_id_worker,
+                                        &workspace_str,
+                                        &model_ref,
+                                        &text,
+                                        &answer,
+                                    );
                                 }
                                 let _ = emit_event(
                                     out_ref,
@@ -831,5 +874,30 @@ mod tests {
             e["type"] == "turn.completed" && e["turn_id"] == "t-slow" && e["status"] == "cancelled"
         }));
         assert_eq!(events.last().unwrap()["type"], "session.closed");
+    }
+
+    #[test]
+    fn app_mode_load_session_history_restores_saved_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::sessions::save_native_turn(
+            dir.path(),
+            "sess-1",
+            "/tmp/ws",
+            "qwen3:8b",
+            "Check Cargo.toml",
+            "Verified dependencies.",
+        )
+        .unwrap();
+        let restored = load_session_history_from(dir.path(), "sess-1");
+        assert_eq!(
+            restored,
+            vec![
+                ("user".to_string(), "Check Cargo.toml".to_string()),
+                (
+                    "assistant".to_string(),
+                    "Verified dependencies.".to_string()
+                ),
+            ]
+        );
     }
 }
