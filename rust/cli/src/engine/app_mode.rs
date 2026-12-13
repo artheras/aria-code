@@ -171,14 +171,23 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
         }
     }
 
-    let (provider_id, model) = super::stream_mode::resolve_provider_and_model(
-        opts.provider.as_deref(),
-        opts.model.as_deref(),
-    );
     let resolved_url = opts
         .url
         .clone()
         .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
+    let (provider_id, model) = if !opts.local && opts.provider.is_none() && opts.model.is_none() {
+        cloud::detect_zero_config_free_provider(&resolved_url).unwrap_or_else(|| {
+            super::stream_mode::resolve_provider_and_model(
+                opts.provider.as_deref(),
+                opts.model.as_deref(),
+            )
+        })
+    } else {
+        super::stream_mode::resolve_provider_and_model(
+            opts.provider.as_deref(),
+            opts.model.as_deref(),
+        )
+    };
     let mut session_id = "native-app-session".to_string();
     let mut session_counter: u64 = 1;
     let history: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));

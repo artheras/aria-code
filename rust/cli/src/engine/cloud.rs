@@ -49,9 +49,17 @@ impl CloudProvider {
     }
 
     pub fn resolve_api_key(self) -> Option<String> {
-        self.api_key_env()
+        if let Some(found) = self
+            .api_key_env()
             .iter()
             .find_map(|name| env::var(name).ok().filter(|v| !v.trim().is_empty()))
+        {
+            return Some(found);
+        }
+        if self == Self::GitHub {
+            return read_gh_cli_token();
+        }
+        None
     }
 
     pub fn display_name(self) -> &'static str {
@@ -216,6 +224,65 @@ pub fn probe_arthera_backend(timeout: Duration) -> (bool, u128, Option<String>) 
 pub use aria_core::response::{
     parse_anthropic_sse_data, parse_gemini_sse_data, parse_openai_sse_data,
 };
+
+pub fn read_gh_cli_token() -> Option<String> {
+    let output = std::process::Command::new("gh")
+        .args(["auth", "token"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+/// When the user did not specify `--provider` or `--model`, pick an available
+/// zero-config free tier:
+/// 1. If any cloud provider already has an API key configured, stay on default routing.
+/// 2. If local Ollama is reachable with at least one installed model, use it.
+/// 3. If `GITHUB_TOKEN` (or `gh auth token`) is available, use GitHub Models free tier.
+pub fn detect_zero_config_free_provider(ollama_url: &str) -> Option<(String, String)> {
+    let known_paid = [
+        CloudProvider::Arthera,
+        CloudProvider::OpenAI,
+        CloudProvider::Anthropic,
+        CloudProvider::Gemini,
+        CloudProvider::DeepSeek,
+        CloudProvider::OpenRouter,
+        CloudProvider::Xai,
+    ];
+    let has_paid = known_paid.iter().any(|p| p.resolve_api_key().is_some());
+    detect_zero_config_free_provider_inner(ollama_url, has_paid)
+}
+
+fn detect_zero_config_free_provider_inner(
+    ollama_url: &str,
+    has_paid_key: bool,
+) -> Option<(String, String)> {
+    if has_paid_key {
+        return None;
+    }
+    let health = super::ollama::probe_ollama(ollama_url, Duration::from_millis(250));
+    if health.ok {
+        if let Some(first_model) = health.models.into_iter().next() {
+            return Some(("ollama".to_string(), first_model));
+        }
+    }
+    if CloudProvider::GitHub.resolve_api_key().is_some() {
+        return Some((
+            "github".to_string(),
+            CloudProvider::GitHub.default_model().to_string(),
+        ));
+    }
+    None
+}
 
 pub fn normalize_reasoning_effort(raw: &str) -> Option<&'static str> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -486,5 +553,31 @@ mod tests {
             );
         }
         assert_eq!(normalize_reasoning_effort("ultra"), None);
+    }
+
+    #[test]
+    fn zero_config_free_provider_prefers_reachable_ollama_tags() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body = "{\"models\":[{\"name\":\"qwen3:8b\"}]}";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let picked = detect_zero_config_free_provider_inner(&format!("http://{addr}"), false);
+        server.join().unwrap();
+        assert_eq!(picked, Some(("ollama".to_string(), "qwen3:8b".to_string())));
     }
 }

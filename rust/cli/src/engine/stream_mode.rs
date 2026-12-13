@@ -139,12 +139,17 @@ pub fn run_stream_with_writer<W: Write>(
     opts: &StreamOptions,
     out: &mut W,
 ) -> Result<i32, String> {
-    let (provider_id, model) =
-        resolve_provider_and_model(opts.provider.as_deref(), opts.model.as_deref());
     let resolved_url = opts
         .url
         .clone()
         .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
+    let (provider_id, model) = if !opts.local && opts.provider.is_none() && opts.model.is_none() {
+        cloud::detect_zero_config_free_provider(&resolved_url).unwrap_or_else(|| {
+            resolve_provider_and_model(opts.provider.as_deref(), opts.model.as_deref())
+        })
+    } else {
+        resolve_provider_and_model(opts.provider.as_deref(), opts.model.as_deref())
+    };
 
     emit_event(
         out,
