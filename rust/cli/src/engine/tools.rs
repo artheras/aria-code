@@ -1393,6 +1393,9 @@ pub fn glob_files(workspace: &Path, pattern: &str, limit: usize) -> Result<Vec<S
         .filter_map(|rel| {
             let norm = rel.replace('\\', "/");
             let matched = glob_match(&pat, &norm)
+                || pat
+                    .strip_prefix("**/")
+                    .is_some_and(|rest| glob_match(rest, &norm))
                 || (!pat.contains('/')
                     && Path::new(&norm)
                         .file_name()
@@ -3451,6 +3454,9 @@ mod tests {
         assert_eq!(rs, vec!["src/lib.rs"]);
         let nested = glob_files(dir.path(), "src/*.rs", 20).unwrap();
         assert_eq!(nested, vec!["src/lib.rs"]);
+        write_file(dir.path(), "root.rs", "fn main() {}", true).unwrap();
+        let deep = glob_files(dir.path(), "**/*.rs", 20).unwrap();
+        assert_eq!(deep, vec!["root.rs", "src/lib.rs"]);
     }
 
     #[test]

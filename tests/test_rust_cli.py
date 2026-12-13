@@ -209,6 +209,7 @@ def main():
                                  "print('x' * 1048577)", "import sys; sys.exit(9)"])
 def test_malformed_crashed_or_oversized_worker_fails(native, tmp_path, body):
     binary, env, _ = native
+    env["ARIA_ENGINE"] = "python"
     env["PYTHONPATH"] = fake_package(tmp_path, "native_bridge", body)
     result = subprocess.run([binary, "--python", sys.executable, "-C", str(tmp_path), "tool", "read_file", "{}"], capture_output=True, env=env, timeout=10)
     assert result.returncode == 2
@@ -219,6 +220,7 @@ def test_malformed_crashed_or_oversized_worker_fails(native, tmp_path, body):
 def test_timeout_kills_worker_and_descendants(native, tmp_path):
     binary, env, _ = native
     marker = tmp_path / "descendant-survived"
+    env["ARIA_ENGINE"] = "python"
     env["PYTHONPATH"] = fake_package(tmp_path, "native_bridge", f"""
 import subprocess, sys, time
 subprocess.Popen([sys.executable, '-c', {repr('import time; from pathlib import Path; time.sleep(1); Path(' + repr(str(marker)) + ').touch()')}])
@@ -238,6 +240,7 @@ time.sleep(60)
 @pytest.mark.skipif(os.name == "nt", reason="POSIX signal injection; Windows timeout exercises the Job Object")
 def test_ctrl_c_cancels_instead_of_waiting_for_tool(native, tmp_path):
     binary, env, _ = native
+    env["ARIA_ENGINE"] = "python"
     env["PYTHONPATH"] = fake_package(tmp_path, "native_bridge", "import sys,time; print('ready',file=sys.stderr,flush=True); time.sleep(60)")
     process = subprocess.Popen([binary, "--python", sys.executable, "-C", str(tmp_path), "tool", "read_file", "{}"],
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
