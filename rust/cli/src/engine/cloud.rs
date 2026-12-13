@@ -196,6 +196,30 @@ pub use aria_core::response::{
     parse_anthropic_sse_data, parse_gemini_sse_data, parse_openai_sse_data,
 };
 
+pub fn normalize_reasoning_effort(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+pub fn resolved_reasoning_effort(provider: CloudProvider, model: &str) -> Option<&'static str> {
+    if !matches!(
+        provider,
+        CloudProvider::OpenAI | CloudProvider::Arthera | CloudProvider::OpenRouter
+    ) {
+        return None;
+    }
+    let _ = model;
+    std::env::var("ARIA_REASONING_EFFORT")
+        .ok()
+        .and_then(|v| normalize_reasoning_effort(&v))
+}
+
 /// Stream a cloud LLM completion natively via SSE without spawning Python.
 pub fn stream_cloud_chat_cancelable(
     provider: CloudProvider,
@@ -226,7 +250,7 @@ pub fn stream_cloud_chat_cancelable(
         | CloudProvider::DeepSeek
         | CloudProvider::OpenRouter
         | CloudProvider::Xai => {
-            let payload = json!({
+            let mut payload = json!({
                 "model": model_id,
                 "stream": true,
                 "messages": [
@@ -234,6 +258,9 @@ pub fn stream_cloud_chat_cancelable(
                     { "role": "user", "content": user_message }
                 ]
             });
+            if let Some(effort) = resolved_reasoning_effort(provider, model_id) {
+                payload["reasoning_effort"] = json!(effort);
+            }
             agent
                 .post(&url)
                 .header("Authorization", &format!("Bearer {api_key}"))
@@ -410,5 +437,16 @@ mod tests {
             "https://api.x.ai/v1/chat/completions"
         );
         assert_eq!(CloudProvider::Xai.default_model(), "grok-3-mini");
+    }
+
+    #[test]
+    fn normalize_reasoning_effort_supports_astra_levels() {
+        for level in ["low", "medium", "high", "xhigh", "max"] {
+            assert_eq!(
+                normalize_reasoning_effort(&level.to_uppercase()),
+                Some(level)
+            );
+        }
+        assert_eq!(normalize_reasoning_effort("ultra"), None);
     }
 }

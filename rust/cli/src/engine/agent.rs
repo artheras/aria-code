@@ -1505,11 +1505,14 @@ fn run_cloud_agent_at_endpoint(
     for _ in 0..max_rounds.clamp(1, 16) {
         aria_core::execution::ensure_running(should_cancel())?;
         compact::compact_messages_if_needed(&mut messages, 24_000, 8);
-        let payload = json!({
+        let mut payload = json!({
             "model": model_id,
             "messages": messages,
             "tools": schemas,
         });
+        if let Some(effort) = super::cloud::resolved_reasoning_effort(provider, model_id) {
+            payload["reasoning_effort"] = json!(effort);
+        }
         let mut resp = agent
             .post(endpoint_url)
             .header("Authorization", &format!("Bearer {api_key}"))

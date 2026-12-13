@@ -25,6 +25,7 @@ pub struct AppOptions {
     pub url: Option<String>,
     pub local: bool,
     pub allow_write: bool,
+    pub reasoning_effort: Option<String>,
     pub allow_tools: Vec<String>,
     pub read_dirs: Vec<String>,
     pub write_dirs: Vec<String>,
@@ -36,6 +37,7 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
     let mut url: Option<String> = None;
     let mut local = false;
     let mut allow_write = false;
+    let mut reasoning_effort: Option<String> = None;
     let mut allow_tools = Vec::new();
     let mut read_dirs = Vec::new();
     let mut write_dirs = Vec::new();
@@ -65,6 +67,13 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
             "--url" => url = Some(next_val(flag, inline, &mut iter)?),
             "--local" => local = true,
             "--dangerously-skip-permissions" => allow_write = true,
+            "--reasoning-effort" => {
+                let raw = next_val(flag, inline, &mut iter)?;
+                let normalized = cloud::normalize_reasoning_effort(&raw).ok_or_else(|| {
+                    "reasoning-effort must be one of: low, medium, high, xhigh, max".to_string()
+                })?;
+                reasoning_effort = Some(normalized.to_string());
+            }
             "--quiet" | "--no-banner" | "--thinking" | "--resume-last" => {}
             "--allow-tools" => {
                 let raw = next_val(flag, inline, &mut iter)?;
@@ -87,6 +96,7 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
         url,
         local,
         allow_write,
+        reasoning_effort,
         allow_tools,
         read_dirs,
         write_dirs,
