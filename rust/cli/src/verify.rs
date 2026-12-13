@@ -266,6 +266,50 @@ pub fn plan_verification(root: &Path, paths: &[String]) -> Value {
         }
     }
 
+    let rust_changed = changed
+        .iter()
+        .any(|p| p.ends_with(".rs") || p.ends_with("Cargo.toml") || p.ends_with("Cargo.lock"));
+    if rust_changed {
+        if resolved_root.join("Cargo.toml").exists() {
+            commands.push("cargo test --workspace --locked".to_string());
+            reasons.push("Rust files changed".to_string());
+        } else if resolved_root.join("rust").join("Cargo.toml").exists() {
+            commands.push(
+                "cargo test --manifest-path rust/Cargo.toml --workspace --locked".to_string(),
+            );
+            reasons.push("Rust files changed".to_string());
+        }
+    }
+
+    let go_changed: Vec<&str> = changed
+        .iter()
+        .map(String::as_str)
+        .filter(|p| p.ends_with(".go") || p.ends_with("go.mod"))
+        .collect();
+    if !go_changed.is_empty() {
+        let mut go_dirs = Vec::new();
+        for p in go_changed {
+            let rel = Path::new(p);
+            let mut cur = rel.parent();
+            while let Some(dir) = cur {
+                if !dir.as_os_str().is_empty() && resolved_root.join(dir).join("go.mod").exists() {
+                    go_dirs.push(dir.display().to_string());
+                    break;
+                }
+                cur = dir.parent();
+            }
+        }
+        if !go_dirs.is_empty() {
+            for dir in dedup_preserve(go_dirs) {
+                commands.push(format!("(cd {} && go test ./...)", shell_quote(&dir)));
+            }
+            reasons.push("Go files changed".to_string());
+        } else if resolved_root.join("go.mod").exists() {
+            commands.push("go test ./...".to_string());
+            reasons.push("Go files changed".to_string());
+        }
+    }
+
     let frontend = changed.iter().any(|p| {
         [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".css"]
             .iter()
@@ -834,5 +878,30 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("剩余自动重试次数：1。"));
+    }
+
+    #[test]
+    fn test_plan_verification_detects_rust_and_go_in_monorepo() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("pyproject.toml"),
+            "[project]\nname = \"x\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("rust/cli/src")).unwrap();
+        std::fs::write(dir.path().join("rust/Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("go/relay")).unwrap();
+        std::fs::write(dir.path().join("go/relay/go.mod"), "module relay\n").unwrap();
+
+        let rust_plan = plan_verification(dir.path(), &["rust/cli/src/main.rs".to_string()]);
+        assert_eq!(
+            rust_plan["commands"],
+            serde_json::json!(["cargo test --manifest-path rust/Cargo.toml --workspace --locked"])
+        );
+        let go_plan = plan_verification(dir.path(), &["go/relay/main.go".to_string()]);
+        assert_eq!(
+            go_plan["commands"],
+            serde_json::json!(["(cd go/relay && go test ./...)"])
+        );
     }
 }

@@ -48,7 +48,7 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         id: "openrouter",
         name: "OpenRouter",
         base_url: "https://openrouter.ai/api",
-        model: "deepseek/deepseek-r1",
+        model: "openai/gpt-6.3-astra",
         env_key: "OPENROUTER_API_KEY",
         key_url: "https://openrouter.ai/keys",
     },
