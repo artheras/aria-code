@@ -225,12 +225,12 @@ mod tests {
         }
         assert!(validate_response(&vec![b' '; MAX_MESSAGE + 1]).is_err());
     }
-    /// A native release launches aria-runtime in place of the frozen worker
-    /// beside it; the Go bridge only answers after the host's containment
+    /// A native release launches aria-native in place of the frozen worker
+    /// beside it; the native bridge only answers after the host's containment
     /// acknowledgement, which must therefore follow the launched engine.
     #[cfg(unix)]
     #[test]
-    fn the_go_bridge_beside_a_frozen_worker_gets_the_handshake() {
+    fn the_native_bridge_beside_a_frozen_worker_gets_the_handshake() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
@@ -241,7 +241,7 @@ mod tests {
         };
         let worker = script("aria-code-worker", "#!/bin/sh\nexit 3\n");
         script(
-            "aria-runtime",
+            "aria-native",
             "#!/bin/sh\nIFS= read -r ack || exit 2\n[ -z \"$ack\" ] || exit 2\nIFS= read -r request || exit 2\n\
              printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"success\":true}}'\n",
         );

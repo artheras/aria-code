@@ -21,8 +21,8 @@
         },
         "ariaCode.runtimeBinary": {
           "type": "string",
-          "default": "aria-runtime",
-          "description": "Path or command name for aria-runtime, used by Verify."
+          "default": "aria-native",
+          "description": "Path or command name for aria-native, used by Verify."
         }
       }
     },

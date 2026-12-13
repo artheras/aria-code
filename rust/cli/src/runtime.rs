@@ -27,12 +27,11 @@ pub fn default_python() -> std::ffi::OsString {
     if cfg!(windows) { "python" } else { "python3" }.into()
 }
 
-/// The engine for `mode`. A native release ships the Go runtime
-/// (`aria-runtime`) next to the frozen Python worker, and a platform wheel
-/// ships it next to this frontend (`aria_code/_bin/`); it serves the
-/// application, stream and tool-bridge modes. The `cli` mode (product
-/// commands such as `--help`) stays on Python, and `ARIA_ENGINE=python`
-/// keeps the Python engine for everything.
+/// The engine for `mode`. A native release ships `aria-native` next to the
+/// frozen Python worker, and a platform wheel ships it next to this frontend
+/// (`aria_code/_bin/`); it serves the application, stream and tool-bridge modes.
+/// The `cli` mode (product commands such as `--help`) stays on Python, and
+/// `ARIA_ENGINE=python` keeps the Python engine for everything.
 pub fn engine(python: &OsStr, mode: &str, prefer_python: bool) -> std::ffi::OsString {
     let launcher = env::current_exe().and_then(|exe| exe.canonicalize()).ok();
     engine_beside(
@@ -41,15 +40,6 @@ pub fn engine(python: &OsStr, mode: &str, prefer_python: bool) -> std::ffi::OsSt
         prefer_python,
         launcher.as_deref().and_then(Path::parent),
     )
-}
-
-fn runtime_in(dir: &Path) -> Option<std::ffi::OsString> {
-    let native = dir.join(if cfg!(windows) {
-        "aria-runtime.exe"
-    } else {
-        "aria-runtime"
-    });
-    native.is_file().then(|| native.into_os_string())
 }
 
 fn native_rust_in(dir: &Path) -> Option<std::ffi::OsString> {
@@ -68,7 +58,7 @@ pub fn engine_with_preference(
     prefer_rust: bool,
     launcher_dir: Option<&Path>,
 ) -> std::ffi::OsString {
-    if prefer_python || mode == "cli" {
+    if prefer_python || mode == "cli" || is_native(python) {
         return python.to_os_string();
     }
     if prefer_rust {
@@ -82,7 +72,7 @@ pub fn engine_with_preference(
             return found;
         }
     }
-    engine_beside(python, mode, prefer_python, launcher_dir)
+    python.to_os_string()
 }
 
 fn engine_beside(
@@ -91,24 +81,11 @@ fn engine_beside(
     prefer_python: bool,
     launcher_dir: Option<&Path>,
 ) -> std::ffi::OsString {
-    if prefer_python || mode == "cli" || is_native(python) {
-        return python.to_os_string();
-    }
-    let worker = Path::new(python);
-    if worker.file_stem().is_some_and(|s| s == "aria-code-worker") {
-        if let Some(found) = worker.parent().and_then(runtime_in) {
-            return found;
-        }
-    }
-    if let Some(found) = launcher_dir.and_then(runtime_in) {
-        return found;
-    }
-    python.to_os_string()
+    engine_with_preference(python, mode, prefer_python, true, launcher_dir)
 }
 
 pub fn command(python: &OsStr, mode: &str) -> Command {
     let prefer_python = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("python"));
-    let prefer_go = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("go"));
     let prefer_rust_env = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("rust"));
     let is_frozen_worker = Path::new(python)
         .file_stem()
@@ -118,7 +95,7 @@ pub fn command(python: &OsStr, mode: &str) -> Command {
         python,
         mode,
         prefer_python,
-        !prefer_go && (prefer_rust_env || is_frozen_worker || mode != "bridge"),
+        prefer_rust_env || is_frozen_worker || mode != "bridge",
         launcher.as_deref().and_then(Path::parent),
     );
     let python = chosen.as_os_str();
@@ -168,7 +145,7 @@ mod tests {
     use super::*;
     #[test]
     fn frozen_worker_uses_modes_not_interpreter_flags() {
-        let native = command(OsStr::new("/somewhere/aria-runtime.exe"), "app");
+        let native = command(OsStr::new("/somewhere/aria-native.exe"), "app");
         assert_eq!(native.get_args().collect::<Vec<_>>(), ["app"]);
         let cmd = command(OsStr::new("/somewhere/aria-code-worker.exe"), "app");
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--aria-worker", "app"]);
@@ -183,14 +160,14 @@ mod engine_tests {
     use std::ffi::OsStr;
 
     #[test]
-    fn a_native_release_runs_the_go_engine_except_for_cli() {
+    fn a_native_release_runs_aria_native_except_for_cli() {
         let dir = tempfile::tempdir().unwrap();
         let ext = if cfg!(windows) { ".exe" } else { "" };
         let worker = dir.path().join(format!("aria-code-worker{ext}"));
-        let native = dir.path().join(format!("aria-runtime{ext}"));
+        let native = dir.path().join(format!("aria-native{ext}"));
         std::fs::write(&worker, b"").unwrap();
         let w = worker.as_os_str();
-        // Without the Go runtime beside it, the worker stays.
+        // Without aria-native beside it, the worker stays.
         assert_eq!(engine(w, "app", false), w);
         std::fs::write(&native, b"").unwrap();
         for mode in ["app", "stream", "bridge"] {
@@ -198,7 +175,7 @@ mod engine_tests {
         }
         assert_eq!(engine(w, "cli", false), w);
         assert_eq!(engine(w, "app", true), w, "ARIA_ENGINE=python");
-        // A plain interpreter keeps the Python engine without a Go runtime beside the frontend.
+        // A plain interpreter keeps the Python engine without aria-native beside the frontend.
         assert_eq!(
             engine_beside(OsStr::new("python3"), "app", false, None),
             OsStr::new("python3")
@@ -206,7 +183,7 @@ mod engine_tests {
     }
 
     #[test]
-    fn a_platform_wheel_runs_the_go_engine_beside_the_frontend() {
+    fn a_platform_wheel_runs_aria_native_beside_the_frontend() {
         let bin = tempfile::tempdir().unwrap();
         let ext = if cfg!(windows) { ".exe" } else { "" };
         let python = OsStr::new("/usr/bin/python3");
@@ -214,7 +191,7 @@ mod engine_tests {
             engine_beside(python, "app", false, Some(bin.path())),
             python
         );
-        let native = bin.path().join(format!("aria-runtime{ext}"));
+        let native = bin.path().join(format!("aria-native{ext}"));
         std::fs::write(&native, b"").unwrap();
         for mode in ["app", "stream", "bridge"] {
             assert_eq!(

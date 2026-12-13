@@ -62,13 +62,13 @@ function runNativeCommand(prompt) {
 }
 
 function runVerify() {
-  const bin = getConfiguredCommand('runtimeBinary', 'aria-runtime');
+  const bin = getConfiguredCommand('runtimeBinary', 'aria-native');
   return runFile(bin, ['verify', '--json'], 180000);
 }
 
 async function binaryStatus() {
   const native = getConfiguredCommand('nativeBinary', 'aria-native');
-  const runtime = getConfiguredCommand('runtimeBinary', 'aria-runtime');
+  const runtime = getConfiguredCommand('runtimeBinary', 'aria-native');
   const probe = async (command, args) => {
     try {
       await runFile(command, args, 4000);
@@ -79,7 +79,7 @@ async function binaryStatus() {
   };
   const [nativeOk, runtimeOk] = await Promise.all([
     probe(native, ['--version']),
-    probe(runtime, ['version']),
+    probe(runtime, ['--version']),
   ]);
   return { nativeOk, runtimeOk };
 }
