@@ -281,6 +281,12 @@ enum Mode {
     Daemon(String),
     Backtest(PathBuf),
     Contract,
+    Verify {
+        root: Option<PathBuf>,
+        file: Option<String>,
+        no_checks: bool,
+    },
+    Delivery,
     Proxy {
         listen: Option<String>,
         upstream: Option<String>,
@@ -510,6 +516,31 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("Unexpected render argument".into());
                 }
                 break Mode::Render(jsonl);
+            }
+            Some("verify") => {
+                let mut root: Option<PathBuf> = None;
+                let mut file: Option<String> = None;
+                let mut no_checks = false;
+                let usage = "Usage: verify [--root DIR] [--file PATH] [--no-checks]";
+                while let Some(arg) = args.next() {
+                    match arg.to_str() {
+                        Some("--root") => root = Some(PathBuf::from(utf8(args.next(), usage)?)),
+                        Some("--file") => file = Some(utf8(args.next(), usage)?),
+                        Some("--no-checks") => no_checks = true,
+                        _ => return Err(usage.into()),
+                    }
+                }
+                break Mode::Verify {
+                    root,
+                    file,
+                    no_checks,
+                };
+            }
+            Some("delivery") => {
+                if args.next().is_some() {
+                    return Err("Usage: delivery < REQUEST.json".into());
+                }
+                break Mode::Delivery;
             }
             Some("backtest") => {
                 let first = args.next().and_then(|v| v.into_string().ok());
@@ -2126,6 +2157,62 @@ fn run(options: Options) -> Result<i32, String> {
             println!("{out}");
             Ok(0)
         }
+        Mode::Verify {
+            root,
+            file,
+            no_checks,
+        } => {
+            let target_root = root.unwrap_or_else(|| options.workspace.clone());
+            let files: Vec<String> = file.into_iter().collect();
+            let payload = if no_checks {
+                json!({
+                    "ok": true,
+                    "plan": verify::plan_verification(&target_root, &files)
+                })
+            } else {
+                let args = if files.is_empty() {
+                    json!({})
+                } else {
+                    json!({ "paths": files })
+                };
+                engine::tools::execute_tool(&target_root, "verify_changes", &args, false)
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
+            Ok(
+                if payload.get("ok").and_then(Value::as_bool) == Some(false) {
+                    1
+                } else {
+                    0
+                },
+            )
+        }
+        Mode::Delivery => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(4 * 1_048_576 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("delivery request: {e}"))?;
+            if raw.len() > 4 * 1_048_576 {
+                return Err("delivery request exceeds 4 MiB".into());
+            }
+            let req: Value =
+                serde_json::from_str(&raw).map_err(|e| format!("Invalid delivery JSON: {e}"))?;
+            let report = req.get("report").cloned().unwrap_or_else(|| req.clone());
+            let text = aria_graph::delivery::render_delivery_report(&report);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "text": text,
+                    "report": report,
+                }))
+                .unwrap_or_default()
+            );
+            Ok(0)
+        }
         Mode::Proxy {
             listen,
             upstream,
@@ -3207,5 +3294,31 @@ mod tests {
             Mode::Contract
         ));
         assert!(options(&["contract", "extra"]).is_err());
+    }
+
+    #[test]
+    fn verify_and_delivery_subcommands_parse() {
+        assert!(matches!(
+            options(&[
+                "verify",
+                "--root",
+                ".",
+                "--file",
+                "src/lib.rs",
+                "--no-checks"
+            ])
+            .unwrap()
+            .mode,
+            Mode::Verify {
+                root: Some(_),
+                file: Some(_),
+                no_checks: true
+            }
+        ));
+        assert!(matches!(
+            options(&["delivery"]).unwrap().mode,
+            Mode::Delivery
+        ));
+        assert!(options(&["delivery", "extra"]).is_err());
     }
 }
