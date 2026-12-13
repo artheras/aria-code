@@ -52,6 +52,39 @@ fn runtime_in(dir: &Path) -> Option<std::ffi::OsString> {
     native.is_file().then(|| native.into_os_string())
 }
 
+fn native_rust_in(dir: &Path) -> Option<std::ffi::OsString> {
+    let native = dir.join(if cfg!(windows) {
+        "aria-native.exe"
+    } else {
+        "aria-native"
+    });
+    native.is_file().then(|| native.into_os_string())
+}
+
+pub fn engine_with_preference(
+    python: &OsStr,
+    mode: &str,
+    prefer_python: bool,
+    prefer_rust: bool,
+    launcher_dir: Option<&Path>,
+) -> std::ffi::OsString {
+    if prefer_python || mode == "cli" {
+        return python.to_os_string();
+    }
+    if prefer_rust {
+        let worker = Path::new(python);
+        if worker.file_stem().is_some_and(|s| s == "aria-code-worker") {
+            if let Some(found) = worker.parent().and_then(native_rust_in) {
+                return found;
+            }
+        }
+        if let Some(found) = launcher_dir.and_then(native_rust_in) {
+            return found;
+        }
+    }
+    engine_beside(python, mode, prefer_python, launcher_dir)
+}
+
 fn engine_beside(
     python: &OsStr,
     mode: &str,
@@ -75,7 +108,19 @@ fn engine_beside(
 
 pub fn command(python: &OsStr, mode: &str) -> Command {
     let prefer_python = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("python"));
-    let chosen = engine(python, mode, prefer_python);
+    let prefer_rust = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("rust"));
+    let launcher = env::current_exe().and_then(|exe| exe.canonicalize()).ok();
+    let chosen = if prefer_rust {
+        engine_with_preference(
+            python,
+            mode,
+            prefer_python,
+            true,
+            launcher.as_deref().and_then(Path::parent),
+        )
+    } else {
+        engine(python, mode, prefer_python)
+    };
     let python = chosen.as_os_str();
     let mut cmd = Command::new(python);
     if is_native(python) {
@@ -115,7 +160,7 @@ pub fn command(python: &OsStr, mode: &str) -> Command {
 pub fn is_native(executable: &OsStr) -> bool {
     Path::new(executable)
         .file_stem()
-        .is_some_and(|s| s == "aria-runtime")
+        .is_some_and(|s| s == "aria-runtime" || s == "aria-native")
 }
 
 #[cfg(test)]
@@ -186,6 +231,24 @@ mod engine_tests {
             engine_beside(python, "app", true, Some(bin.path())),
             python,
             "ARIA_ENGINE=python"
+        );
+    }
+
+    #[test]
+    fn aria_engine_rust_prefers_aria_native_for_engine_modes() {
+        let bin = tempfile::tempdir().unwrap();
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        let rust_bin = bin.path().join(format!("aria-native{ext}"));
+        std::fs::write(&rust_bin, b"").unwrap();
+        let python = OsStr::new("/usr/bin/python3");
+        for mode in ["app", "stream", "bridge"] {
+            let chosen = super::engine_with_preference(python, mode, false, true, Some(bin.path()));
+            assert_eq!(chosen, rust_bin.as_os_str(), "{mode}");
+            assert!(super::is_native(&chosen));
+        }
+        assert_eq!(
+            super::engine_with_preference(python, "cli", false, true, Some(bin.path())),
+            python
         );
     }
 }

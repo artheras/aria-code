@@ -529,11 +529,10 @@ fn check_go_runtime(workspace: &Path) -> DoctorCheck {
     }
     DoctorCheck {
         name: "go_runtime".into(),
-        status: CheckStatus::Warn,
-        detail: "aria-runtime not found on ARIA_RUNTIME, workspace, or PATH".into(),
-        suggestion:
-            "Build Go runtime (`cd go/runtime && go build -o aria-runtime .`) or set ARIA_RUNTIME"
-                .into(),
+        status: CheckStatus::Ok,
+        detail: "optional legacy aria-runtime not installed (aria-native handles native modes)"
+            .into(),
+        suggestion: String::new(),
     }
 }
 
