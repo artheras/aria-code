@@ -17,6 +17,40 @@ const MAX_COLS: usize = 513;
 const MAX_CELLS: usize = 2_000_000;
 const MAX_REPLY: usize = 512 * 1024;
 
+pub fn aggregate_data_file(path: &std::path::Path, args: &Value) -> Result<Value, String> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(
+        ext.as_str(),
+        "csv" | "tsv" | "txt" | "jsonl" | "xlsx" | "xlsm"
+    ) {
+        return Err(format!("unsupported tabular format '.{ext}'"));
+    }
+    let meta_len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if meta_len > MAX_BYTES {
+        return Err("tabular input exceeds 32 MiB".into());
+    }
+    let mut meta = serde_json::Map::new();
+    meta.insert("op".into(), Value::String("aggregate_data".into()));
+    meta.insert("format".into(), Value::String(ext));
+    if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+        meta.insert("name".into(), Value::String(name.to_string()));
+    }
+    for key in ["group_by", "metric", "function", "top_n", "sheet"] {
+        if let Some(v) = args.get(key) {
+            meta.insert(key.into(), v.clone());
+        }
+    }
+    let mut header = serde_json::to_vec(&Value::Object(meta)).map_err(|e| e.to_string())?;
+    header.push(b'\n');
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let chained = std::io::BufReader::new(std::io::Read::chain(std::io::Cursor::new(header), file));
+    request(chained)
+}
+
 pub fn run_host(input: impl BufRead, mut output: impl Write) -> Result<(), String> {
     let reply = match request(input) {
         Ok(data) => json!({"ok": true, "result": data}),

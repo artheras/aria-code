@@ -1820,6 +1820,25 @@ pub fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "aggregate_data",
+                "description": "Perform streaming group-by aggregation (sum, avg, count, min, max) on CSV, TSV, JSONL, or XLSX datasets.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Path to dataset file" },
+                        "group_by": { "type": "string", "description": "Column name to group by" },
+                        "metric": { "type": "string", "description": "Optional numeric column to aggregate" },
+                        "function": { "type": "string", "enum": ["count", "sum", "avg", "min", "max"] },
+                        "top_n": { "type": "integer", "description": "Maximum groups to return (default 20)" },
+                        "sheet": { "type": "string", "description": "Optional Excel worksheet name" }
+                    },
+                    "required": ["path", "group_by"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "export_xlsx",
                 "description": "Build a styled Excel (.xlsx) workbook with live formulas (=SUM, =NPV), Wall Street color coding, currency/percent formats, frozen headers, and optional Audit_Provenance sheet.",
                 "parameters": {
@@ -2812,6 +2831,11 @@ fn execute_tool_with_xlsx_write_mode(
             resolve_read_path(workspace, rel).and_then(|path| {
                 super::data_inspect::inspect_data(workspace, &path, max_rows, head)
             })
+        }
+        "aggregate_data" => {
+            let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            resolve_read_path(workspace, rel)
+                .and_then(|path| super::tabular_tool::aggregate_data_file(&path, args))
         }
         "export_xlsx" => {
             execute_office_export(workspace, "xlsx", args, allow_write, xlsx_write_mode)

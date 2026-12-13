@@ -43,6 +43,7 @@ fn is_read_only_tool(name: &str) -> bool {
             | "wacc_valuation"
             | "peer_comps"
             | "inspect_data"
+            | "aggregate_data"
     )
 }
 
@@ -1225,6 +1226,7 @@ mod tests {
             "wacc_valuation",
             "peer_comps",
             "inspect_data",
+            "aggregate_data",
         ] {
             let entry = tools
                 .iter()
@@ -1242,7 +1244,8 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"risk_policy_check\",\"arguments\":{\"target_weight\":0.10,\"leverage\":1.0,\"drawdown_pct\":0.02,\"cash_reserve_pct\":0.20}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"solve_spatial_constraints\",\"arguments\":{\"operation\":\"inverse_kinematics_2d\",\"l1\":1.0,\"l2\":1.0,\"target\":[1.0,1.0]}}}\n",
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"price_option\",\"arguments\":{\"s\":100.0,\"k\":100.0,\"t\":1.0,\"r\":0.05,\"sigma\":0.2,\"is_call\":true}}}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"inspect_data\",\"arguments\":{\"path\":\"sales.csv\",\"head\":2}}}\n"
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"inspect_data\",\"arguments\":{\"path\":\"sales.csv\",\"head\":2}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"aggregate_data\",\"arguments\":{\"path\":\"sales.csv\",\"group_by\":\"region\",\"metric\":\"amount\",\"function\":\"sum\"}}}\n"
         );
         let mut out = Vec::new();
         serve_stdio_with_io(Cursor::new(input), &mut out, dir.path(), false).unwrap();
@@ -1251,7 +1254,7 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 5);
         for line in &lines {
             assert_eq!(line["result"]["isError"], false, "unexpected error: {line}");
         }
