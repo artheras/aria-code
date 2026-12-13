@@ -279,6 +279,8 @@ enum Mode {
     App(engine::app_mode::AppOptions),
     Providers,
     Daemon(String),
+    Backtest(PathBuf),
+    Contract,
     Proxy {
         listen: Option<String>,
         upstream: Option<String>,
@@ -508,6 +510,21 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("Unexpected render argument".into());
                 }
                 break Mode::Render(jsonl);
+            }
+            Some("backtest") => {
+                let first = args.next().and_then(|v| v.into_string().ok());
+                let second = args.next().and_then(|v| v.into_string().ok());
+                if first.as_deref() != Some("--input") || second.is_none() || args.next().is_some()
+                {
+                    return Err("Usage: backtest --input data.json".into());
+                }
+                break Mode::Backtest(PathBuf::from(second.unwrap_or_default()));
+            }
+            Some("contract") => {
+                if args.next().is_some() {
+                    return Err("Usage: contract < REQUEST.json".into());
+                }
+                break Mode::Contract;
             }
             Some("providers") => {
                 for arg in args {
@@ -2083,6 +2100,32 @@ fn run(options: Options) -> Result<i32, String> {
             println!("{msg}");
             Ok(0)
         }
+        Mode::Backtest(input_path) => {
+            let quant_bin = engine::quant_tools::find_quant_binary().ok_or_else(|| {
+                "aria-quant binary not found; set ARIA_QUANT_BINARY or install aria-quant in PATH"
+                    .to_string()
+            })?;
+            let status = std::process::Command::new(&quant_bin)
+                .arg("strategy-backtest-file")
+                .arg("--input")
+                .arg(&input_path)
+                .status()
+                .map_err(|e| format!("Failed launching aria-quant: {e}"))?;
+            Ok(status.code().unwrap_or(1))
+        }
+        Mode::Contract => {
+            let mut raw = String::new();
+            std::io::stdin()
+                .take(1_048_576 + 1)
+                .read_to_string(&mut raw)
+                .map_err(|e| format!("contract request: {e}"))?;
+            if raw.len() > 1_048_576 {
+                return Err("contract request exceeds 1 MiB".into());
+            }
+            let out = contract::handle_contract_check_cli(&raw)?;
+            println!("{out}");
+            Ok(0)
+        }
         Mode::Proxy {
             listen,
             upstream,
@@ -3150,5 +3193,19 @@ mod tests {
             options(&["daemon", "status"]).unwrap().mode,
             Mode::Daemon(ref arg) if arg == "status"
         ));
+    }
+
+    #[test]
+    fn backtest_and_contract_subcommands_parse() {
+        assert!(matches!(
+            options(&["backtest", "--input", "data.json"]).unwrap().mode,
+            Mode::Backtest(ref p) if p == &PathBuf::from("data.json")
+        ));
+        assert!(options(&["backtest", "data.json"]).is_err());
+        assert!(matches!(
+            options(&["contract"]).unwrap().mode,
+            Mode::Contract
+        ));
+        assert!(options(&["contract", "extra"]).is_err());
     }
 }
