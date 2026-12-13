@@ -8,7 +8,7 @@
 # the Go relay (deploy/Dockerfile.relay) and needs no inbound port.
 
 # Saved session conversion and the bot engine are built from the Rust workspace.
-FROM rust:1.88-bookworm AS native-engine
+FROM rust:1-bookworm AS native-engine
 WORKDIR /src/rust
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/cli ./cli

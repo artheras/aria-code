@@ -10,7 +10,7 @@ RUN go mod download
 COPY go/relay/*.go ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /aria-relay .
 
-FROM rust:1.88-bookworm AS native-cli
+FROM rust:1-bookworm AS native-cli
 WORKDIR /src/rust
 COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/cli ./cli
