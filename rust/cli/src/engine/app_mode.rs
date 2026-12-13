@@ -1,13 +1,15 @@
 //! Headless interactive `app` JSONL protocol server (`protocol: 1`).
 //!
 //! Aligns with `go/runtime/server.go` (`aria-runtime app`) so `aria-native`
-//! can serve line-delimited `turn.submit`, `turn.cancel`, `completion.request`,
-//! and `shutdown` requests over stdio.
+//! can serve line-delimited `turn.submit`, `turn.cancel`, `session.new`,
+//! `session.resume`, `completion.request`, and `shutdown` requests over stdio.
 
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{agent, cloud};
@@ -74,10 +76,13 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
     })
 }
 
-fn emit_event<W: Write>(out: &mut W, event: &Value) -> Result<(), String> {
+fn emit_event<W: Write>(out: &Mutex<&mut W>, event: &Value) -> Result<(), String> {
     let line = serde_json::to_string(event).map_err(|e| e.to_string())?;
-    writeln!(out, "{line}").map_err(|e| e.to_string())?;
-    out.flush().map_err(|e| e.to_string())
+    let mut guard = out
+        .lock()
+        .map_err(|_| "output mutex poisoned".to_string())?;
+    writeln!(*guard, "{line}").map_err(|e| e.to_string())?;
+    guard.flush().map_err(|e| e.to_string())
 }
 
 fn is_valid_turn_id(id: &str) -> bool {
@@ -88,7 +93,14 @@ fn is_valid_turn_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
-pub fn serve_app_with_io<R: Read, W: Write>(
+struct ActiveTurn<'scope> {
+    turn_id: String,
+    cancel: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
+    handle: std::thread::ScopedJoinHandle<'scope, ()>,
+}
+
+pub fn serve_app_with_io<R: Read, W: Write + Send>(
     workspace: &Path,
     opts: &AppOptions,
     reader: R,
@@ -116,9 +128,11 @@ pub fn serve_app_with_io<R: Read, W: Write>(
         .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
     let mut session_id = "native-app-session".to_string();
     let mut session_counter: u64 = 1;
+    let history: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let out_sync = Mutex::new(out);
 
     emit_event(
-        out,
+        &out_sync,
         &json!({
             "protocol": 1,
             "type": "session.ready",
@@ -129,105 +143,144 @@ pub fn serve_app_with_io<R: Read, W: Write>(
         }),
     )?;
 
-    let mut raw_line = String::new();
-    loop {
-        raw_line.clear();
-        let read_bytes = buf
-            .by_ref()
-            .take((MAX_MESSAGE_BYTES + 1) as u64)
-            .read_line(&mut raw_line)
-            .map_err(|e| format!("Failed reading app request: {e}"))?;
-        if read_bytes == 0 {
-            emit_event(out, &json!({ "protocol": 1, "type": "session.closed" }))?;
-            return Ok(0);
-        }
-        if raw_line.len() > MAX_MESSAGE_BYTES {
-            emit_event(
-                out,
-                &json!({
-                    "protocol": 1,
-                    "type": "protocol.error",
-                    "error": "request exceeds 1 MiB"
-                }),
-            )?;
-            continue;
-        }
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
-            emit_event(
-                out,
-                &json!({
-                    "protocol": 1,
-                    "type": "protocol.error",
-                    "error": "invalid protocol request"
-                }),
-            )?;
-            continue;
+    std::thread::scope(|scope| {
+        let mut active: Option<ActiveTurn<'_>> = None;
+        let mut raw_line = String::new();
+
+        let finish_active = |active: &mut Option<ActiveTurn<'_>>, cancel_first: bool| {
+            if let Some(turn) = active.take() {
+                if cancel_first {
+                    turn.cancel.store(true, Ordering::SeqCst);
+                }
+                let _ = turn.handle.join();
+            }
         };
-        if req.get("protocol").and_then(Value::as_i64) != Some(1) {
-            emit_event(
-                out,
-                &json!({
-                    "protocol": 1,
-                    "type": "protocol.error",
-                    "error": "invalid protocol request"
-                }),
-            )?;
-            continue;
-        }
-        let req_type = req.get("type").and_then(Value::as_str).unwrap_or("");
-        match req_type {
-            "shutdown" => {
-                emit_event(out, &json!({ "protocol": 1, "type": "session.closed" }))?;
+
+        loop {
+            if let Some(turn) = active.as_ref() {
+                if turn.done.load(Ordering::SeqCst) {
+                    finish_active(&mut active, false);
+                }
+            }
+
+            raw_line.clear();
+            let read_bytes = buf
+                .by_ref()
+                .take((MAX_MESSAGE_BYTES + 1) as u64)
+                .read_line(&mut raw_line)
+                .map_err(|e| format!("Failed reading app request: {e}"))?;
+            if read_bytes == 0 {
+                finish_active(&mut active, true);
+                emit_event(
+                    &out_sync,
+                    &json!({ "protocol": 1, "type": "session.closed" }),
+                )?;
                 return Ok(0);
             }
-            "turn.cancel" | "task.cancel" => {
+            if raw_line.len() > MAX_MESSAGE_BYTES {
                 emit_event(
-                    out,
+                    &out_sync,
                     &json!({
                         "protocol": 1,
                         "type": "protocol.error",
-                        "error": "unknown turn"
+                        "error": "request exceeds 1 MiB"
                     }),
                 )?;
+                continue;
             }
-            "session.new" => {
-                session_counter += 1;
-                session_id = format!("native-app-session-{session_counter}");
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(req) = serde_json::from_str::<Value>(trimmed) else {
                 emit_event(
-                    out,
+                    &out_sync,
                     &json!({
                         "protocol": 1,
-                        "type": "session.ready",
-                        "session_id": session_id,
-                        "runtime": "aria-native",
-                        "provider": provider_id,
-                        "model": model
+                        "type": "protocol.error",
+                        "error": "invalid protocol request"
                     }),
                 )?;
+                continue;
+            };
+            if req.get("protocol").and_then(Value::as_i64) != Some(1) {
+                emit_event(
+                    &out_sync,
+                    &json!({
+                        "protocol": 1,
+                        "type": "protocol.error",
+                        "error": "invalid protocol request"
+                    }),
+                )?;
+                continue;
             }
-            "session.resume" => {
-                let target_id = req
-                    .get("session_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if !is_valid_turn_id(target_id) {
+            if let Some(turn) = active.as_ref() {
+                if turn.done.load(Ordering::SeqCst) {
+                    finish_active(&mut active, false);
+                }
+            }
+
+            let req_type = req.get("type").and_then(Value::as_str).unwrap_or("");
+            match req_type {
+                "shutdown" => {
+                    finish_active(&mut active, true);
                     emit_event(
-                        out,
+                        &out_sync,
+                        &json!({ "protocol": 1, "type": "session.closed" }),
+                    )?;
+                    return Ok(0);
+                }
+                "turn.cancel" => {
+                    let req_turn_id = req.get("turn_id").and_then(Value::as_str).unwrap_or("");
+                    if let Some(turn) = active.as_ref().filter(|t| t.turn_id == req_turn_id) {
+                        turn.cancel.store(true, Ordering::SeqCst);
+                    } else {
+                        emit_event(
+                            &out_sync,
+                            &json!({
+                                "protocol": 1,
+                                "type": "protocol.error",
+                                "error": "unknown turn"
+                            }),
+                        )?;
+                    }
+                    continue;
+                }
+                "task.cancel" => {
+                    emit_event(
+                        &out_sync,
                         &json!({
                             "protocol": 1,
                             "type": "protocol.error",
-                            "error": "invalid session ID"
+                            "error": "unknown task"
                         }),
                     )?;
-                } else {
-                    session_id = target_id.to_string();
+                    continue;
+                }
+                _ => {}
+            }
+
+            if active.is_some() {
+                emit_event(
+                    &out_sync,
+                    &json!({
+                        "protocol": 1,
+                        "type": "protocol.error",
+                        "error": "a turn is already running"
+                    }),
+                )?;
+                continue;
+            }
+
+            match req_type {
+                "session.new" => {
+                    session_counter += 1;
+                    session_id = format!("native-app-session-{session_counter}");
+                    if let Ok(mut h) = history.lock() {
+                        h.clear();
+                    }
                     emit_event(
-                        out,
+                        &out_sync,
                         &json!({
                             "protocol": 1,
                             "type": "session.ready",
@@ -238,157 +291,271 @@ pub fn serve_app_with_io<R: Read, W: Write>(
                         }),
                     )?;
                 }
-            }
-            "completion.request" => {
-                let text = req.get("text").and_then(Value::as_str).unwrap_or("");
-                if text.len() <= MAX_TEXT_BYTES {
-                    emit_event(
-                        out,
-                        &json!({
-                            "protocol": 1,
-                            "type": "completion.result",
-                            "session_id": session_id,
-                            "text": text,
-                            "candidates": []
-                        }),
-                    )?;
+                "session.resume" => {
+                    let target_id = req
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if !is_valid_turn_id(target_id) {
+                        emit_event(
+                            &out_sync,
+                            &json!({
+                                "protocol": 1,
+                                "type": "protocol.error",
+                                "error": "invalid session ID"
+                            }),
+                        )?;
+                    } else {
+                        session_id = target_id.to_string();
+                        if let Ok(mut h) = history.lock() {
+                            h.clear();
+                        }
+                        emit_event(
+                            &out_sync,
+                            &json!({
+                                "protocol": 1,
+                                "type": "session.ready",
+                                "session_id": session_id,
+                                "runtime": "aria-native",
+                                "provider": provider_id,
+                                "model": model
+                            }),
+                        )?;
+                    }
                 }
-            }
-            "turn.submit" => {
-                let turn_id = req.get("turn_id").and_then(Value::as_str).unwrap_or("");
-                let text = req.get("text").and_then(Value::as_str).unwrap_or("");
-                if !is_valid_turn_id(turn_id)
-                    || text.trim().is_empty()
-                    || text.len() > MAX_TEXT_BYTES
-                {
+                "completion.request" => {
+                    let text = req.get("text").and_then(Value::as_str).unwrap_or("");
+                    if text.len() <= MAX_TEXT_BYTES {
+                        emit_event(
+                            &out_sync,
+                            &json!({
+                                "protocol": 1,
+                                "type": "completion.result",
+                                "session_id": session_id,
+                                "text": text,
+                                "candidates": []
+                            }),
+                        )?;
+                    }
+                }
+                "turn.submit" => {
+                    let turn_id = req
+                        .get("turn_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let text = req
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !is_valid_turn_id(&turn_id)
+                        || text.trim().is_empty()
+                        || text.len() > MAX_TEXT_BYTES
+                    {
+                        emit_event(
+                            &out_sync,
+                            &json!({
+                                "protocol": 1,
+                                "type": "protocol.error",
+                                "error": "invalid turn ID or text"
+                            }),
+                        )?;
+                        continue;
+                    }
+                    let cancel = Arc::new(AtomicBool::new(false));
+                    let done = Arc::new(AtomicBool::new(false));
+                    let cancel_worker = Arc::clone(&cancel);
+                    let done_worker = Arc::clone(&done);
+                    let history_worker = Arc::clone(&history);
+                    let out_ref = &out_sync;
+                    let provider_ref = provider_id.clone();
+                    let model_ref = model.clone();
+                    let url_ref = resolved_url.clone();
+                    let turn_id_worker = turn_id.clone();
+                    let allow_write = opts.allow_write;
+                    let local_only = opts.local;
+
+                    let handle = scope.spawn(move || {
+                        let _ = emit_event(
+                            out_ref,
+                            &json!({
+                                "protocol": 1,
+                                "type": "turn.started",
+                                "turn_id": turn_id_worker
+                            }),
+                        );
+                        let snapshot = history_worker.lock().map(|h| h.clone()).unwrap_or_default();
+                        let should_cancel = || cancel_worker.load(Ordering::SeqCst);
+                        let on_tool_start = |tool: &str, args: &Value| {
+                            let _ = emit_event(
+                                out_ref,
+                                &json!({
+                                    "protocol": 1,
+                                    "type": "tool.started",
+                                    "turn_id": turn_id_worker,
+                                    "tool": tool,
+                                    "arguments": args
+                                }),
+                            );
+                        };
+                        let on_tool = |tool: &str, args: &Value, result: &Value| {
+                            let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                            let _ = emit_event(
+                                out_ref,
+                                &json!({
+                                    "protocol": 1,
+                                    "type": "tool.completed",
+                                    "turn_id": turn_id_worker,
+                                    "tool": tool,
+                                    "arguments": args,
+                                    "success": ok,
+                                    "error": result.get("error").cloned().unwrap_or(Value::Null)
+                                }),
+                            );
+                        };
+
+                        let answer_res = if !local_only {
+                            if let Some(cloud_provider) =
+                                cloud::CloudProvider::from_id(&provider_ref)
+                            {
+                                match cloud_provider.resolve_api_key() {
+                                    Some(api_key) => {
+                                        agent::run_cloud_agent_with_history_cancelable(
+                                            cloud_provider,
+                                            &api_key,
+                                            &model_ref,
+                                            workspace,
+                                            &snapshot,
+                                            &text,
+                                            allow_write,
+                                            8,
+                                            Duration::from_secs(120),
+                                            should_cancel,
+                                            on_tool_start,
+                                            on_tool,
+                                        )
+                                    }
+                                    None => Err(format!(
+                                        "Missing API key for {} ({})",
+                                        cloud_provider.display_name(),
+                                        cloud_provider.api_key_env().join(" or ")
+                                    )),
+                                }
+                            } else {
+                                agent::run_native_agent_with_history_streaming_cancelable(
+                                    &url_ref,
+                                    &model_ref,
+                                    workspace,
+                                    &snapshot,
+                                    &text,
+                                    allow_write,
+                                    8,
+                                    Duration::from_secs(120),
+                                    should_cancel,
+                                    on_tool_start,
+                                    on_tool,
+                                    |delta| {
+                                        if !delta.is_empty() {
+                                            let _ = emit_event(
+                                                out_ref,
+                                                &json!({
+                                                    "protocol": 1,
+                                                    "type": "assistant.delta",
+                                                    "turn_id": turn_id_worker,
+                                                    "delta": delta
+                                                }),
+                                            );
+                                        }
+                                    },
+                                )
+                            }
+                        } else {
+                            agent::run_native_agent_with_history_streaming_cancelable(
+                                &url_ref,
+                                &model_ref,
+                                workspace,
+                                &snapshot,
+                                &text,
+                                allow_write,
+                                8,
+                                Duration::from_secs(120),
+                                should_cancel,
+                                on_tool_start,
+                                on_tool,
+                                |delta| {
+                                    if !delta.is_empty() {
+                                        let _ = emit_event(
+                                            out_ref,
+                                            &json!({
+                                                "protocol": 1,
+                                                "type": "assistant.delta",
+                                                "turn_id": turn_id_worker,
+                                                "delta": delta
+                                            }),
+                                        );
+                                    }
+                                },
+                            )
+                        };
+
+                        match answer_res {
+                            Ok(answer) => {
+                                if let Ok(mut h) = history_worker.lock() {
+                                    h.push(("user".to_string(), text));
+                                    h.push(("assistant".to_string(), answer));
+                                }
+                                let _ = emit_event(
+                                    out_ref,
+                                    &json!({
+                                        "protocol": 1,
+                                        "type": "turn.completed",
+                                        "turn_id": turn_id_worker,
+                                        "status": "ok"
+                                    }),
+                                );
+                            }
+                            Err(err) => {
+                                let status = if cancel_worker.load(Ordering::SeqCst) {
+                                    "cancelled"
+                                } else {
+                                    "failed"
+                                };
+                                let _ = emit_event(
+                                    out_ref,
+                                    &json!({
+                                        "protocol": 1,
+                                        "type": "turn.completed",
+                                        "turn_id": turn_id_worker,
+                                        "status": status,
+                                        "error": err
+                                    }),
+                                );
+                            }
+                        }
+                        done_worker.store(true, Ordering::SeqCst);
+                    });
+                    active = Some(ActiveTurn {
+                        turn_id,
+                        cancel,
+                        done,
+                        handle,
+                    });
+                }
+                _ => {
                     emit_event(
-                        out,
+                        &out_sync,
                         &json!({
                             "protocol": 1,
                             "type": "protocol.error",
-                            "error": "invalid turn ID or text"
+                            "error": "unknown application request"
                         }),
                     )?;
-                    continue;
                 }
-                emit_event(
-                    out,
-                    &json!({
-                        "protocol": 1,
-                        "type": "turn.started",
-                        "turn_id": turn_id
-                    }),
-                )?;
-                let out_cell = std::cell::RefCell::new(&mut *out);
-                let log_tool = |tool: &str, args: &Value, result: &Value| {
-                    let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
-                    if let Ok(mut w) = out_cell.try_borrow_mut() {
-                        let _ = emit_event(
-                            *w,
-                            &json!({
-                                "protocol": 1,
-                                "type": "tool.completed",
-                                "turn_id": turn_id,
-                                "tool": tool,
-                                "arguments": args,
-                                "success": ok,
-                                "error": result.get("error").cloned().unwrap_or(Value::Null)
-                            }),
-                        );
-                    }
-                };
-                let answer_res = if !opts.local {
-                    if let Some(cloud_provider) = cloud::CloudProvider::from_id(&provider_id) {
-                        match cloud_provider.resolve_api_key() {
-                            Some(api_key) => agent::run_cloud_agent(
-                                cloud_provider,
-                                &api_key,
-                                &model,
-                                workspace,
-                                text,
-                                opts.allow_write,
-                                8,
-                                Duration::from_secs(120),
-                                log_tool,
-                            ),
-                            None => Err(format!(
-                                "Missing API key for {} ({})",
-                                cloud_provider.display_name(),
-                                cloud_provider.api_key_env().join(" or ")
-                            )),
-                        }
-                    } else {
-                        agent::run_native_agent(
-                            &resolved_url,
-                            &model,
-                            workspace,
-                            text,
-                            opts.allow_write,
-                            8,
-                            Duration::from_secs(120),
-                            log_tool,
-                        )
-                    }
-                } else {
-                    agent::run_native_agent(
-                        &resolved_url,
-                        &model,
-                        workspace,
-                        text,
-                        opts.allow_write,
-                        8,
-                        Duration::from_secs(120),
-                        log_tool,
-                    )
-                };
-                let w = out_cell.into_inner();
-                match answer_res {
-                    Ok(answer) => {
-                        emit_event(
-                            w,
-                            &json!({
-                                "protocol": 1,
-                                "type": "assistant.delta",
-                                "turn_id": turn_id,
-                                "delta": answer
-                            }),
-                        )?;
-                        emit_event(
-                            w,
-                            &json!({
-                                "protocol": 1,
-                                "type": "turn.completed",
-                                "turn_id": turn_id,
-                                "status": "ok"
-                            }),
-                        )?;
-                    }
-                    Err(err) => {
-                        emit_event(
-                            w,
-                            &json!({
-                                "protocol": 1,
-                                "type": "turn.completed",
-                                "turn_id": turn_id,
-                                "status": "failed",
-                                "error": err
-                            }),
-                        )?;
-                    }
-                }
-            }
-            _ => {
-                emit_event(
-                    out,
-                    &json!({
-                        "protocol": 1,
-                        "type": "protocol.error",
-                        "error": "unknown application request"
-                    }),
-                )?;
             }
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -410,6 +577,7 @@ mod tests {
             "{\"protocol\":1,\"type\":\"session.new\"}\n",
             "{\"protocol\":1,\"type\":\"session.resume\",\"session_id\":\"saved-42\"}\n",
             "{\"protocol\":1,\"type\":\"turn.submit\",\"turn_id\":\"bad id!\",\"text\":\"hi\"}\n",
+            "{\"protocol\":1,\"type\":\"turn.cancel\",\"turn_id\":\"missing\"}\n",
             "{\"protocol\":1,\"type\":\"shutdown\"}\n"
         );
         let mut out = Vec::new();
@@ -427,7 +595,7 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(events.len(), 6);
+        assert_eq!(events.len(), 7);
         assert_eq!(events[0]["type"], "session.ready");
         assert_eq!(events[1]["type"], "completion.result");
         assert_eq!(events[2]["type"], "session.ready");
@@ -435,6 +603,8 @@ mod tests {
         assert_eq!(events[3]["type"], "session.ready");
         assert_eq!(events[3]["session_id"], "saved-42");
         assert_eq!(events[4]["type"], "protocol.error");
-        assert_eq!(events[5]["type"], "session.closed");
+        assert_eq!(events[5]["type"], "protocol.error");
+        assert_eq!(events[5]["error"], "unknown turn");
+        assert_eq!(events[6]["type"], "session.closed");
     }
 }

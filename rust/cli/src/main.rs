@@ -2102,7 +2102,7 @@ fn run(options: Options) -> Result<i32, String> {
             )
         }
         Mode::App(app_opts) => {
-            let mut stdout = std::io::stdout().lock();
+            let mut stdout = std::io::stdout();
             engine::app_mode::serve_app_with_io(
                 &options.workspace,
                 &app_opts,
