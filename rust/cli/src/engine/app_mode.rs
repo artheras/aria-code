@@ -114,7 +114,8 @@ pub fn serve_app_with_io<R: Read, W: Write>(
         .url
         .clone()
         .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
-    let session_id = "native-app-session";
+    let mut session_id = "native-app-session".to_string();
+    let mut session_counter: u64 = 1;
 
     emit_event(
         out,
@@ -192,6 +193,51 @@ pub fn serve_app_with_io<R: Read, W: Write>(
                         "error": "unknown turn"
                     }),
                 )?;
+            }
+            "session.new" => {
+                session_counter += 1;
+                session_id = format!("native-app-session-{session_counter}");
+                emit_event(
+                    out,
+                    &json!({
+                        "protocol": 1,
+                        "type": "session.ready",
+                        "session_id": session_id,
+                        "runtime": "aria-native",
+                        "provider": provider_id,
+                        "model": model
+                    }),
+                )?;
+            }
+            "session.resume" => {
+                let target_id = req
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !is_valid_turn_id(target_id) {
+                    emit_event(
+                        out,
+                        &json!({
+                            "protocol": 1,
+                            "type": "protocol.error",
+                            "error": "invalid session ID"
+                        }),
+                    )?;
+                } else {
+                    session_id = target_id.to_string();
+                    emit_event(
+                        out,
+                        &json!({
+                            "protocol": 1,
+                            "type": "session.ready",
+                            "session_id": session_id,
+                            "runtime": "aria-native",
+                            "provider": provider_id,
+                            "model": model
+                        }),
+                    )?;
+                }
             }
             "completion.request" => {
                 let text = req.get("text").and_then(Value::as_str).unwrap_or("");
@@ -361,6 +407,8 @@ mod tests {
         let input = concat!(
             "\n",
             "{\"protocol\":1,\"type\":\"completion.request\",\"text\":\"src/\"}\n",
+            "{\"protocol\":1,\"type\":\"session.new\"}\n",
+            "{\"protocol\":1,\"type\":\"session.resume\",\"session_id\":\"saved-42\"}\n",
             "{\"protocol\":1,\"type\":\"turn.submit\",\"turn_id\":\"bad id!\",\"text\":\"hi\"}\n",
             "{\"protocol\":1,\"type\":\"shutdown\"}\n"
         );
@@ -379,10 +427,14 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(events.len(), 4);
+        assert_eq!(events.len(), 6);
         assert_eq!(events[0]["type"], "session.ready");
         assert_eq!(events[1]["type"], "completion.result");
-        assert_eq!(events[2]["type"], "protocol.error");
-        assert_eq!(events[3]["type"], "session.closed");
+        assert_eq!(events[2]["type"], "session.ready");
+        assert_eq!(events[2]["session_id"], "native-app-session-2");
+        assert_eq!(events[3]["type"], "session.ready");
+        assert_eq!(events[3]["session_id"], "saved-42");
+        assert_eq!(events[4]["type"], "protocol.error");
+        assert_eq!(events[5]["type"], "session.closed");
     }
 }
