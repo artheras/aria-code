@@ -25,6 +25,9 @@ pub struct AppOptions {
     pub url: Option<String>,
     pub local: bool,
     pub allow_write: bool,
+    pub allow_tools: Vec<String>,
+    pub read_dirs: Vec<String>,
+    pub write_dirs: Vec<String>,
 }
 
 pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOptions, String> {
@@ -33,6 +36,9 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
     let mut url: Option<String> = None;
     let mut local = false;
     let mut allow_write = false;
+    let mut allow_tools = Vec::new();
+    let mut read_dirs = Vec::new();
+    let mut write_dirs = Vec::new();
 
     let mut iter = args.into_iter().collect::<Vec<_>>().into_iter();
     while let Some(raw) = iter.next() {
@@ -60,7 +66,15 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
             "--local" => local = true,
             "--dangerously-skip-permissions" => allow_write = true,
             "--quiet" | "--no-banner" | "--thinking" | "--resume-last" => {}
-            "--banner" | "--allow-tools" | "--read-dir" | "--add-dir" | "--resume" => {
+            "--allow-tools" => {
+                let raw = next_val(flag, inline, &mut iter)?;
+                for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    allow_tools.push(item.to_string());
+                }
+            }
+            "--read-dir" => read_dirs.push(next_val(flag, inline, &mut iter)?),
+            "--add-dir" => write_dirs.push(next_val(flag, inline, &mut iter)?),
+            "--banner" | "--resume" => {
                 let _ = next_val(flag, inline, &mut iter)?;
             }
             _ => return Err(format!("Unsupported app option: {flag}")),
@@ -73,6 +87,9 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
         url,
         local,
         allow_write,
+        allow_tools,
+        read_dirs,
+        write_dirs,
     })
 }
 
@@ -703,6 +720,116 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| e["type"] == "turn.completed" && e["turn_id"] == "t1" && e["status"] == "ok"));
+        assert_eq!(events.last().unwrap()["type"], "session.closed");
+    }
+
+    #[test]
+    fn app_mode_cancels_in_flight_turn_and_rejects_concurrent_submit() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (accepted_tx, accepted_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let _ = accepted_tx.send(());
+                let _ = release_rx.recv();
+                let body =
+                    "{\"message\":{\"role\":\"assistant\",\"content\":\"slow\"},\"done\":true}\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        struct ChannelReader {
+            rx: std::sync::mpsc::Receiver<Vec<u8>>,
+            buf: Vec<u8>,
+            pos: usize,
+        }
+        impl Read for ChannelReader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                while self.pos >= self.buf.len() {
+                    match self.rx.recv() {
+                        Ok(chunk) => {
+                            self.buf = chunk;
+                            self.pos = 0;
+                        }
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let n = out.len().min(self.buf.len() - self.pos);
+                out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        tx.send(
+            b"\n{\"protocol\":1,\"type\":\"turn.submit\",\"turn_id\":\"t-slow\",\"text\":\"Wait\"}\n"
+                .to_vec(),
+        )
+        .unwrap();
+
+        let driver = std::thread::spawn(move || {
+            accepted_rx.recv().unwrap();
+            tx.send(
+                b"{\"protocol\":1,\"type\":\"turn.submit\",\"turn_id\":\"t-dup\",\"text\":\"Dup\"}\n"
+                    .to_vec(),
+            )
+            .unwrap();
+            tx.send(b"{\"protocol\":1,\"type\":\"turn.cancel\",\"turn_id\":\"t-slow\"}\n".to_vec())
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = release_tx.send(());
+            std::thread::sleep(Duration::from_millis(20));
+            tx.send(b"{\"protocol\":1,\"type\":\"shutdown\"}\n".to_vec())
+                .unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let opts = parse_app_args(vec![
+            OsString::from("--local"),
+            OsString::from("--model=qwen3:8b"),
+            OsString::from(format!("--url=http://{addr}")),
+        ])
+        .unwrap();
+        let mut out = Vec::new();
+        let code = serve_app_with_io(
+            dir.path(),
+            &opts,
+            ChannelReader {
+                rx,
+                buf: Vec::new(),
+                pos: 0,
+            },
+            &mut out,
+            true,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        driver.join().unwrap();
+        server.join().unwrap();
+
+        let events: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(events
+            .iter()
+            .any(|e| e["type"] == "protocol.error" && e["error"] == "a turn is already running"));
+        assert!(events.iter().any(|e| {
+            e["type"] == "turn.completed" && e["turn_id"] == "t-slow" && e["status"] == "cancelled"
+        }));
         assert_eq!(events.last().unwrap()["type"], "session.closed");
     }
 }

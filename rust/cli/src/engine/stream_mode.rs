@@ -22,6 +22,9 @@ pub struct StreamOptions {
     pub url: Option<String>,
     pub local: bool,
     pub allow_write: bool,
+    pub allow_tools: Vec<String>,
+    pub read_dirs: Vec<String>,
+    pub write_dirs: Vec<String>,
 }
 
 pub fn parse_stream_args(
@@ -34,6 +37,9 @@ pub fn parse_stream_args(
     let mut url: Option<String> = None;
     let mut local = false;
     let mut allow_write = false;
+    let mut allow_tools = Vec::new();
+    let mut read_dirs = Vec::new();
+    let mut write_dirs = Vec::new();
 
     let mut iter = args.into_iter().collect::<Vec<_>>().into_iter();
     while let Some(raw) = iter.next() {
@@ -63,7 +69,15 @@ pub fn parse_stream_args(
             "--local" => local = true,
             "--dangerously-skip-permissions" => allow_write = true,
             "--quiet" | "--no-banner" | "--thinking" | "--resume-last" => {}
-            "--banner" | "--allow-tools" | "--read-dir" | "--add-dir" | "--resume" => {
+            "--allow-tools" => {
+                let raw = next_val(flag, inline, &mut iter)?;
+                for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    allow_tools.push(item.to_string());
+                }
+            }
+            "--read-dir" => read_dirs.push(next_val(flag, inline, &mut iter)?),
+            "--add-dir" => write_dirs.push(next_val(flag, inline, &mut iter)?),
+            "--banner" | "--resume" => {
                 let _ = next_val(flag, inline, &mut iter)?;
             }
             _ => {
@@ -85,6 +99,9 @@ pub fn parse_stream_args(
         url,
         local,
         allow_write,
+        allow_tools,
+        read_dirs,
+        write_dirs,
     })
 }
 
@@ -265,6 +282,9 @@ mod tests {
             OsString::from("--no-banner"),
             OsString::from("--local"),
             OsString::from("--model=qwen3:8b"),
+            OsString::from("--allow-tools=read_file,search_code"),
+            OsString::from("--read-dir=./docs"),
+            OsString::from("--add-dir=./out"),
             OsString::from("--prompt=Summarize repo"),
         ])
         .unwrap();
@@ -272,6 +292,9 @@ mod tests {
         assert_eq!(parsed.model.as_deref(), Some("qwen3:8b"));
         assert!(parsed.local);
         assert!(!parsed.allow_write);
+        assert_eq!(parsed.allow_tools, vec!["read_file", "search_code"]);
+        assert_eq!(parsed.read_dirs, vec!["./docs"]);
+        assert_eq!(parsed.write_dirs, vec!["./out"]);
 
         assert!(parse_stream_args(vec![
             OsString::from("--format=text"),
