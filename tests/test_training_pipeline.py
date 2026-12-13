@@ -15,6 +15,11 @@ from pathlib import Path
 import pytest
 
 from aria_code.training.compare import bootstrap_ci, compare, sign_test
+from aria_code.training.preference_pairs import (
+    build_eval_pairs,
+    build_routing_pairs,
+    main as preference_pairs_main,
+)
 from aria_code.training.sft_dataset import build, load_trajectories, split_of, to_example
 
 
@@ -170,3 +175,61 @@ def test_statistics_helpers():
     assert sign_test(10, 0) == pytest.approx(2 / 1024)
     lo, hi = bootstrap_ci([0.0] * 10)
     assert lo == hi == 0.0
+
+
+# --- preference_pairs ----------------------------------------------------------
+
+
+def test_routing_preference_pairs_enforce_split_privacy_and_caps():
+    positives = [
+        {"split": "train", "request": "Fix login bug", "tools": [{"tool": "read_file"}, {"tool": "edit_file"}],
+         "outcome": "success"},
+        {"split": "test", "request": "Holdout request", "tools": [{"tool": "read_file"}], "outcome": "success"},
+        {"split": "train", "request": "Secret sk-1234567890abcdef1234", "tools": [{"tool": "read_file"}],
+         "outcome": "success"},
+    ]
+    negatives = [
+        {"split": "train", "request": "fix login bug", "tools": [{"tool": "run_command"}], "outcome": "failure"},
+        {"split": "train", "request": "fix login bug", "tools": [{"tool": "read_file"}, {"tool": "edit_file"}],
+         "outcome": "failure"},
+        {"split": "train", "request": "fix login bug", "tools": [{"tool": "glob_files"}], "outcome": "failure"},
+        {"split": "validation", "request": "fix login bug", "tools": [{"tool": "grep_search"}], "outcome": "failure"},
+        {"split": "test", "request": "Holdout request", "tools": [{"tool": "run_command"}], "outcome": "failure"},
+    ]
+    res = build_routing_pairs(positives, negatives, max_pairs_per_key=1)
+    assert len(res["splits"]["train"]) == 1
+    assert len(res["splits"]["validation"]) == 0
+    pair = res["splits"]["train"][0]
+    assert pair["kind"] == "routing"
+    assert json.loads(pair["chosen"])["tools"] == ["read_file", "edit_file"]
+    assert json.loads(pair["rejected"])["tools"] == ["run_command"]
+    assert res["drops"]["holdout_or_unknown_split"] >= 2
+    assert res["drops"]["residual_secret"] == 1
+    assert res["drops"]["identical_tools"] == 1
+    assert res["drops"]["per_key_cap"] == 1
+
+
+def test_eval_preference_pairs_pair_pass_and_fail_and_skip_holdout(tmp_path):
+    suites = _suites(tmp_path)
+    _traj(tmp_path, "core", "fix-a", 1, "pass", response="Fixed cleanly.")
+    _traj(tmp_path, "core", "fix-a", 2, "fail", response="Still broken.")
+    _traj(tmp_path, "hard", "hard-x", 1, "pass", path_read="calc.py")
+    _traj(tmp_path, "hard", "hard-x", 2, "fail", path_read="calc.py")
+
+    res = build_eval_pairs(tmp_path / "traj", suites)
+    all_pairs = res["splits"]["train"] + res["splits"]["validation"]
+    assert len(all_pairs) == 1
+    assert all_pairs[0]["task_id"] == "fix-a"
+    assert all_pairs[0]["split"] == split_of("fix-a")
+    assert res["drops"]["locked holdout"] == 2
+
+    out = tmp_path / "pref_out"
+    rc = preference_pairs_main([
+        "--trajectories", str(tmp_path / "traj"),
+        "--suites", str(suites),
+        "--out", str(out),
+    ])
+    assert rc == 0
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["schema"] == "aria.preference_pairs.v1"
+    assert sum(manifest["pairs"].values()) == 1
