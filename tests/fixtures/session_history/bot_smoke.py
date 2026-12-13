@@ -13,35 +13,31 @@ def main():
         state, project = root / "state", root / "project"
         (state / "sessions").mkdir(parents=True)
         project.mkdir()
-        (state / "config.json").write_text(
-            json.dumps(
-                dict(
-                    local_provider="google",
-                    model="fixture",
-                    api_key="fixture-only",
-                    use_vertexai=False,
-                    network_enabled=False,
-                )
-            ),
-            encoding="utf-8",
-        )
         messages = [dict(role="user", content="legacy bot history")]
         path = state / "sessions/saved.json"
         path.write_text(json.dumps(dict(id="saved", messages=messages, metadata={})), encoding="utf-8")
         env = {key: value for key, value in os.environ.items() if key != "ARIA_NATIVE_BINARY"}
         env["ARIA_HOME"] = str(state)
-        # Resume with the image's Rust engine without writing into the project directory.
-        for mode in ("legacy", "provider-cache"):
-            result = subprocess.run(
-                ["aria-native", "app", "--resume=saved"], cwd=project, env=env,
-                input=json.dumps(dict(protocol=1, type="shutdown")) + "\n",
-                capture_output=True, text=True, encoding="utf-8", timeout=20,
-            )
-            assert result.returncode == 0, mode + ": " + result.stderr + result.stdout
-            assert "session.ready" in result.stdout, mode + ": " + result.stdout
-            saved = json.loads(path.read_text(encoding="utf-8"))
-            assert saved["messages"] == messages
-            assert not list(project.iterdir())
+        # CI starts this host in a network-disabled, capability-dropped container.
+        # Once contained, acknowledge the host barrier before relaying JSONL.
+        requests = (
+            dict(protocol=1, type="session.resume", session_id="saved"),
+            dict(protocol=1, type="shutdown"),
+        )
+        result = subprocess.run(
+            ["aria-native", "app", "--local", "--provider=ollama", "--model=fixture"],
+            cwd=project, env=env, input="\n" + "".join(json.dumps(req) + "\n" for req in requests),
+            capture_output=True, text=True, encoding="utf-8", timeout=20,
+        )
+        assert result.returncode == 0, result.stderr + result.stdout
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        assert [event["type"] for event in events] == ["session.ready", "session.ready", "session.closed"], events
+        restored = events[1]
+        assert restored["runtime"] == "aria-native", restored
+        assert restored["session_id"] == "saved", restored
+        assert restored["restored_messages"] == len(messages), restored
+        assert json.loads(path.read_text(encoding="utf-8"))["messages"] == messages
+        assert not list(project.iterdir())
         imported = subprocess.run(
             ["aria-session-history"],
             input=json.dumps(dict(schema_version=3, external_body=json.dumps(dict(

@@ -5,20 +5,37 @@ import type { IndexedElement } from "./session.js";
  * selectors (`host >> inner`) for visible interactive elements.
  */
 export const EXTRACT_ELEMENTS_SCRIPT = `(() => {
-  const INTERACTIVE = 'a, button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="combobox"], [contenteditable="true"]';
+  const INTERACTIVE = 'a, button, input, textarea, select, summary, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="combobox"], [contenteditable="true"]';
   const out = [];
 
+  // Unlabelled controls (including disclosure <summary>) often have
+  // identical :nth-of-type() values in different cards. Anchor the full
+  // selector to a unique ancestor within this document or shadow root.
   function localSelector(el) {
-    if (el.id) return '#' + CSS.escape(el.id);
-    if (el.getAttribute('data-testid')) {
-      return '[data-testid="' + el.getAttribute('data-testid').replace(/"/g, '\\\\"') + '"]';
+    const root = el.getRootNode();
+    const unique = (sel) => root.querySelectorAll(sel).length === 1;
+    const path = [];
+    for (let item = el; item; item = item.parentElement) {
+      const anchor = item.id ? '#' + CSS.escape(item.id) : '';
+      if (anchor && unique(anchor)) return [anchor, ...path].join(' > ');
+      const tag = CSS.escape(item.localName);
+      const parent = item.parentElement || root;
+      const peers = Array.from(parent.children || []).filter(c => c.localName === item.localName);
+      const nth = peers.indexOf(item) + 1;
+      path.unshift(nth > 0 ? tag + ':nth-of-type(' + nth + ')' : tag);
+      const selector = path.join(' > ');
+      if (unique(selector)) return selector;
     }
-    if (el.getAttribute('name')) {
-      return el.tagName.toLowerCase() + '[name="' + el.getAttribute('name').replace(/"/g, '\\\\"') + '"]';
+    return null;
+  }
+
+  function insideClosedDisclosure(el) {
+    for (let details = el.closest('details:not([open])'); details;
+         details = details.parentElement?.closest('details:not([open])')) {
+      const summary = Array.from(details.children).find(child => child.localName === 'summary');
+      if (!summary || !summary.contains(el)) return true;
     }
-    const siblings = Array.from(el.parentElement ? el.parentElement.children : []).filter(c => c.tagName === el.tagName);
-    const idx = siblings.indexOf(el) + 1;
-    return el.tagName.toLowerCase() + ':nth-of-type(' + idx + ')';
+    return false;
   }
 
   function walk(root, prefix, inShadow) {
@@ -27,18 +44,20 @@ export const EXTRACT_ELEMENTS_SCRIPT = `(() => {
     for (const el of all) {
       if (out.length >= 80) break;
       if (el.matches && el.matches(INTERACTIVE)) {
+        if (el.closest('[inert], [aria-hidden="true"]') || insideClosedDisclosure(el)) continue;
         const style = window.getComputedStyle(el);
         if (style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0') {
           const r = el.getBoundingClientRect();
           if (r.width >= 2 && r.height >= 2 && r.bottom >= 0 && r.top <= window.innerHeight && r.right >= 0 && r.left <= window.innerWidth) {
             const seg = localSelector(el);
+            if (!seg) continue;
             const selector = prefix ? (prefix + ' >> ' + seg) : seg;
             const label = (
               el.getAttribute('aria-label') ||
-              el.innerText ||
+              Array.from(el.labels || []).map(label => label.innerText).join(' ').trim() ||
+              (el.matches('input, textarea, select, [contenteditable]') ? '' : el.innerText) ||
               el.getAttribute('placeholder') ||
               el.getAttribute('title') ||
-              el.value ||
               ''
             ).trim().replace(/\\s+/g, ' ').slice(0, 120);
             out.push({

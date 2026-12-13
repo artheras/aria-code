@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import {
   approvalBackendLabel,
   type ApprovalMode,
@@ -41,10 +42,12 @@ export interface LocatorLike {
   press(key: string): Promise<void>;
   hover(): Promise<void>;
   selectOption(opt: { value?: string; label?: string }): Promise<unknown>;
+  evaluate?<R, A>(fn: (element: Element, arg: A) => R, arg: A, options?: { timeout: number }): Promise<R>;
   setInputFiles?(files: string | string[]): Promise<void>;
   dragTo?(target: LocatorLike): Promise<void>;
   ariaSnapshot?(): Promise<string>;
   first?: LocatorLike;
+  filter?(options: { visible: true }): LocatorLike;
   waitFor?(opts: { state: "visible"; timeout: number }): Promise<void>;
 }
 
@@ -52,6 +55,7 @@ export interface FrameLike {
   url(): string;
   evaluate<T = unknown>(fn: string | ((arg?: unknown) => T), arg?: unknown): Promise<T>;
   locator(selector: string): LocatorLike;
+  getByText?(text: string, options: { exact: true }): LocatorLike;
 }
 
 export interface PageLike extends FrameLike {
@@ -66,6 +70,7 @@ export interface PageLike extends FrameLike {
   frames?(): FrameLike[];
   close?(): Promise<void>;
   isClosed?(): boolean;
+  video?(): { path(): Promise<string> } | null;
 }
 
 export interface IndexedElement {
@@ -129,6 +134,9 @@ const SUPPORTED_KEYS = new Set([
   "Meta+z",
 ]);
 
+const FILL_SETTLE_MS = 100;
+type ActionCheck = { state: "verified" | "unconfirmed" | "dispatched"; reason: string };
+
 const MAX_RECORDING_FRAMES = 40;
 const MAX_DOWNLOAD_RECORDS = 50;
 const TIERED_BUDGET_LIMIT = 20;
@@ -157,6 +165,13 @@ export class BrowserSession {
   private context: { close(): Promise<void>; pages(): PageLike[] } | null = null;
   private profileDir: string | null = null;
   private ephemeralProfile = true;
+  private readonly captureRoot: string | null;
+  private readonly isolatedLoopback: boolean;
+  private readonly restrictedLoopback: boolean;
+  private readonly textOnly = process.env.ARIA_COMPUTER_TEXT_ONLY === "1";
+  private captureDir: string | null = null;
+  private captureTimer: NodeJS.Timeout | null = null;
+  private closedRecording: { state: string; path?: string } | null = null;
   private observation: ObservationState | null = null;
   private elementMap = new Map<number, ElementRef>();
   private elementRects = new Map<string, { x: number; y: number; w: number; h: number }>();
@@ -179,6 +194,9 @@ export class BrowserSession {
       downloadDir?: string | null;
       profileDir?: string | null;
       headless?: boolean;
+      captureRoot?: string | null;
+      // Host-only synthetic fixture option; not available to MCP callers.
+      isolatedLoopback?: boolean;
     },
   ) {
     const normalized = new Set<string>();
@@ -197,6 +215,17 @@ export class BrowserSession {
     this.persistentProfileDir = rawProfileDir && rawProfileDir.trim() ? path.resolve(rawProfileDir.trim()) : null;
     const envHeadless = (process.env.ARIA_COMPUTER_HEADLESS ?? "").trim().toLowerCase();
     this.headless = opts?.headless ?? (envHeadless === "1" || envHeadless === "true");
+    const capture = opts?.captureRoot !== undefined ? opts.captureRoot : process.env.ARIA_COMPUTER_CAPTURE_DIR;
+    this.captureRoot = capture?.trim() ? path.resolve(capture) : null;
+    this.isolatedLoopback = opts?.isolatedLoopback === true;
+    this.restrictedLoopback = this.isolatedLoopback || Boolean(this.captureRoot);
+    if (this.isolatedLoopback && (!this.headless || this.captureRoot)) {
+      throw new ValidationError("Isolated loopback fixtures require headless mode without recording");
+    }
+    if (this.restrictedLoopback && (this.origins.size !== 1 || this.persistentProfileDir || this.downloadDir ||
+      !["127.0.0.1", "[::1]"].includes(new URL([...this.origins][0]!).hostname))) {
+      throw new ValidationError("Restricted mode requires one literal loopback origin, a fresh profile and downloads disabled");
+    }
   }
 
   private assertAllowed(url: string): string {
@@ -243,7 +272,15 @@ export class BrowserSession {
   private async fingerprint(): Promise<string> {
     if (!this.page) return "";
     const url = this.page.url();
-    const html = await this.page.content();
+    // A recorded, isolated loopback demo can animate decorative surfaces while
+    // its controls stay unchanged. Scope this normalization to opt-in capture;
+    // general browser sessions retain the full DOM checksum.
+    const html = this.restrictedLoopback ? await this.page.evaluate<string>(`(() => {
+      const copy = document.documentElement.cloneNode(true);
+      for (const art of copy.querySelectorAll('svg[aria-hidden="true"]')) art.remove();
+      for (const element of copy.querySelectorAll('[style]')) element.removeAttribute('style');
+      return copy.outerHTML;
+    })()`) : await this.page.content();
     return crypto.createHash("sha256").update(url).update("\0").update(html).digest("hex");
   }
 
@@ -276,10 +313,17 @@ export class BrowserSession {
     if (this.downloadDir) {
       fs.mkdirSync(this.downloadDir, { recursive: true });
     }
+    if (this.captureRoot) {
+      fs.mkdirSync(this.captureRoot, { recursive: true, mode: 0o700 });
+      this.captureDir = fs.mkdtempSync(path.join(this.captureRoot, "capture-"));
+      this.closedRecording = null;
+    }
     const ctx = await chromium.launchPersistentContext(this.profileDir, {
       headless: this.headless,
       acceptDownloads: Boolean(this.downloadDir),
       viewport: { width: 1280, height: 840 },
+      ...(this.restrictedLoopback ? { serviceWorkers: "block" as const } : {}),
+      ...(this.captureDir ? { recordVideo: { dir: this.captureDir, size: { width: 1280, height: 840 } } } : {}),
     });
     this.context = ctx as unknown as { close(): Promise<void>; pages(): PageLike[] };
     const existing = ctx.pages();
@@ -332,6 +376,10 @@ export class BrowserSession {
 
     attachGuards(pg);
     ctx.on("page", (newPage) => {
+      if (this.restrictedLoopback) {
+        void newPage.close().catch(() => {});
+        return;
+      }
       attachGuards(newPage);
       const u = newPage.url();
       if (u && u !== "about:blank") {
@@ -346,8 +394,17 @@ export class BrowserSession {
       }
     });
 
-    await ctx.route("**/*", (route) => {
+    if (this.isolatedLoopback) await ctx.routeWebSocket("**/*", ws => ws.close());
+    await ctx.route("**/*", async (route) => {
       const req = route.request();
+      if (this.restrictedLoopback) {
+        try {
+          this.assertAllowed(req.url());
+        } catch {
+          await route.abort("blockedbyclient");
+          return;
+        }
+      }
       if (req.isNavigationRequest()) {
         let isTopFrame = true;
         try {
@@ -371,6 +428,10 @@ export class BrowserSession {
 
     this.page = pg as unknown as PageLike;
     this.pages = [this.page];
+    if (this.captureDir) {
+      this.captureTimer = setTimeout(() => { void this.close(); }, 6 * 60_000);
+      this.captureTimer.unref();
+    }
   }
 
   async close(): Promise<Record<string, unknown>> {
@@ -378,15 +439,23 @@ export class BrowserSession {
     this.elementMap.clear();
     this.elementRects.clear();
     this.tieredGrants.clear();
+    if (this.captureTimer) clearTimeout(this.captureTimer);
+    this.captureTimer = null;
     const ctx = this.context;
+    const video = this.captureDir ? this.page?.video?.() : null;
     this.context = null;
     this.page = null;
     this.pages = [];
     if (ctx) {
       try {
         await ctx.close();
+        if (video) {
+          const recorded = await video.path();
+          this.closedRecording = fs.statSync(recorded).size > 0
+            ? { state: "finalized", path: recorded } : { state: "not_captured" };
+        }
       } catch {
-        // ignore close errors
+        if (video) this.closedRecording = { state: "not_captured" };
       }
     }
     if (this.profileDir && this.ephemeralProfile) {
@@ -397,7 +466,8 @@ export class BrowserSession {
       }
     }
     this.profileDir = null;
-    return { closed: true };
+    this.captureDir = null;
+    return { closed: true, ...(this.closedRecording ? { video_recording: this.closedRecording } : {}) };
   }
 
   private async renderOverlay(elements: IndexedElement[], markElements: boolean): Promise<void> {
@@ -502,9 +572,9 @@ export class BrowserSession {
     }
 
     await this.renderOverlay(elements, markElements);
-    let pngBytes: Buffer;
+    let pngBytes: Buffer = Buffer.alloc(0);
     try {
-      pngBytes = await this.page.screenshot({ type: "png", fullPage: false });
+      if (!this.textOnly && !this.isolatedLoopback) pngBytes = await this.page.screenshot({ type: "png", fullPage: false });
     } finally {
       await this.clearOverlay();
     }
@@ -528,8 +598,8 @@ export class BrowserSession {
 
     if ((await this.fingerprint()) !== fpBefore) {
       this.observation = null;
-      if (attempt < 1) {
-        await new Promise((resolve) => setTimeout(resolve, 150));
+      if (attempt < 3) {
+        await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
         return this.observe(markElements, includeAxTree, attempt + 1);
       }
       throw new ValidationError("Page changed while observing; call browser_observe again");
@@ -602,8 +672,16 @@ export class BrowserSession {
       }
       value = stepArgs.text;
       detail = `Fill ${stepArgs.text.length} characters (text hidden)`;
-      if (/password|passwd|secret|token|card|cvv/i.test(`${ref.selector} ${ref.label}`)) {
+      const secretInput = target.evaluate ? await target.evaluate((element, _unused) => {
+        if (!(element instanceof HTMLInputElement)) return false;
+        const autocomplete = element.getAttribute("autocomplete") ?? "";
+        return element.type === "password" || /(?:password|one-time-code|cc-number|cc-csc)/i.test(autocomplete);
+      }, null, { timeout: 600 }) : false;
+      if (secretInput || /password|passwd|secret|token|card|cvv/i.test(`${ref.selector} ${ref.label}`)) {
         extraSensitive = true;
+      }
+      if (extraSensitive && this.restrictedLoopback) {
+        throw new PermissionDeniedError("Sensitive fields cannot be filled during browser recording");
       }
     } else if (toolName === "browser_press") {
       if (typeof stepArgs.key !== "string" || !SUPPORTED_KEYS.has(stepArgs.key)) {
@@ -670,17 +748,117 @@ export class BrowserSession {
     }
   }
 
+  private async verifyFilled(step: PreparedStep, previousUrl: string): Promise<ActionCheck> {
+    if (!step.target.evaluate) return { state: "unconfirmed", reason: "readback_unavailable" };
+    await new Promise((resolve) => setTimeout(resolve, FILL_SETTLE_MS));
+    try {
+      if (!this.page || this.page.url() !== previousUrl || await step.target.count() !== 1 || !await step.target.isVisible()) {
+        return { state: "unconfirmed", reason: "target_changed" };
+      }
+      this.assertAllowed(this.page.url());
+      this.getFrame(step.frameIndex);
+      // Compare inside the browser. Never add either the expected or actual
+      // value to the receipt, logs, action trail, or error.
+      const result = await step.target.evaluate((element, expected: string) => {
+        const normalize = (value: string) => value.replace(/\r\n?/gu, "\n");
+        if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+          return normalize(element.value) === normalize(expected) ? "matched" : "mismatch";
+        }
+        if (element instanceof HTMLElement && element.isContentEditable) {
+          return normalize(element.innerText) === normalize(expected) ? "matched" : "mismatch";
+        }
+        return "unsupported";
+      }, String(step.value), { timeout: 600 });
+      if (this.page.url() !== previousUrl) return { state: "unconfirmed", reason: "target_changed" };
+      return result === "matched" ? { state: "verified", reason: "value_matched" }
+        : { state: "unconfirmed", reason: result === "mismatch" ? "value_mismatch" : "readback_unavailable" };
+    } catch {
+      return { state: "unconfirmed", reason: "target_changed_or_readback_failed" };
+    }
+  }
+
   private async finalizeMutation(prevFp: string, prevUrl: string): Promise<Record<string, unknown>> {
     const out = await this.observe();
     const changed = (this.observation?.fingerprint ?? "") !== prevFp || (this.page?.url() ?? "") !== prevUrl;
     out.state_changed = changed;
     if (!changed) {
-      out.dead_click_warning = "DOM and form state did not change after action";
+      out.dead_click_warning = "No change detected in the DOM snapshot or URL";
     }
     return out;
   }
 
+  private async verifyBrowser(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    await this.assertFresh(args.observation_id);
+    const selector = args.scope_selector;
+    if (typeof selector !== "string" || !selector.trim() || selector.length > 240 ||
+        !Array.isArray(args.checks) || args.checks.length < 1 || args.checks.length > 8) {
+      throw new ValidationError("A scope selector and 1–8 acceptance checks are required");
+    }
+    const checks = args.checks.map((c: unknown) => {
+      if (!c || typeof c !== "object" || Array.isArray(c)) throw new ValidationError("Invalid acceptance check");
+      const raw = c as Record<string, unknown>;
+      const { kind, expected, selector: item } = raw;
+      if (Object.keys(raw).some((k) => !["kind", "expected", "selector"].includes(k)) ||
+          !["field_value_equals", "text_present", "text_absent", "element_hidden"].includes(String(kind))) {
+        throw new ValidationError("Unsupported acceptance check");
+      }
+      const field = kind === "field_value_equals", hidden = kind === "element_hidden";
+      if (field || hidden) {
+        if (typeof item !== "string" || !item.trim() || item.length > 240) throw new ValidationError("Check requires a CSS selector inside the scope");
+      } else if (item !== undefined) throw new ValidationError("Text checks search the entire visible scope");
+      if (!hidden && (typeof expected !== "string" || expected.length > 2048 || !field && !expected.trim())) {
+        throw new ValidationError("Check requires a bounded expected string");
+      }
+      if (hidden && expected !== undefined) throw new ValidationError("Hidden checks do not take expected text");
+      return { kind: String(kind), expected: typeof expected === "string" ? expected : "", selector: typeof item === "string" ? item : "" };
+    });
+    const scope = this.page!.locator(selector);
+    if (!scope.evaluate || await scope.count() !== 1 || !await scope.isVisible()) {
+      throw new ValidationError("Acceptance scope must match exactly one visible element");
+    }
+    const results = await scope.evaluate((root, items) => {
+      const rendered = (e: Element) => {
+        if (!(e instanceof HTMLElement || e instanceof SVGElement)) return false;
+        if (!e.getClientRects().length) return false;
+        const style = getComputedStyle(e);
+        return style.visibility !== "hidden" && style.visibility !== "collapse";
+      };
+      const norm = (t: string) => t.replace(/\r\n?/gu, "\n");
+      if (!(root instanceof HTMLElement) || !rendered(root)) {
+        return items.map(({ kind }) => ({ kind, passed: false, reason: "scope_not_visible" }));
+      }
+      return items.map(({ kind, expected, selector }) => {
+        if (kind === "text_present" || kind === "text_absent") {
+          const visible = norm(root.innerText).includes(norm(expected));
+          return { kind, passed: kind === "text_present" ? visible : !visible };
+        }
+        let targets: Element[];
+        try { targets = Array.from(root.querySelectorAll(selector)); }
+        catch { return { kind, passed: false, reason: "invalid_selector" }; }
+        if (kind === "element_hidden") return { kind, passed: targets.every((e) => !rendered(e)) };
+        const target = targets[0];
+        if (targets.length !== 1 || !target || !rendered(target)) return { kind, passed: false, reason: "field_unavailable" };
+        if (target instanceof HTMLInputElement && (target.type === "password" ||
+            /(?:password|one-time-code|cc-number|cc-csc)/i.test(target.autocomplete))) {
+          return { kind, passed: false, reason: "sensitive_field" };
+        }
+        const value = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+          ? target.value : target instanceof HTMLElement && target.isContentEditable ? target.innerText : undefined;
+        return { kind, passed: value !== undefined && norm(value) === norm(expected) };
+      });
+    }, checks, { timeout: 1000 });
+    await this.assertFresh(args.observation_id);
+    const verification = results.every((c) => c.passed) ? "verified" : "unconfirmed";
+    return {
+      scope: "browser_ui",
+      verification,
+      aria_browser_receipt: { version: 1, action: "verify", scope: "browser_ui", state: verification },
+      checks: results.map((result, i) => ({ index: i + 1, ...result })),
+    };
+  }
+
   async call(name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    if (name === "browser_verify") return this.verifyBrowser(args);
     if (name === "browser_capabilities") {
       return {
         engine: "node-typescript-playwright",
@@ -697,7 +875,9 @@ export class BrowserSession {
         same_origin_iframes: true,
         ax_tree: true,
         virtual_cursor: true,
-        screen_recording: true,
+        screen_recording: !this.isolatedLoopback,
+        isolated_loopback_fixture: this.isolatedLoopback,
+        continuous_browser_video_opt_in: Boolean(this.captureRoot),
         tools_count: TOOLS.length,
       };
     }
@@ -705,6 +885,7 @@ export class BrowserSession {
       return this.close();
     }
     if (name === "browser_export_recording") {
+      if (this.isolatedLoopback) throw new PermissionDeniedError("Recording export is disabled in isolated loopback fixtures");
       const outDir =
         typeof args.output_path === "string" && args.output_path.trim()
           ? path.resolve(args.output_path.trim())
@@ -863,6 +1044,7 @@ export class BrowserSession {
       throw new ValidationError("action must be one of list, clear");
     }
     if (name === "browser_upload") {
+      if (this.restrictedLoopback) throw new PermissionDeniedError(this.isolatedLoopback ? "File uploads are disabled in isolated loopback fixtures" : "File uploads are disabled while recording");
       await this.assertFresh(args.observation_id);
       const rawPaths = args.file_paths;
       if (!Array.isArray(rawPaths) || rawPaths.length < 1 || rawPaths.length > 5) {
@@ -948,6 +1130,9 @@ export class BrowserSession {
           select: "browser_select",
         };
         const step = await this.prepareStep(mapped[action] ?? action, obj);
+        if (step.sensitive && step.toolName === "browser_fill") {
+          throw new PermissionDeniedError("Fill sensitive fields individually, not as a batch");
+        }
         if (step.sensitive) anySensitive = true;
         prepared.push({ step, raw: obj });
         lines.push(`${i + 1}. ${step.detail} -> ${step.selector}`);
@@ -959,28 +1144,139 @@ export class BrowserSession {
       const prevFp = this.observation!.fingerprint;
       const prevUrl = this.page!.url();
       this.observation = null;
+      const steps: { action: string; state: string; reason: string }[] = [];
       for (const item of prepared) {
-        this.assertAllowed(this.page!.url());
-        this.recordAction(item.step.toolName, item.step.selector, item.raw);
-        await this.executeStep(item.step);
+        const action = item.step.toolName;
+        let check: ActionCheck;
+        try {
+          if (!this.page || this.page.url() !== prevUrl) {
+            steps.push({ action, state: "not_dispatched", reason: "page_changed" });
+            break;
+          }
+          this.assertAllowed(this.page.url());
+          this.recordAction(action, item.step.selector, item.raw);
+          await this.executeStep(item.step);
+          check = action === "browser_fill" ? await this.verifyFilled(item.step, prevUrl)
+            : { state: "dispatched", reason: "no_postcondition" };
+        } catch {
+          check = { state: "unconfirmed", reason: "dispatch_outcome_unknown" };
+        }
+        steps.push({ action, ...check });
+        if (check.state === "unconfirmed") break;
       }
-      return this.finalizeMutation(prevFp, prevUrl);
+      let observation: Record<string, unknown>;
+      try { observation = await this.finalizeMutation(prevFp, prevUrl); }
+      catch { observation = { observation_available: false }; }
+      const stopped = steps.length < prepared.length || steps.some((step) =>
+        step.state === "unconfirmed" || step.state === "not_dispatched");
+      const state = stopped ? "unconfirmed" : steps.every((step) => step.state === "verified") ? "verified" : "dispatched";
+      return { ...observation, batch_steps: steps, skipped_steps: prepared.length - steps.length,
+        aria_browser_receipt: { version: 1, action: "batch", scope: "ui_batch", state } };
+
     }
 
     if (!["browser_click", "browser_fill", "browser_press", "browser_select"].includes(name)) {
       throw new ValidationError("Unknown tool");
     }
+    const started = performance.now();
     await this.assertFresh(args.observation_id);
     const step = await this.prepareStep(name, args);
+    const rawExpectation = name === "browser_click" ? args.expect_visible_text : undefined;
+    let expected: string | undefined;
+    if (rawExpectation !== undefined) {
+      if (typeof rawExpectation !== "string" || !rawExpectation.trim() || rawExpectation.length > 120 ||
+          /[\u0000-\u001f\u007f]/u.test(rawExpectation)) {
+        throw new ValidationError("expect_visible_text must be 1–120 printable characters");
+      }
+      expected = rawExpectation.trim();
+      if (!this.page?.getByText) throw new ValidationError("Exact visible-text verification unavailable");
+    }
     const siteOrigin = normalizeOrigin(this.page!.url());
     const prompt = `${step.detail}\nSite: ${siteOrigin}\nTarget: ${step.selector}\nThis may submit or publish content. Approve only after reviewing the page.`;
+    const approveAt = performance.now();
     this.authorizeMutation(siteOrigin, prompt, step.sensitive);
+    const approvalMs = performance.now() - approveAt;
     await this.assertFresh(args.observation_id);
+    if (expected) {
+      const before = this.page!.getByText!(expected, { exact: true });
+      const visible = before.filter?.({ visible: true });
+      if (!visible) throw new ValidationError("Exact visible-text verification unavailable");
+      if (await visible.count() > 0) {
+        throw new ValidationError("Expected text is already visible; choose a new post-click result");
+      }
+    }
     const prevFp = this.observation!.fingerprint;
     const prevUrl = this.page!.url();
     this.observation = null;
     this.recordAction(step.toolName, step.selector, args);
-    await this.executeStep(step);
-    return this.finalizeMutation(prevFp, prevUrl);
+    const measure = (ms: number) => Math.round(ms * 1000) / 1000;
+    const dispatchedAt = performance.now();
+    const provesFill = name === "browser_fill";
+    const typedAction = provesFill ? "fill" : name === "browser_click" ? "click" : null;
+    if (!typedAction) {
+      await this.executeStep(step);
+      return this.finalizeMutation(prevFp, prevUrl);
+    }
+    let dispatchError = false;
+    try {
+      await this.executeStep(step);
+    } catch {
+      // A timeout or detached page can occur after delivery. Do not retry.
+      dispatchError = true;
+    }
+    const dispatchFinishedAt = performance.now();
+    let check: ActionCheck;
+    if (dispatchError) {
+      check = { state: "unconfirmed", reason: "dispatch_outcome_unknown" };
+    } else if (provesFill) {
+      check = await this.verifyFilled(step, prevUrl);
+    } else if (!expected) {
+      check = { state: "dispatched", reason: "no_postcondition" };
+    } else {
+      let verified = false;
+      try {
+        const exact = this.page!.getByText!(expected!, { exact: true });
+        const target = exact.filter!({ visible: true });
+        await target.waitFor?.({ state: "visible", timeout: 3500 });
+        this.assertAllowed(this.page!.url());
+        verified = await target.count() === 1 && await target.isVisible();
+      } catch {
+        // The click was already dispatched. Never replay an ambiguous action.
+      }
+      check = { state: verified ? "verified" : "unconfirmed", reason: verified ? "new_text_visible" : "expected_text_not_verified" };
+    }
+    const verificationFinishedAt = performance.now();
+    let observation: Record<string, unknown>;
+    // Avoid exporting a fresh full-window screenshot or page text from a
+    // known-sensitive field. The execution receipt contains no field values.
+    if (provesFill && step.sensitive) {
+      observation = { observation_available: false };
+    } else {
+      try {
+        observation = await this.finalizeMutation(prevFp, prevUrl);
+      } catch {
+        observation = { observation_available: false };
+      }
+    }
+    if (provesFill) delete observation.dead_click_warning;
+    const guidance = check.state === "verified" ? "none"
+      : "Inspect the current UI. Do not automatically repeat this action.";
+    const actionVerification = {
+      state: check.state,
+      reason: check.reason,
+      ...(expected ? { expected_visible_text: expected } : {}),
+      next: guidance,
+    };
+    return { ...observation, action_verification: actionVerification, aria_browser_receipt: {
+      version: 1, action: typedAction, scope: provesFill ? "ui_field" : "ui_visible_text",
+      state: check.state, reason: check.reason,
+      timings_ms: {
+        preflight: measure(dispatchedAt - started - approvalMs),
+        approval: measure(approvalMs),
+        dispatch: measure(dispatchFinishedAt - dispatchedAt),
+        verify: measure(verificationFinishedAt - dispatchFinishedAt),
+        observe: measure(performance.now() - verificationFinishedAt),
+      },
+    } };
   }
 }

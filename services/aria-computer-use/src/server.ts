@@ -13,6 +13,7 @@ export interface JsonRpcRequest {
 export async function dispatch(
   session: BrowserSession,
   message: unknown,
+  options: { includeImages?: boolean } = {},
 ): Promise<Record<string, unknown> | null> {
   if (!message || typeof message !== "object" || (message as JsonRpcRequest).jsonrpc !== "2.0") {
     return {
@@ -55,7 +56,7 @@ export async function dispatch(
       const content: Array<Record<string, unknown>> = [
         { type: "text", text: JSON.stringify(result) },
       ];
-      if (image) {
+      if (image && options.includeImages !== false) {
         content.push({ type: "image", mimeType: "image/png", data: image });
       }
       response.result = { content, isError: false };

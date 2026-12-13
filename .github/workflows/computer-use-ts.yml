@@ -26,6 +26,8 @@ jobs:
           node-version: "22"
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
+      - name: Install Chromium headless shell for browser unit tests
+        run: npx playwright install --with-deps --only-shell chromium
       - name: Build & run unit tests
         run: npm test
       - name: Smoke test stdio JSON-RPC handshake
@@ -40,7 +42,12 @@ jobs:
               console.log("Verified", lines[1].result.tools.length, "MCP tools");
             '
   chromium-e2e:
-    runs-on: ubuntu-latest
+    name: Headless browser · ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: services/aria-computer-use
@@ -51,9 +58,25 @@ jobs:
           node-version: "22"
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Run real Chromium E2E test
+      - name: Install Chromium (Linux)
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium ffmpeg
+      - name: Install Chromium (macOS and Windows)
+        if: runner.os != 'Linux'
+        run: npx playwright install chromium ffmpeg
+      - name: Run real Chromium regressions
         env:
           ARIA_COMPUTER_E2E_REQUIRED: "1"
-        run: npm run build && node --test dist/e2e.test.js
+        run: npm test
+      - name: Record local browser latency
+        if: success()
+        env:
+          ARIA_COMPUTER_TEXT_ONLY: "1"
+        run: node dist/bench-form.js 30 > browser-form-bench.json
+      - name: Attach latency samples
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-form-latency-${{ runner.os }}
+          path: services/aria-computer-use/browser-form-bench.json
+          if-no-files-found: ignore
