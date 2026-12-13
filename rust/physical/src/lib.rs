@@ -5,6 +5,7 @@ pub mod safety;
 pub mod spatial;
 mod static_replay;
 pub mod task_agent;
+pub mod trajectory;
 
 use crate::safety::{
     validate_guarded_velocity, validate_joint_commands, ControlMode, Geofence, JointCommand,
