@@ -277,6 +277,8 @@ enum Mode {
     },
     Stream(engine::stream_mode::StreamOptions),
     App(engine::app_mode::AppOptions),
+    Providers,
+    Daemon(String),
     Proxy {
         listen: Option<String>,
         upstream: Option<String>,
@@ -506,6 +508,24 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("Unexpected render argument".into());
                 }
                 break Mode::Render(jsonl);
+            }
+            Some("providers") => {
+                for arg in args {
+                    if arg.to_str() != Some("--json") {
+                        return Err("Usage: providers [--json]".into());
+                    }
+                }
+                break Mode::Providers;
+            }
+            Some("daemon") => {
+                let mut parts = Vec::new();
+                for arg in args {
+                    parts.push(
+                        arg.into_string()
+                            .map_err(|_| "daemon arguments must be UTF-8".to_string())?,
+                    );
+                }
+                break Mode::Daemon(parts.join(" "));
             }
             Some("app") => {
                 let opts = engine::app_mode::parse_app_args(args)?;
@@ -2033,6 +2053,36 @@ fn run(options: Options) -> Result<i32, String> {
                 true,
             )
         }
+        Mode::Providers => {
+            let rows: Vec<Value> = engine::provider_presets::PROVIDER_PRESETS
+                .iter()
+                .map(|p| {
+                    let key_set = p.env_key.is_empty()
+                        || env::var(p.env_key)
+                            .map(|v| !v.trim().is_empty())
+                            .unwrap_or(false);
+                    json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "base_url": p.base_url,
+                        "model": p.model,
+                        "env_key": p.env_key,
+                        "key_set": key_set,
+                        "key_url": p.key_url,
+                    })
+                })
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({ "providers": rows })).unwrap_or_default()
+            );
+            Ok(0)
+        }
+        Mode::Daemon(arg) => {
+            let (msg, _status) = engine::daemon::handle_daemon_command(&arg, false);
+            println!("{msg}");
+            Ok(0)
+        }
         Mode::Proxy {
             listen,
             upstream,
@@ -3087,6 +3137,18 @@ mod tests {
                 .unwrap()
                 .mode,
             Mode::App(_)
+        ));
+    }
+
+    #[test]
+    fn providers_and_daemon_subcommands_parse() {
+        assert!(matches!(
+            options(&["providers", "--json"]).unwrap().mode,
+            Mode::Providers
+        ));
+        assert!(matches!(
+            options(&["daemon", "status"]).unwrap().mode,
+            Mode::Daemon(ref arg) if arg == "status"
         ));
     }
 }
