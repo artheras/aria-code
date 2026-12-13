@@ -32,6 +32,16 @@ fn is_read_only_tool(name: &str) -> bool {
             | "sql_query_readonly"
             | "verify_proof"
             | "get_clean_handoff"
+            | "risk_policy_check"
+            | "solve_spatial_constraints"
+            | "inspect_3d_asset"
+            | "price_option"
+            | "optimize_portfolio"
+            | "run_backtest"
+            | "dcf_valuation"
+            | "risk_metrics"
+            | "wacc_valuation"
+            | "peer_comps"
     )
 }
 
@@ -1196,5 +1206,58 @@ mod tests {
         );
         assert_eq!(ok_code, 200);
         assert!(ok_body.contains("get_clean_handoff"));
+    }
+
+    #[test]
+    fn mcp_serve_exposes_and_executes_deterministic_domain_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = mcp_tools_list(false);
+        for expected in [
+            "risk_policy_check",
+            "solve_spatial_constraints",
+            "inspect_3d_asset",
+            "price_option",
+            "optimize_portfolio",
+            "run_backtest",
+            "dcf_valuation",
+            "risk_metrics",
+            "wacc_valuation",
+            "peer_comps",
+        ] {
+            let entry = tools
+                .iter()
+                .find(|t| t["name"] == expected)
+                .unwrap_or_else(|| panic!("missing read-only MCP tool: {expected}"));
+            assert_eq!(entry["annotations"]["readOnlyHint"], true);
+        }
+
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"risk_policy_check\",\"arguments\":{\"target_weight\":0.10,\"leverage\":1.0,\"drawdown_pct\":0.02,\"cash_reserve_pct\":0.20}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"solve_spatial_constraints\",\"arguments\":{\"operation\":\"inverse_kinematics_2d\",\"l1\":1.0,\"l2\":1.0,\"target\":[1.0,1.0]}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"price_option\",\"arguments\":{\"s\":100.0,\"k\":100.0,\"t\":1.0,\"r\":0.05,\"sigma\":0.2,\"is_call\":true}}}\n"
+        );
+        let mut out = Vec::new();
+        serve_stdio_with_io(Cursor::new(input), &mut out, dir.path(), false).unwrap();
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        for line in &lines {
+            assert_eq!(line["result"]["isError"], false, "unexpected error: {line}");
+        }
+        let risk_payload: Value =
+            serde_json::from_str(lines[0]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(risk_payload["ok"], true);
+        let ik_payload: Value =
+            serde_json::from_str(lines[1]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(ik_payload["ok"], true);
+        let opt_payload: Value =
+            serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(opt_payload["ok"], true);
     }
 }
