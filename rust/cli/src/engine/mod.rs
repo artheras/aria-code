@@ -55,6 +55,7 @@ pub mod provider_tuned;
 pub mod proxy;
 pub mod quant_tools;
 pub mod references;
+pub mod relay_client;
 pub mod report;
 pub mod review;
 pub mod risk_policy;

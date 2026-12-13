@@ -182,6 +182,7 @@ enum Mode {
     Physical(Vec<String>),
     Buildtools(Vec<String>),
     Training(Vec<String>),
+    Relay(Vec<String>),
     Version,
     Index(IndexKind),
     Risk,
@@ -361,6 +362,15 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 break Mode::Training(rest);
+            }
+            Some("relay") => {
+                let rest = args
+                    .map(|s| {
+                        s.into_string()
+                            .map_err(|_| "Relay arguments must be UTF-8".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                break Mode::Relay(rest);
             }
             Some("index") => {
                 let kind =
@@ -1424,6 +1434,7 @@ fn run(options: Options) -> Result<i32, String> {
             println!("{msg}");
             Ok(0)
         }
+        Mode::Relay(args) => engine::relay_client::run_relay_cli(&args),
         Mode::Index(kind) => {
             let mut raw = String::new();
             std::io::stdin()
