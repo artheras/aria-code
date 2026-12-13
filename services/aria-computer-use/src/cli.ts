@@ -35,7 +35,9 @@ async function main(): Promise<void> {
       };
     } else {
       try {
-        reply = await dispatch(session, JSON.parse(line));
+        reply = await dispatch(session, JSON.parse(line), {
+          includeImages: process.env.ARIA_COMPUTER_TEXT_ONLY !== "1",
+        });
       } catch {
         reply = {
           jsonrpc: "2.0",

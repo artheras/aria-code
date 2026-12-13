@@ -21,6 +21,7 @@ function makeMockPage(initialUrl = "https://example.com/"): PageLike & {
   let currentUrl = initialUrl;
   let currentHtml = "<button id='save'>Save</button><select id='plan'></select>";
   const calls: string[] = [];
+  let fieldValue = "";
 
   const locatorObj: LocatorLike = {
     async count() {
@@ -34,8 +35,12 @@ function makeMockPage(initialUrl = "https://example.com/"): PageLike & {
       currentHtml += "<span>clicked</span>";
     },
     async fill(v: string) {
+      fieldValue = v;
       calls.push(`fill:${v}`);
       currentHtml += `<span>${v}</span>`;
+    },
+    async evaluate<R,A>(_fn: (element: Element, arg: A) => R, expected: A): Promise<R> {
+      return (expected === null ? false : fieldValue === expected ? "matched" : "mismatch") as R;
     },
     async press(k: string) {
       calls.push(`press:${k}`);
@@ -192,7 +197,7 @@ test("cross-platform human approval adapters and fail-closed headless", () => {
   );
 });
 
-test("MCP JSON-RPC dispatch lists all 18 tools and executes full workflow", async () => {
+test("MCP JSON-RPC dispatch lists all 19 tools and executes full workflow", async () => {
   const session = new BrowserSession(["https://example.com"], {
     approval: () => true,
     clock: () => 1_000,
@@ -203,7 +208,7 @@ test("MCP JSON-RPC dispatch lists all 18 tools and executes full workflow", asyn
   const listResp = await dispatch(session, { jsonrpc: "2.0", id: 1, method: "tools/list" });
   assert.ok(listResp && typeof listResp.result === "object");
   const listed = (listResp.result as { tools: typeof TOOLS }).tools;
-  assert.equal(listed.length, 18);
+  assert.equal(listed.length, 19);
 
   const capsResp = await dispatch(session, {
     jsonrpc: "2.0",
@@ -214,7 +219,7 @@ test("MCP JSON-RPC dispatch lists all 18 tools and executes full workflow", asyn
   const capsText = ((capsResp!.result as { content: Array<{ text: string }> }).content[0]).text;
   const caps = JSON.parse(capsText);
   assert.equal(caps.engine, "node-typescript-playwright");
-  assert.equal(caps.tools_count, 18);
+  assert.equal(caps.tools_count, 19);
   assert.equal(caps.shadow_dom, true);
   assert.equal(caps.same_origin_iframes, true);
   assert.equal(caps.ax_tree, true);

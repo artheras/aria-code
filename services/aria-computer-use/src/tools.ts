@@ -17,6 +17,7 @@ export interface McpToolSchema {
 const READ_ONLY_TOOLS = new Set([
   "browser_capabilities",
   "browser_observe",
+  "browser_verify",
   "browser_scroll",
   "browser_wait",
   "browser_hover",
@@ -88,6 +89,22 @@ export const TOOLS: McpToolSchema[] = [
     },
   ),
   toolSchema(
+    "browser_verify",
+    "Read-only acceptance checks inside one uniquely visible scope. A visible scope is mandatory, even for absence checks. Supports field_value_equals, text_present, text_absent and element_hidden. Reports checks by index without field values or comparison text.",
+    {
+      observation_id: { type: "string" },
+      scope_selector: { type: "string", minLength: 1, maxLength: 240 },
+      checks: { type: "array", minItems: 1, maxItems: 8, items: { type: "object",
+        additionalProperties: false, required: ["kind"], properties: {
+          kind: { type: "string", enum: ["field_value_equals", "text_present", "text_absent", "element_hidden"] },
+          selector: { type: "string", minLength: 1, maxLength: 240 },
+          expected: { type: "string", maxLength: 2048 },
+        },
+      } },
+    },
+    ["observation_id", "scope_selector", "checks"],
+  ),
+  toolSchema(
     "browser_scroll",
     "Scroll the current allowed page viewport and return a fresh observation.",
     {
@@ -136,13 +153,13 @@ export const TOOLS: McpToolSchema[] = [
   ),
   toolSchema(
     "browser_click",
-    "Click one visible element (by selector or element_id) after user approval.",
-    TARGET,
+    "Click one visible element after approval. When expect_visible_text is supplied, verify one newly visible, exact main-page text result; unconfirmed does not mean the click did not happen.",
+    { ...TARGET, expect_visible_text: { type: "string", minLength: 1, maxLength: 120 } },
     ["observation_id"],
   ),
   toolSchema(
     "browser_fill",
-    "Fill text, including Unicode, after user approval.",
+    "Fill text once after user approval and read back the actual field value locally. Treat an unconfirmed result as unresolved and do not automatically repeat the fill.",
     { ...TARGET, text: { type: "string" } },
     ["observation_id", "text"],
   ),
@@ -182,7 +199,7 @@ export const TOOLS: McpToolSchema[] = [
   ),
   toolSchema(
     "browser_batch",
-    "Execute 1..10 sequential click/fill/press/select steps under one native approval dialog.",
+    "Execute 1..10 approved steps in the same page. Read back fills and stop before the next step if a fill is unconfirmed.",
     {
       observation_id: { type: "string" },
       steps: { type: "array", items: { type: "object" } },

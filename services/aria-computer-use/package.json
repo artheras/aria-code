@@ -19,7 +19,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test dist/**/*.test.js",
-    "start": "node dist/cli.js"
+    "start": "node dist/cli.js",
+    "bench:form": "npm run build && node dist/bench-form.js"
   },
   "dependencies": {
     "playwright": "^1.52.0"
