@@ -271,6 +271,10 @@ enum Mode {
         http_addr: Option<String>,
     },
     McpVersion,
+    Bridge {
+        workspace: Option<PathBuf>,
+        approve_tool: Option<String>,
+    },
     Proxy {
         listen: Option<String>,
         upstream: Option<String>,
@@ -741,6 +745,33 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 break Mode::McpTools {
                     program,
                     args: rest,
+                };
+            }
+            Some("bridge") => {
+                let mut workspace: Option<PathBuf> = None;
+                let mut approve_tool: Option<String> = None;
+                let usage = "Usage: bridge --workspace DIR [--approve-tool TOOL]";
+                while let Some(arg) = args.next() {
+                    match arg.to_str() {
+                        Some("--workspace") => {
+                            workspace = Some(PathBuf::from(utf8(args.next(), usage)?));
+                        }
+                        Some("--approve-tool") => {
+                            let tool = utf8(args.next(), usage)?;
+                            if !engine::bridge::is_supported_approve_tool(&tool) {
+                                return Err(
+                                    "bridge requires --workspace and optionally one supported --approve-tool"
+                                        .into(),
+                                );
+                            }
+                            approve_tool = Some(tool);
+                        }
+                        _ => return Err(usage.into()),
+                    }
+                }
+                break Mode::Bridge {
+                    workspace,
+                    approve_tool,
                 };
             }
             Some("mcp") | Some("mcp-serve") => {
@@ -1961,6 +1992,19 @@ fn run(options: Options) -> Result<i32, String> {
             println!("aria-native mcp {}", env!("CARGO_PKG_VERSION"));
             Ok(0)
         }
+        Mode::Bridge {
+            workspace,
+            approve_tool,
+        } => {
+            let ws = workspace.unwrap_or_else(|| options.workspace.clone());
+            engine::bridge::serve_bridge_with_io(
+                std::io::stdin().lock(),
+                std::io::stdout().lock(),
+                &ws,
+                approve_tool.as_deref(),
+            )?;
+            Ok(0)
+        }
         Mode::Proxy {
             listen,
             upstream,
@@ -2968,5 +3012,26 @@ mod tests {
             options(&["mcp", "--version"]).unwrap().mode,
             Mode::McpVersion
         ));
+    }
+
+    #[test]
+    fn bridge_subcommand_parses_workspace_and_approve_tool() {
+        assert!(matches!(
+            options(&["bridge", "--workspace", ".", "--approve-tool", "write_file"])
+                .unwrap()
+                .mode,
+            Mode::Bridge {
+                workspace: Some(_),
+                approve_tool: Some(_)
+            }
+        ));
+        assert!(options(&[
+            "bridge",
+            "--workspace",
+            ".",
+            "--approve-tool",
+            "run_command"
+        ])
+        .is_err());
     }
 }

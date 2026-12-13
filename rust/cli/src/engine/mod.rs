@@ -5,6 +5,7 @@ pub mod artifacts;
 pub mod audit;
 pub mod auth;
 pub mod auto_verify;
+pub mod bridge;
 pub mod brief;
 pub mod buildtools;
 pub mod canva;
