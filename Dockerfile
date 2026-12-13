@@ -20,6 +20,8 @@ COPY rust/session ./session
 COPY rust/graph ./graph
 COPY rust/physical ./physical
 COPY rust/quant ./quant
+# aria-native build.rs resolves the shared product version from the repo root.
+COPY src/aria_code/_version.py /src/src/aria_code/_version.py
 RUN cargo build --release --locked -p aria-native \
     && cp target/release/aria-native /aria-native
 
