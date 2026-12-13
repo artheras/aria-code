@@ -77,7 +77,7 @@ def _exec_handover(args: list[str]) -> None:
 
 def main() -> None:
     mode = os.environ.get("ARIA_MCP_ENGINE", "").strip().lower()
-    if mode == "rust":
+    if mode != "go":
         rust_bin = rust_engine()
         if rust_bin is not None:
             _exec_handover([rust_bin, "mcp-serve", *sys.argv[1:]])
@@ -86,9 +86,10 @@ def main() -> None:
     if engine is not None:
         _exec_handover([engine, "mcp", *sys.argv[1:]])
 
-    rust_bin = rust_engine()
-    if rust_bin is not None:
-        _exec_handover([rust_bin, "mcp-serve", *sys.argv[1:]])
+    if mode == "go":
+        rust_bin = rust_engine()
+        if rust_bin is not None:
+            _exec_handover([rust_bin, "mcp-serve", *sys.argv[1:]])
 
     raise SystemExit("aria-code-mcp requires aria-native or aria-runtime on PATH or in _bin/.")
 

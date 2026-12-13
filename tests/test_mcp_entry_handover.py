@@ -51,27 +51,28 @@ def test_go_engine_lookup_order(tmp_path, monkeypatch):
     assert entry.go_engine() is None, "ARIA_MCP_ENGINE=python keeps the Python server"
 
 
-def test_the_entry_point_execs_the_go_server_with_its_arguments(tmp_path):
+def test_the_entry_point_execs_the_go_server_when_selected(tmp_path):
     runtime = fake_runtime(tmp_path)
-    env = {**os.environ, "ARIA_RUNTIME": str(runtime),
+    env = {**os.environ, "ARIA_RUNTIME": str(runtime), "ARIA_MCP_ENGINE": "go",
            "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), os.environ.get("PYTHONPATH", "")])}
-    env.pop("ARIA_MCP_ENGINE", None)
     out = subprocess.run([sys.executable, "-m", "aria_code.aria_mcp_server", "--version"],
                          env=env, capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "go engine: mcp --version"
 
 
-def test_the_entry_point_hands_over_to_rust_mcp_serve_when_selected(tmp_path):
+def test_the_entry_point_defaults_to_rust_mcp_serve(tmp_path):
     native = tmp_path / "aria-native"
     native.write_text('#!/bin/sh\necho "rust engine: $*"\n')
     native.chmod(0o755)
+    runtime = fake_runtime(tmp_path)
     env = {
         **os.environ,
-        "ARIA_MCP_ENGINE": "rust",
         "ARIA_NATIVE_BINARY": str(native),
+        "ARIA_RUNTIME": str(runtime),
         "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), os.environ.get("PYTHONPATH", "")]),
     }
+    env.pop("ARIA_MCP_ENGINE", None)
     out = subprocess.run(
         [sys.executable, "-m", "aria_code.aria_mcp_server", "--allow-write"],
         env=env,

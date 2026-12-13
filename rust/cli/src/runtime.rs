@@ -108,19 +108,19 @@ fn engine_beside(
 
 pub fn command(python: &OsStr, mode: &str) -> Command {
     let prefer_python = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("python"));
-    let prefer_rust = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("rust"));
+    let prefer_go = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("go"));
+    let prefer_rust_env = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("rust"));
+    let is_frozen_worker = Path::new(python)
+        .file_stem()
+        .is_some_and(|s| s == "aria-code-worker");
     let launcher = env::current_exe().and_then(|exe| exe.canonicalize()).ok();
-    let chosen = if prefer_rust {
-        engine_with_preference(
-            python,
-            mode,
-            prefer_python,
-            true,
-            launcher.as_deref().and_then(Path::parent),
-        )
-    } else {
-        engine(python, mode, prefer_python)
-    };
+    let chosen = engine_with_preference(
+        python,
+        mode,
+        prefer_python,
+        !prefer_go && (prefer_rust_env || is_frozen_worker || mode != "bridge"),
+        launcher.as_deref().and_then(Path::parent),
+    );
     let python = chosen.as_os_str();
     let mut cmd = Command::new(python);
     if is_native(python) {
