@@ -45,7 +45,17 @@ Usage:
   aria-native update rollback
   aria-native physical [jsonl|solve|agent-jsonl|mcp|serve --listen 127.0.0.1:8765]
   aria-native mcp-tools PROGRAM [ARGS...]
+  aria-native mcp [--version] [--allow-write] [--http ADDR]
   aria-native mcp-serve [--allow-write] [--http ADDR]
+  aria-native bridge [--workspace DIR] [--approve-tool TOOL]
+  aria-native stream --format=jsonl --prompt=TEXT [--model M] [--provider P] [--local]
+  aria-native app [--model M] [--provider P] [--local]
+  aria-native providers [--json]
+  aria-native daemon [ARG...]
+  aria-native backtest --input FILE.json
+  aria-native contract < REQUEST.json
+  aria-native [-C DIR] verify [--root DIR] [--file PATH] [--no-checks]
+  aria-native delivery < REQUEST.json
   aria-native proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N] [--print-config TARGET]
   aria-native [-C DIR] pack init [DIR] [--name NAME] [--category coding|logistics|finance|custom]
   aria-native [-C DIR] pack create [DIR] --idea TEXT [--name NAME] [--category CAT]
@@ -3320,5 +3330,24 @@ mod tests {
             Mode::Delivery
         ));
         assert!(options(&["delivery", "extra"]).is_err());
+    }
+
+    #[test]
+    fn help_documents_native_runtime_subcommands() {
+        for cmd in [
+            "mcp",
+            "bridge",
+            "stream",
+            "app",
+            "providers",
+            "daemon",
+            "backtest",
+            "contract",
+            "verify",
+            "delivery",
+        ] {
+            assert!(HELP.contains(cmd), "HELP missing {cmd}");
+        }
+        assert!(HELP.contains("experimental"));
     }
 }
