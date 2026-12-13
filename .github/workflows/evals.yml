@@ -105,20 +105,12 @@ jobs:
           pip install -e .
           pip install pytest pyyaml google-genai
 
-      - name: Build the native runtime
-        if: env.READY == 'true' && env.RUNTIME == 'native'
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: go/runtime/go.mod
-          cache-dependency-path: go/runtime/go.sum
-
       - name: Build the native binaries
         if: env.READY == 'true' && env.RUNTIME == 'native'
         run: |
           (cd rust && cargo build --release --locked)
-          (cd go/runtime && CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/aria-runtime" .)
           echo "ARIA_NATIVE_BINARY=$GITHUB_WORKSPACE/rust/target/release/aria-native" >> "$GITHUB_ENV"
-          echo "ARIA_GO_RUNTIME_BINARY=$RUNNER_TEMP/aria-runtime" >> "$GITHUB_ENV"
+          echo "ARIA_ENGINE=rust" >> "$GITHUB_ENV"
           # The native runtime reads its model from config, not --model alone.
           mkdir -p "$RUNNER_TEMP/aria-home"
           echo "ARIA_HOME=$RUNNER_TEMP/aria-home" >> "$GITHUB_ENV"

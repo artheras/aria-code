@@ -195,8 +195,11 @@ def build_agent_solver(*, model: str = "", timeout: int = 900, local: bool = Fal
             if trajectories is not None or events or runtime == "native":
                 if trajectories is not None or events:
                     env["ARIA_EVENTS_FULL"] = "1"
-                if runtime == "native" and (go_runtime or os.environ.get("ARIA_GO_RUNTIME_BINARY")):
-                    env["ARIA_RUNTIME"] = go_runtime or os.environ["ARIA_GO_RUNTIME_BINARY"]
+                if runtime == "native":
+                    if go_runtime or os.environ.get("ARIA_GO_RUNTIME_BINARY"):
+                        env["ARIA_RUNTIME"] = go_runtime or os.environ["ARIA_GO_RUNTIME_BINARY"]
+                    else:
+                        env.setdefault("ARIA_ENGINE", "rust")
             done = subprocess.run(
                 command,
                 cwd=str(workspace),

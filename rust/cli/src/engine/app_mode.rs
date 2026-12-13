@@ -106,15 +106,14 @@ pub fn serve_app_with_io<R: Read, W: Write>(
         }
     }
 
-    let provider_id = opts.provider.as_deref().unwrap_or("ollama");
+    let (provider_id, model) = super::stream_mode::resolve_provider_and_model(
+        opts.provider.as_deref(),
+        opts.model.as_deref(),
+    );
     let resolved_url = opts
         .url
         .clone()
         .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
-    let model = opts
-        .model
-        .clone()
-        .unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
     let session_id = "native-app-session";
 
     emit_event(
@@ -253,7 +252,7 @@ pub fn serve_app_with_io<R: Read, W: Write>(
                     }
                 };
                 let answer_res = if !opts.local {
-                    if let Some(cloud_provider) = cloud::CloudProvider::from_id(provider_id) {
+                    if let Some(cloud_provider) = cloud::CloudProvider::from_id(&provider_id) {
                         match cloud_provider.resolve_api_key() {
                             Some(api_key) => agent::run_cloud_agent(
                                 cloud_provider,

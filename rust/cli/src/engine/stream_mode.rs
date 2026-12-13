@@ -94,20 +94,30 @@ fn emit_event<W: Write>(out: &mut W, event: &Value) -> Result<(), String> {
     out.flush().map_err(|e| e.to_string())
 }
 
+pub fn resolve_provider_and_model(provider: Option<&str>, model: Option<&str>) -> (String, String) {
+    let raw_model = model.unwrap_or("qwen2.5-coder:7b");
+    if let Some(p) = provider {
+        return (p.to_string(), raw_model.to_string());
+    }
+    if let Some((prefix, rest)) = raw_model.split_once('/') {
+        if cloud::CloudProvider::from_id(prefix).is_some() && !rest.is_empty() {
+            return (prefix.to_string(), rest.to_string());
+        }
+    }
+    ("ollama".to_string(), raw_model.to_string())
+}
+
 pub fn run_stream_with_writer<W: Write>(
     workspace: &Path,
     opts: &StreamOptions,
     out: &mut W,
 ) -> Result<i32, String> {
-    let provider_id = opts.provider.as_deref().unwrap_or("ollama");
+    let (provider_id, model) =
+        resolve_provider_and_model(opts.provider.as_deref(), opts.model.as_deref());
     let resolved_url = opts
         .url
         .clone()
         .unwrap_or_else(|| DEFAULT_OLLAMA_URL.to_string());
-    let model = opts
-        .model
-        .clone()
-        .unwrap_or_else(|| "qwen2.5-coder:7b".to_string());
 
     emit_event(
         out,
@@ -147,7 +157,7 @@ pub fn run_stream_with_writer<W: Write>(
     };
 
     let answer_res = if !opts.local {
-        if let Some(cloud_provider) = cloud::CloudProvider::from_id(provider_id) {
+        if let Some(cloud_provider) = cloud::CloudProvider::from_id(&provider_id) {
             let api_key = cloud_provider.resolve_api_key().ok_or_else(|| {
                 format!(
                     "Missing API key for {} ({})",
@@ -269,5 +279,21 @@ mod tests {
         ])
         .is_err());
         assert!(parse_stream_args(vec![OsString::from("--format=jsonl")]).is_err());
+    }
+
+    #[test]
+    fn resolve_provider_and_model_splits_cloud_prefix() {
+        assert_eq!(
+            resolve_provider_and_model(None, Some("openai/gpt-4o")),
+            ("openai".into(), "gpt-4o".into())
+        );
+        assert_eq!(
+            resolve_provider_and_model(Some("anthropic"), Some("claude-sonnet-4-5")),
+            ("anthropic".into(), "claude-sonnet-4-5".into())
+        );
+        assert_eq!(
+            resolve_provider_and_model(None, Some("qwen3:8b")),
+            ("ollama".into(), "qwen3:8b".into())
+        );
     }
 }
