@@ -607,4 +607,102 @@ mod tests {
         assert_eq!(events[5]["error"], "unknown turn");
         assert_eq!(events[6]["type"], "session.closed");
     }
+
+    #[test]
+    fn app_mode_executes_turn_and_tracks_history_against_mock_ollama() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Mock app reply\"},\"done\":true}\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        struct ChannelReader {
+            rx: std::sync::mpsc::Receiver<Vec<u8>>,
+            buf: Vec<u8>,
+            pos: usize,
+        }
+        impl Read for ChannelReader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                while self.pos >= self.buf.len() {
+                    match self.rx.recv() {
+                        Ok(chunk) => {
+                            self.buf = chunk;
+                            self.pos = 0;
+                        }
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let n = out.len().min(self.buf.len() - self.pos);
+                out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        tx.send(
+            b"\n{\"protocol\":1,\"type\":\"turn.submit\",\"turn_id\":\"t1\",\"text\":\"Hello\"}\n"
+                .to_vec(),
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let opts = parse_app_args(vec![
+            OsString::from("--local"),
+            OsString::from("--model=qwen3:8b"),
+            OsString::from(format!("--url=http://{addr}")),
+        ])
+        .unwrap();
+
+        let feeder = std::thread::spawn(move || {
+            server.join().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            let _ = tx.send(b"{\"protocol\":1,\"type\":\"shutdown\"}\n".to_vec());
+        });
+
+        let mut out = Vec::new();
+        let code = serve_app_with_io(
+            dir.path(),
+            &opts,
+            ChannelReader {
+                rx,
+                buf: Vec::new(),
+                pos: 0,
+            },
+            &mut out,
+            true,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        feeder.join().unwrap();
+
+        let events: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(events[0]["type"], "session.ready");
+        assert!(events
+            .iter()
+            .any(|e| e["type"] == "turn.started" && e["turn_id"] == "t1"));
+        assert!(events
+            .iter()
+            .any(|e| e["type"] == "assistant.delta" && e["delta"] == "Mock app reply"));
+        assert!(events
+            .iter()
+            .any(|e| e["type"] == "turn.completed" && e["turn_id"] == "t1" && e["status"] == "ok"));
+        assert_eq!(events.last().unwrap()["type"], "session.closed");
+    }
 }

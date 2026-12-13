@@ -296,4 +296,55 @@ mod tests {
             ("ollama".into(), "qwen3:8b".into())
         );
     }
+
+    #[test]
+    fn stream_mode_runs_end_to_end_against_mock_ollama_server() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Mock stream ok\"},\"done\":true}\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let opts = parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--local"),
+            OsString::from("--model=qwen3:8b"),
+            OsString::from(format!("--url=http://{addr}")),
+            OsString::from("--prompt=Say hi"),
+        ])
+        .unwrap();
+        let mut out = Vec::new();
+        let code = run_stream_with_writer(dir.path(), &opts, &mut out).unwrap();
+        assert_eq!(code, 0);
+        server.join().unwrap();
+
+        let events: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(events[0]["type"], "session.ready");
+        assert_eq!(events[1]["type"], "turn.started");
+        assert!(events
+            .iter()
+            .any(|e| e["type"] == "assistant.delta" && e["delta"] == "Mock stream ok"));
+        assert!(events
+            .iter()
+            .any(|e| e["type"] == "turn.completed" && e["status"] == "ok"));
+        assert_eq!(events.last().unwrap()["type"], "session.closed");
+    }
 }
