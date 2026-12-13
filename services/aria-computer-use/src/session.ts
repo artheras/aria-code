@@ -18,6 +18,7 @@ import {
   CLEAR_OVERLAY_SCRIPT,
   EXTRACT_ELEMENTS_SCRIPT,
 } from "./observer.js";
+import { callMacosTool, findMacosBridgeBinary, NotchHudClient } from "./macos.js";
 import { TOOLS } from "./tools.js";
 
 export class PermissionDeniedError extends Error {
@@ -153,6 +154,7 @@ export interface DownloadRecord {
 export class BrowserSession {
   readonly origins: ReadonlySet<string>;
   readonly approvalMode: ApprovalMode;
+  private readonly notchHud: NotchHudClient | null;
   readonly uploadRoot: string;
   readonly downloadDir: string | null;
   readonly persistentProfileDir: string | null;
@@ -208,6 +210,11 @@ export class BrowserSession {
     this.approval = opts?.approval ?? ((summary) => requestHumanApproval(summary));
     this.clock = opts?.clock ?? (() => Date.now());
     this.approvalMode = opts?.approvalMode ?? parseApprovalMode(process.env.ARIA_COMPUTER_APPROVAL_MODE);
+    this.notchHud =
+      process.env.ARIA_NOTCH_HUD === "1" && findMacosBridgeBinary()
+        ? new NotchHudClient()
+        : null;
+    this.notchHud?.start();
     this.uploadRoot = opts?.uploadRoot ?? process.env.ARIA_COMPUTER_UPLOAD_DIR ?? process.cwd();
     const rawDownloadDir = opts?.downloadDir !== undefined ? opts.downloadDir : process.env.ARIA_COMPUTER_DOWNLOAD_DIR;
     this.downloadDir = rawDownloadDir && rawDownloadDir.trim() ? path.resolve(rawDownloadDir.trim()) : null;
@@ -436,6 +443,7 @@ export class BrowserSession {
 
   async close(): Promise<Record<string, unknown>> {
     this.observation = null;
+    this.notchHud?.close();
     this.elementMap.clear();
     this.elementRects.clear();
     this.tieredGrants.clear();
@@ -598,6 +606,7 @@ export class BrowserSession {
 
     if ((await this.fingerprint()) !== fpBefore) {
       this.observation = null;
+    this.notchHud?.close();
       if (attempt < 3) {
         await new Promise((resolve) => setTimeout(resolve, 150 * (attempt + 1)));
         return this.observe(markElements, includeAxTree, attempt + 1);
@@ -858,6 +867,18 @@ export class BrowserSession {
   }
 
   async call(name: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    if (this.notchHud?.aborted) {
+      throw new PermissionDeniedError("Aborted via macOS Notch HUD kill switch");
+    }
+    this.notchHud?.updateStatus("Aria Computer Use", name, "running");
+    if (name.startsWith("macos_")) {
+      return callMacosTool(name, args, {
+        hud: this.notchHud,
+        approve: async (action, target) => {
+          this.authorizeMutation("macos://desktop", `${action}: ${target}`, true);
+        },
+      });
+    }
     if (name === "browser_verify") return this.verifyBrowser(args);
     if (name === "browser_capabilities") {
       return {
@@ -869,7 +890,9 @@ export class BrowserSession {
         downloads_enabled: Boolean(this.downloadDir),
         approval: approvalBackendLabel(),
         approval_mode: this.approvalMode,
-        desktop_input: false,
+        desktop_input: Boolean(findMacosBridgeBinary()),
+        macos_bridge: Boolean(findMacosBridgeBinary()),
+        notch_hud: Boolean(this.notchHud),
         transport: "stdio",
         shadow_dom: true,
         same_origin_iframes: true,
@@ -918,6 +941,7 @@ export class BrowserSession {
       const siteOrigin = this.assertAllowed(url);
       this.authorizeMutation(siteOrigin, `Open a page in Aria's isolated browser?\n${url}`, true);
       this.observation = null;
+    this.notchHud?.close();
       this.consoleErrors.length = 0;
       this.failedRequests.length = 0;
       await this.startBrowser();
@@ -984,6 +1008,7 @@ export class BrowserSession {
       }
       this.assertAllowed(this.page.url());
       this.observation = null;
+    this.notchHud?.close();
       return this.observe(Boolean(args.mark_elements));
     }
     if (name === "browser_tabs") {
@@ -1010,6 +1035,7 @@ export class BrowserSession {
         this.assertAllowed(chosen.url());
         this.page = chosen;
         this.observation = null;
+    this.notchHud?.close();
         return this.observe();
       }
       if (action === "close") {
@@ -1022,6 +1048,7 @@ export class BrowserSession {
         if (this.page === target) {
           this.page = this.pages[0] ?? null;
           this.observation = null;
+    this.notchHud?.close();
         }
         return { closed_index: idx, remaining_tabs: this.pages.length };
       }
@@ -1076,6 +1103,7 @@ export class BrowserSession {
       const prevFp = this.observation!.fingerprint;
       const prevUrl = this.page!.url();
       this.observation = null;
+    this.notchHud?.close();
       this.recordAction("browser_upload", ref.selector, args);
       if (!target.setInputFiles) {
         throw new ValidationError("Target element does not support file upload");
@@ -1102,6 +1130,7 @@ export class BrowserSession {
       const prevFp = this.observation!.fingerprint;
       const prevUrl = this.page!.url();
       this.observation = null;
+    this.notchHud?.close();
       this.recordAction("browser_drag", `${srcRef.selector}->${dstRef.selector}`, args);
       if (!src.dragTo) throw new ValidationError("Drag operation not supported on target");
       await src.dragTo(dst);
@@ -1144,6 +1173,7 @@ export class BrowserSession {
       const prevFp = this.observation!.fingerprint;
       const prevUrl = this.page!.url();
       this.observation = null;
+    this.notchHud?.close();
       const steps: { action: string; state: string; reason: string }[] = [];
       for (const item of prepared) {
         const action = item.step.toolName;
@@ -1208,6 +1238,7 @@ export class BrowserSession {
     const prevFp = this.observation!.fingerprint;
     const prevUrl = this.page!.url();
     this.observation = null;
+    this.notchHud?.close();
     this.recordAction(step.toolName, step.selector, args);
     const measure = (ms: number) => Math.round(ms * 1000) / 1000;
     const dispatchedAt = performance.now();

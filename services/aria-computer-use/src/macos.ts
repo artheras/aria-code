@@ -1,0 +1,184 @@
+import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export type BridgeExec = (binary: string, args: string[]) => string;
+
+export function findMacosBridgeBinary(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (platform !== "darwin") return null;
+  const configured = (env.ARIA_MACOS_BRIDGE ?? "").trim();
+  if (configured && fs.existsSync(configured)) {
+    return configured;
+  }
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, "..", "macos", ".build", "release", "aria-macos-bridge"),
+    path.resolve(here, "..", "macos", ".build", "debug", "aria-macos-bridge"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function defaultBridgeExec(binary: string, args: string[]): string {
+  return execFileSync(binary, args, {
+    encoding: "utf8",
+    timeout: 15_000,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+export function runMacosBridge(
+  subcommand: string,
+  args: string[] = [],
+  options: { binary?: string | null; exec?: BridgeExec } = {},
+): Record<string, unknown> {
+  const binary = options.binary ?? findMacosBridgeBinary();
+  if (!binary) {
+    throw new Error(
+      "macOS desktop bridge unavailable (build services/aria-computer-use/macos or set ARIA_MACOS_BRIDGE on macOS)",
+    );
+  }
+  const execFn = options.exec ?? defaultBridgeExec;
+  const raw = execFn(binary, [subcommand, ...args]);
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (parsed.ok === false) {
+    throw new Error(String(parsed.error ?? "macOS bridge command failed"));
+  }
+  return parsed;
+}
+
+export class NotchHudClient {
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private buffer = "";
+  public aborted = false;
+
+  constructor(private readonly binary: string | null = findMacosBridgeBinary()) {}
+
+  start(): boolean {
+    if (!this.binary || this.child) return Boolean(this.child);
+    this.aborted = false;
+    const child = spawn(this.binary, ["hud"], { stdio: ["pipe", "pipe", "pipe"] });
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      this.buffer += chunk;
+      let idx = this.buffer.indexOf("\n");
+      while (idx !== -1) {
+        const line = this.buffer.slice(0, idx).trim();
+        this.buffer = this.buffer.slice(idx + 1);
+        if (line) {
+          try {
+            const event = JSON.parse(line) as Record<string, unknown>;
+            if (event.event === "kill_switch") {
+              this.aborted = true;
+            }
+          } catch {
+            // Ignore malformed stdout lines from HUD helper.
+          }
+        }
+        idx = this.buffer.indexOf("\n");
+      }
+    });
+    child.on("exit", () => {
+      this.child = null;
+    });
+    this.child = child;
+    return true;
+  }
+
+  updateStatus(title: string, detail: string, state = "running"): void {
+    if (!this.child || !this.child.stdin.writable) return;
+    this.child.stdin.write(`${JSON.stringify({ op: "status", title, detail, state })}\n`);
+  }
+
+  hide(): void {
+    if (!this.child || !this.child.stdin.writable) return;
+    this.child.stdin.write(`${JSON.stringify({ op: "hide" })}\n`);
+  }
+
+  close(): void {
+    if (!this.child) return;
+    try {
+      if (this.child.stdin.writable) {
+        this.child.stdin.write(`${JSON.stringify({ op: "quit" })}\n`);
+      }
+      this.child.kill();
+    } finally {
+      this.child = null;
+    }
+  }
+}
+
+export interface MacosToolContext {
+  binary?: string | null;
+  exec?: BridgeExec;
+  approve?: (action: string, target: string) => Promise<void>;
+  hud?: NotchHudClient | null;
+}
+
+export async function callMacosTool(
+  name: string,
+  args: Record<string, unknown>,
+  ctx: MacosToolContext = {},
+): Promise<Record<string, unknown>> {
+  const opts = { binary: ctx.binary, exec: ctx.exec };
+  const approve = ctx.approve;
+  ctx.hud?.updateStatus("Aria Computer Use", name, "running");
+
+  switch (name) {
+    case "macos_permissions":
+      return runMacosBridge("permissions", [], opts);
+    case "macos_windows":
+      return runMacosBridge("windows", [], opts);
+    case "macos_observe": {
+      const cliArgs: string[] = [];
+      if (typeof args.pid === "number" && Number.isInteger(args.pid)) {
+        cliArgs.push("--pid", String(args.pid));
+      }
+      return runMacosBridge("observe", cliArgs, opts);
+    }
+    case "macos_activate": {
+      const bundleId = String(args.bundle_id ?? "").trim();
+      if (!bundleId) throw new Error("bundle_id is required");
+      if (approve) await approve("activate macOS app", bundleId);
+      return runMacosBridge("activate", ["--bundle-id", bundleId], opts);
+    }
+    case "macos_click": {
+      if (typeof args.x !== "number" || typeof args.y !== "number") {
+        throw new Error("x and y numeric coordinates are required");
+      }
+      const button = args.button === "right" ? "right" : "left";
+      if (approve) await approve(`macOS ${button} click`, `(${args.x}, ${args.y})`);
+      return runMacosBridge(
+        "click",
+        ["--x", String(args.x), "--y", String(args.y), "--button", button],
+        opts,
+      );
+    }
+    case "macos_type": {
+      const text = typeof args.text === "string" ? args.text : "";
+      if (!text) throw new Error("text is required");
+      if (approve) await approve("macOS type text", `${text.length} chars`);
+      return runMacosBridge("type", ["--text", text], opts);
+    }
+    case "macos_press": {
+      const key = String(args.key ?? "").trim();
+      if (!key) throw new Error("key is required");
+      const cliArgs = ["--key", key];
+      if (Array.isArray(args.modifiers) && args.modifiers.length > 0) {
+        cliArgs.push("--modifiers", args.modifiers.map((m) => String(m)).join(","));
+      }
+      if (approve) await approve("macOS key press", key);
+      return runMacosBridge("press", cliArgs, opts);
+    }
+    default:
+      throw new Error(`Unknown macOS tool: ${name}`);
+  }
+}
