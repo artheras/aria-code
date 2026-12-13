@@ -86,6 +86,20 @@ pub enum Request {
     SolveSpatial {
         params: Value,
     },
+    SmoothTrajectory {
+        waypoints: Vec<[f64; 3]>,
+        limits: trajectory::KinematicLimits,
+        #[serde(default)]
+        obstacles: Vec<ObstacleCircle>,
+    },
+    DisturbanceBenchmark {
+        nominal: Vec<[f64; 3]>,
+        #[serde(default)]
+        obstacles: Vec<ObstacleCircle>,
+        #[serde(default)]
+        safety_margin_m: f64,
+        profiles: Vec<trajectory::DisturbanceProfile>,
+    },
 }
 
 #[derive(Default, Clone, Debug, Serialize)]
@@ -282,6 +296,8 @@ impl Engine {
             Request::ValidateJoints { .. } => "validate_joints",
             Request::TelemetrySnapshot => "telemetry_snapshot",
             Request::SolveSpatial { .. } => "solve_spatial",
+            Request::SmoothTrajectory { .. } => "smooth_trajectory",
+            Request::DisturbanceBenchmark { .. } => "disturbance_benchmark",
         };
         match request {
             Request::Estop { reason } => {
@@ -396,6 +412,34 @@ impl Engine {
                 });
             }
             Request::SolveSpatial { params } => return spatial_tool_result(&params),
+            Request::SmoothTrajectory {
+                waypoints,
+                limits,
+                obstacles,
+            } => {
+                return match trajectory::smooth_trajectory_kinematic(
+                    &waypoints, &limits, &obstacles,
+                ) {
+                    Ok(report) => json!({"ok": true, "result": report}),
+                    Err(err) => self.fail("smooth_trajectory", &err),
+                };
+            }
+            Request::DisturbanceBenchmark {
+                nominal,
+                obstacles,
+                safety_margin_m,
+                profiles,
+            } => {
+                return match trajectory::run_disturbance_benchmark(
+                    &nominal,
+                    &obstacles,
+                    safety_margin_m,
+                    &profiles,
+                ) {
+                    Ok(report) => json!({"ok": true, "result": report}),
+                    Err(err) => self.fail("disturbance_benchmark", &err),
+                };
+            }
             _ => {}
         }
         if let Request::Init { scenario } = request {
@@ -521,7 +565,9 @@ impl Engine {
             | Request::ValidateVelocity { .. }
             | Request::ValidateJoints { .. }
             | Request::TelemetrySnapshot
-            | Request::SolveSpatial { .. } => unreachable!(),
+            | Request::SolveSpatial { .. }
+            | Request::SmoothTrajectory { .. }
+            | Request::DisturbanceBenchmark { .. } => unreachable!(),
         }
         json!({"ok": true, "result": self.snapshot()})
     }
@@ -551,6 +597,10 @@ impl Engine {
             Some("validate_velocity") => &["op", "pose", "cmd", "obstacles", "env", "now_ms"],
             Some("validate_joints") => &["op", "commands", "limits"],
             Some("solve_spatial") => &["op", "params"],
+            Some("smooth_trajectory") => &["op", "waypoints", "limits", "obstacles"],
+            Some("disturbance_benchmark") => {
+                &["op", "nominal", "obstacles", "safety_margin_m", "profiles"]
+            }
             _ => return self.fail("protocol", "invalid_request"),
         };
         if !parsed
@@ -1143,5 +1193,22 @@ mod tests {
         );
         assert_eq!(res["ok"], true);
         assert_eq!(res["result"]["reachable"], true);
+    }
+
+    #[test]
+    fn trajectory_and_disturbance_dispatch_work() {
+        let mut e = Engine::default();
+        let smoothed = e.dispatch(
+            br#"{"op":"smooth_trajectory","waypoints":[[0.0,0.0,0.0],[0.5,0.2,0.0],[1.0,0.0,0.0]],"limits":{"dt_s":0.5,"max_speed_mps":3.0,"max_accel_mps2":6.0}}"#,
+        );
+        assert_eq!(smoothed["ok"], true);
+        assert_eq!(smoothed["result"]["within_limits"], true);
+
+        let bench = e.dispatch(
+            br#"{"op":"disturbance_benchmark","nominal":[[0.0,0.0,0.0],[1.0,0.0,0.0]],"obstacles":[{"x":0.2,"y":0.4,"radius_m":0.25}],"safety_margin_m":0.1,"profiles":[{"name":"nominal","jitter_m":0.02,"latency_steps":0},{"name":"severe","jitter_m":0.8,"latency_steps":0}]}"#,
+        );
+        assert_eq!(bench["ok"], true);
+        assert_eq!(bench["result"]["total_scenarios"], 2);
+        assert_eq!(bench["result"]["passed_scenarios"], 1);
     }
 }

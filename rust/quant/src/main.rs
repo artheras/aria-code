@@ -7,11 +7,12 @@ mod file_backtest;
 use aria_quant::{
     calculate_greeks, calculate_risk_metrics, check_order_compliance, compute_wacc, dcf_valuation,
     implied_volatility, peer_comps_valuation, price_american_crr, run_backtest,
-    run_engine_backtest, simulate_gbm_parallel, validate_point_in_time, validate_research_backtest,
-    BacktestRequest, DCFInput, EngineBacktestRequest, MonteCarloConfig, OptionSpec, PeerCompsInput,
-    PitCheckRequest, PortfolioInput, ResearchValidationRequest, RiskMetricsInput, RiskPolicy,
-    WACCInput,
+    run_engine_backtest, run_walk_forward_validation, simulate_gbm_parallel,
+    validate_point_in_time, validate_research_backtest, BacktestConfig, BacktestRequest, BarInput,
+    DCFInput, EngineBacktestRequest, MonteCarloConfig, OptionSpec, PeerCompsInput, PitCheckRequest,
+    PortfolioInput, ResearchValidationRequest, RiskMetricsInput, RiskPolicy, WACCInput,
 };
+use serde::Deserialize;
 use std::env;
 use std::io::{self, Read};
 
@@ -26,6 +27,7 @@ fn print_usage() {
            monte-carlo   Run parallel multi-threaded Monte Carlo path simulation\n\
            portfolio     Compute Risk Parity & Minimum Variance portfolio weights\n\
            backtest      Run high-speed event-driven strategy backtest\n\
+           walk-forward  Run purged walk-forward cross-validation backtest\n\
            dcf           Run Discounted Cash Flow (DCF) valuation\n\
            wacc          Compute Weighted Average Cost of Capital (WACC)\n\
            peer-comps    Run Peer Multiples (EV/EBITDA, P/E, EV/Revenue) valuation\n\
@@ -222,6 +224,43 @@ fn main() {
             };
             let res = run_backtest(&req.bars, &req.config);
             println!("{}", serde_json::to_string_pretty(&res).unwrap());
+        }
+        "walk-forward" => {
+            #[derive(Deserialize)]
+            struct WalkForwardCliRequest {
+                bars: Vec<BarInput>,
+                #[serde(default)]
+                config: BacktestConfig,
+                #[serde(default = "default_wf_splits")]
+                n_splits: usize,
+                #[serde(default)]
+                purge_gap: usize,
+                #[serde(default)]
+                embargo_bars: usize,
+            }
+            fn default_wf_splits() -> usize {
+                4
+            }
+            let req: WalkForwardCliRequest = match serde_json::from_str(&raw_json) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("Invalid WalkForwardCliRequest JSON: {}", e);
+                    std::process::exit(1);
+                }
+            };
+            match run_walk_forward_validation(
+                &req.bars,
+                &req.config,
+                req.n_splits,
+                req.purge_gap,
+                req.embargo_bars,
+            ) {
+                Ok(res) => println!("{}", serde_json::to_string_pretty(&res).unwrap()),
+                Err(e) => {
+                    eprintln!("Walk-forward validation error: {}", e);
+                    std::process::exit(1);
+                }
+            }
         }
         "validate-backtest" => {
             let req: ResearchValidationRequest = match serde_json::from_str(&raw_json) {
