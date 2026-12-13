@@ -275,6 +275,7 @@ enum Mode {
         workspace: Option<PathBuf>,
         approve_tool: Option<String>,
     },
+    Stream(engine::stream_mode::StreamOptions),
     Proxy {
         listen: Option<String>,
         upstream: Option<String>,
@@ -504,6 +505,10 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("Unexpected render argument".into());
                 }
                 break Mode::Render(jsonl);
+            }
+            Some("stream") => {
+                let opts = engine::stream_mode::parse_stream_args(args)?;
+                break Mode::Stream(opts);
             }
             Some("exec") => {
                 let (prompt, rest, jsonl) = stream::parse_exec_argv(args)?;
@@ -2005,6 +2010,14 @@ fn run(options: Options) -> Result<i32, String> {
             )?;
             Ok(0)
         }
+        Mode::Stream(stream_opts) => {
+            let mut stdout = std::io::stdout().lock();
+            engine::stream_mode::run_stream_with_writer(
+                &options.workspace,
+                &stream_opts,
+                &mut stdout,
+            )
+        }
         Mode::Proxy {
             listen,
             upstream,
@@ -3033,5 +3046,22 @@ mod tests {
             "run_command"
         ])
         .is_err());
+    }
+
+    #[test]
+    fn stream_subcommand_parses_jsonl_and_prompt() {
+        assert!(matches!(
+            options(&[
+                "stream",
+                "--format=jsonl",
+                "--quiet",
+                "--no-banner",
+                "--prompt=hi"
+            ])
+            .unwrap()
+            .mode,
+            Mode::Stream(_)
+        ));
+        assert!(options(&["stream", "--format=jsonl"]).is_err());
     }
 }

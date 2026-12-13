@@ -66,6 +66,7 @@ pub mod routing;
 pub mod sandbox;
 pub mod skills;
 pub mod sql_readonly;
+pub mod stream_mode;
 pub mod subagent;
 pub mod system_proxy;
 pub mod tabular_tool;
