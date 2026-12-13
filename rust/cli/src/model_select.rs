@@ -52,17 +52,25 @@ pub fn sort_newest_first(names: &mut [String]) {
 pub fn preset_suggested_models(name: &str) -> Vec<&'static str> {
     match name {
         "google" | "vertexai" | "gemini" => vec![
+            "gemini-4-carbon",
+            "gemini-4-neon",
+            "gemini-4-hydrogen",
+            "gemini-4-argon",
             "gemini-3.8-flash",
-            "gemini-3.8-pro",
-            "gemini-2.5-pro",
-            "gemini-2.5-flash",
         ],
-        "openai" => vec!["gpt-4o", "gpt-4o-mini", "o3-mini", "o1"],
+        "openai" => vec!["gpt-6.3-astra", "gpt-4o", "gpt-4o-mini", "o3-mini"],
         "anthropic" => vec![
-            "claude-3-7-sonnet",
-            "claude-3-5-sonnet",
-            "claude-3-5-haiku",
-            "claude-haiku-4-5",
+            "claude-opus-5-5",
+            "claude-sonnet-5-5",
+            "claude-fable-5-2",
+            "claude-haiku-5-5",
+        ],
+        "xai" | "grok" => vec![
+            "grok-4.7",
+            "grok-4.20-reasoning",
+            "grok-4.20",
+            "grok-4-1-fast-reasoning",
+            "grok-3-mini",
         ],
         "deepseek" => vec!["deepseek-chat", "deepseek-reasoner"],
         "dashscope" => vec!["qwen-max", "qwen-plus", "qwen2.5-coder-32b-instruct"],
@@ -72,9 +80,10 @@ pub fn preset_suggested_models(name: &str) -> Vec<&'static str> {
             "Qwen/Qwen2.5-Coder-32B-Instruct",
         ],
         "openrouter" => vec![
+            "openai/gpt-6.3-astra",
+            "anthropic/claude-sonnet-5-5",
+            "google/gemini-4-neon",
             "deepseek/deepseek-r1",
-            "anthropic/claude-3.7-sonnet",
-            "openai/o3-mini",
         ],
         "ollama" => vec!["qwen2.5-coder", "deepseek-r1", "llama3.3"],
         "minimax" => vec!["MiniMax-Text-01", "abab6.5s-chat"],
@@ -186,7 +195,10 @@ mod tests {
 
     #[test]
     fn test_preset_suggested_models() {
-        assert_eq!(preset_suggested_models("openai")[0], "gpt-4o");
+        assert_eq!(preset_suggested_models("openai")[0], "gpt-6.3-astra");
+        assert_eq!(preset_suggested_models("anthropic")[0], "claude-opus-5-5");
+        assert_eq!(preset_suggested_models("google")[0], "gemini-4-carbon");
+        assert_eq!(preset_suggested_models("xai")[0], "grok-4.7");
         assert!(preset_suggested_models("unknown-custom").is_empty());
     }
 }

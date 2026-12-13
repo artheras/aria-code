@@ -96,12 +96,12 @@ impl CloudProvider {
 
     pub fn default_model(self) -> &'static str {
         match self {
-            Self::Arthera | Self::Gemini => "gemini-2.5-flash",
-            Self::OpenAI => "gpt-4o-mini",
-            Self::Anthropic => "claude-sonnet-4-20250514",
+            Self::Arthera | Self::Gemini => "gemini-4-neon",
+            Self::OpenAI => "gpt-6.3-astra",
+            Self::Anthropic => "claude-sonnet-5-5",
             Self::DeepSeek => "deepseek-chat",
-            Self::OpenRouter => "openai/gpt-4o-mini",
-            Self::Xai => "grok-3-mini",
+            Self::OpenRouter => "openai/gpt-6.3-astra",
+            Self::Xai => "grok-4.7",
         }
     }
 
@@ -436,7 +436,13 @@ mod tests {
             CloudProvider::Xai.endpoint_with_base("https://api.x.ai", "grok-4", "k"),
             "https://api.x.ai/v1/chat/completions"
         );
-        assert_eq!(CloudProvider::Xai.default_model(), "grok-3-mini");
+        assert_eq!(CloudProvider::Xai.default_model(), "grok-4.7");
+        assert_eq!(CloudProvider::Gemini.default_model(), "gemini-4-neon");
+        assert_eq!(
+            CloudProvider::Anthropic.default_model(),
+            "claude-sonnet-5-5"
+        );
+        assert_eq!(CloudProvider::OpenAI.default_model(), "gpt-6.3-astra");
     }
 
     #[test]
