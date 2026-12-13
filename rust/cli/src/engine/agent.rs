@@ -1490,7 +1490,7 @@ fn run_cloud_agent_at_endpoint(
             on_tool,
         );
     }
-    let model_id = model.split('/').next_back().unwrap_or(model);
+    let model_id = provider.wire_model_id(model);
     let mut guard = ToolLoopGuard::new(workspace);
     let schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
     let system_prompt = build_system_prompt_for_turn(workspace, prompt);

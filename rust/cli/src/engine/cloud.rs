@@ -17,6 +17,7 @@ pub enum CloudProvider {
     DeepSeek,
     OpenRouter,
     Xai,
+    GitHub,
 }
 
 impl CloudProvider {
@@ -29,6 +30,7 @@ impl CloudProvider {
             "deepseek" => Some(Self::DeepSeek),
             "openrouter" => Some(Self::OpenRouter),
             "xai" | "grok" => Some(Self::Xai),
+            "github" | "github-models" => Some(Self::GitHub),
             _ => None,
         }
     }
@@ -42,6 +44,7 @@ impl CloudProvider {
             Self::DeepSeek => &["DEEPSEEK_API_KEY"],
             Self::OpenRouter => &["OPENROUTER_API_KEY"],
             Self::Xai => &["XAI_API_KEY"],
+            Self::GitHub => &["GITHUB_TOKEN"],
         }
     }
 
@@ -60,6 +63,7 @@ impl CloudProvider {
             Self::DeepSeek => "DeepSeek",
             Self::OpenRouter => "OpenRouter",
             Self::Xai => "xAI",
+            Self::GitHub => "GitHub Models",
         }
     }
 
@@ -79,6 +83,7 @@ impl CloudProvider {
             Self::DeepSeek => &["DEEPSEEK_BASE_URL"],
             Self::OpenRouter => &["OPENROUTER_BASE_URL"],
             Self::Xai => &["XAI_BASE_URL"],
+            Self::GitHub => &["GITHUB_MODELS_BASE_URL"],
         }
     }
 
@@ -91,6 +96,7 @@ impl CloudProvider {
             Self::DeepSeek => "https://api.deepseek.com",
             Self::OpenRouter => "https://openrouter.ai/api",
             Self::Xai => "https://api.x.ai",
+            Self::GitHub => "https://models.github.ai/inference",
         }
     }
 
@@ -102,6 +108,14 @@ impl CloudProvider {
             Self::DeepSeek => "deepseek-chat",
             Self::OpenRouter => "openai/gpt-6.3-astra",
             Self::Xai => "grok-4.7",
+            Self::GitHub => "openai/gpt-4o-mini",
+        }
+    }
+
+    pub fn wire_model_id(self, model: &str) -> &str {
+        match self {
+            Self::OpenRouter | Self::GitHub => model,
+            _ => model.split('/').next_back().unwrap_or(model),
         }
     }
 
@@ -113,11 +127,18 @@ impl CloudProvider {
     }
 
     pub fn endpoint_with_base(self, base: &str, model: &str, api_key: &str) -> String {
-        let model_id = model.split('/').next_back().unwrap_or(model);
+        let model_id = self.wire_model_id(model);
         let root = base.trim().trim_end_matches('/');
         match self {
             Self::Arthera | Self::OpenAI | Self::DeepSeek | Self::OpenRouter | Self::Xai => {
                 if root.ends_with("/v1") {
+                    format!("{root}/chat/completions")
+                } else {
+                    format!("{root}/v1/chat/completions")
+                }
+            }
+            Self::GitHub => {
+                if root.ends_with("/inference") || root.ends_with("/v1") {
                     format!("{root}/chat/completions")
                 } else {
                     format!("{root}/v1/chat/completions")
@@ -148,7 +169,7 @@ impl CloudProvider {
         if self != Self::Gemini {
             return self.endpoint_with_base(base, model, api_key);
         }
-        let model_id = model.split('/').next_back().unwrap_or(model);
+        let model_id = self.wire_model_id(model);
         let root = base.trim().trim_end_matches('/');
         let root = if root.ends_with("/v1beta") {
             root.to_owned()
@@ -237,7 +258,7 @@ pub fn stream_cloud_chat_cancelable(
             provider.display_name()
         )
     })?;
-    let model_id = model.split('/').next_back().unwrap_or(model);
+    let model_id = provider.wire_model_id(model);
     let url = provider.endpoint(model, &api_key);
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
@@ -249,7 +270,8 @@ pub fn stream_cloud_chat_cancelable(
         | CloudProvider::OpenAI
         | CloudProvider::DeepSeek
         | CloudProvider::OpenRouter
-        | CloudProvider::Xai => {
+        | CloudProvider::Xai
+        | CloudProvider::GitHub => {
             let mut payload = json!({
                 "model": model_id,
                 "stream": true,
@@ -317,7 +339,8 @@ pub fn stream_cloud_chat_cancelable(
             | CloudProvider::OpenAI
             | CloudProvider::DeepSeek
             | CloudProvider::OpenRouter
-            | CloudProvider::Xai => parse_openai_sse_data(data),
+            | CloudProvider::Xai
+            | CloudProvider::GitHub => parse_openai_sse_data(data),
             CloudProvider::Anthropic => parse_anthropic_sse_data(data),
             CloudProvider::Gemini => parse_gemini_sse_data(data),
         };
@@ -443,6 +466,15 @@ mod tests {
             "claude-sonnet-5-5"
         );
         assert_eq!(CloudProvider::OpenAI.default_model(), "gpt-6.3-astra");
+        assert_eq!(CloudProvider::GitHub.default_model(), "openai/gpt-4o-mini");
+        assert_eq!(
+            CloudProvider::GitHub.endpoint("openai/gpt-4o-mini", "k"),
+            "https://models.github.ai/inference/chat/completions"
+        );
+        assert_eq!(
+            CloudProvider::GitHub.wire_model_id("openai/gpt-4o-mini"),
+            "openai/gpt-4o-mini"
+        );
     }
 
     #[test]

@@ -80,10 +80,17 @@ pub fn preset_suggested_models(name: &str) -> Vec<&'static str> {
             "Qwen/Qwen2.5-Coder-32B-Instruct",
         ],
         "openrouter" => vec![
+            "x-ai/grok-4-fast:free",
             "openai/gpt-6.3-astra",
             "anthropic/claude-sonnet-5-5",
             "google/gemini-4-neon",
             "deepseek/deepseek-r1",
+        ],
+        "github" | "github-models" => vec![
+            "openai/gpt-4o-mini",
+            "openai/gpt-4o",
+            "xai/grok-3-mini",
+            "deepseek/DeepSeek-V3",
         ],
         "ollama" => vec!["qwen2.5-coder", "deepseek-r1", "llama3.3"],
         "minimax" => vec!["MiniMax-Text-01", "abab6.5s-chat"],
@@ -199,6 +206,11 @@ mod tests {
         assert_eq!(preset_suggested_models("anthropic")[0], "claude-opus-5-5");
         assert_eq!(preset_suggested_models("google")[0], "gemini-4-carbon");
         assert_eq!(preset_suggested_models("xai")[0], "grok-4.7");
+        assert_eq!(preset_suggested_models("github")[0], "openai/gpt-4o-mini");
+        assert_eq!(
+            preset_suggested_models("openrouter")[0],
+            "x-ai/grok-4-fast:free"
+        );
         assert!(preset_suggested_models("unknown-custom").is_empty());
     }
 }

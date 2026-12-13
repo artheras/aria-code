@@ -117,6 +117,14 @@ pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
         key_url: "https://console.x.ai/",
     },
     ProviderPreset {
+        id: "github",
+        name: "GitHub Models (Free Tier)",
+        base_url: "https://models.github.ai/inference",
+        model: "openai/gpt-4o-mini",
+        env_key: "GITHUB_TOKEN",
+        key_url: "https://github.com/settings/tokens",
+    },
+    ProviderPreset {
         id: "lmstudio",
         name: "LM Studio (local)",
         base_url: "http://localhost:1234",
