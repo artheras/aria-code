@@ -1,6 +1,7 @@
 pub mod acceptance_revision;
 pub mod account_memory;
 pub mod agent;
+pub mod app_mode;
 pub mod artifacts;
 pub mod audit;
 pub mod auth;

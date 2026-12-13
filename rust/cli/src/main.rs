@@ -276,6 +276,7 @@ enum Mode {
         approve_tool: Option<String>,
     },
     Stream(engine::stream_mode::StreamOptions),
+    App(engine::app_mode::AppOptions),
     Proxy {
         listen: Option<String>,
         upstream: Option<String>,
@@ -505,6 +506,10 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     return Err("Unexpected render argument".into());
                 }
                 break Mode::Render(jsonl);
+            }
+            Some("app") => {
+                let opts = engine::app_mode::parse_app_args(args)?;
+                break Mode::App(opts);
             }
             Some("stream") => {
                 let opts = engine::stream_mode::parse_stream_args(args)?;
@@ -2018,6 +2023,16 @@ fn run(options: Options) -> Result<i32, String> {
                 &mut stdout,
             )
         }
+        Mode::App(app_opts) => {
+            let mut stdout = std::io::stdout().lock();
+            engine::app_mode::serve_app_with_io(
+                &options.workspace,
+                &app_opts,
+                std::io::stdin().lock(),
+                &mut stdout,
+                true,
+            )
+        }
         Mode::Proxy {
             listen,
             upstream,
@@ -3063,5 +3078,15 @@ mod tests {
             Mode::Stream(_)
         ));
         assert!(options(&["stream", "--format=jsonl"]).is_err());
+    }
+
+    #[test]
+    fn app_subcommand_parses_native_flags() {
+        assert!(matches!(
+            options(&["app", "--local", "--model=qwen3:8b"])
+                .unwrap()
+                .mode,
+            Mode::App(_)
+        ));
     }
 }
