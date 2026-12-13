@@ -190,8 +190,7 @@ func verifyFrontend(ctx context.Context, directory string, output io.Writer) err
 	frontend := filepath.Join(root, executable("aria-code-bin"))
 	worker := filepath.Join(root, executable("aria-code-worker"))
 	helper := filepath.Join(contentsDir(root), executable("aria-native"))
-	engine := filepath.Join(root, executable("aria-runtime"))
-	for _, path := range []string{frontend, worker, helper, engine} {
+	for _, path := range []string{frontend, worker, helper} {
 		if err := regular(path); err != nil {
 			return err
 		}
@@ -226,13 +225,6 @@ func verifyFrontend(ctx context.Context, directory string, output io.Writer) err
 	}
 	if workerVersion != version {
 		return fmt.Errorf("frontend/worker version mismatch: %q != %q", version, workerVersion)
-	}
-	engineVersion, err := run(engine, "--version")
-	if err != nil {
-		return err
-	}
-	if "aria-code "+strings.TrimPrefix(engineVersion, "aria-runtime ") != version {
-		return fmt.Errorf("frontend/engine version mismatch: %q != %q", version, engineVersion)
 	}
 	if runtime.GOOS != "windows" {
 		aliases := filepath.Join(temp, "bin")

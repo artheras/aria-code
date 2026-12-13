@@ -138,9 +138,6 @@ func bundle(root, onedir string, frontend bool, output io.Writer) error {
 	if err := installQuant(root, targetDir, onedir, output); err != nil {
 		return err
 	}
-	if frontend {
-		return installRuntime(root, onedir, output)
-	}
 	return nil
 }
 
@@ -189,36 +186,48 @@ func installQuant(root, targetDir, onedir string, output io.Writer) error {
 	return nil
 }
 
-var pyprojectVersion = regexp.MustCompile(`(?m)^version\s*=\s*"([^"]+)"`)
-
-// installRuntime builds the Go engine next to the frozen worker. The Rust
-// frontend runs it for the application, stream and tool-bridge modes, so
-// its version must be the product's.
+// installRuntime builds and bundles the Rust engine (aria-native) next to
+// another frozen program, such as the MCP server, whose Python entry point
+// hands over to it.
 func installRuntime(root, onedir string, output io.Writer) error {
-	body, err := os.ReadFile(filepath.Join(root, "pyproject.toml"))
+	root, err := filepath.Abs(root)
 	if err != nil {
 		return err
 	}
-	m := pyprojectVersion.FindSubmatch(body)
-	if m == nil {
-		return errors.New("pyproject.toml has no version")
+	onedir, err = filepath.Abs(onedir)
+	if err != nil {
+		return err
 	}
-	target := filepath.Join(onedir, executable("aria-runtime"))
+	targetDir := os.Getenv("CARGO_TARGET_DIR")
+	if targetDir == "" {
+		targetDir = "target"
+	}
+	if !filepath.IsAbs(targetDir) {
+		targetDir = filepath.Join(root, "rust", targetDir)
+	}
+	args, built := rustBuild(targetDir)
+	build := exec.Command("cargo", args...)
+	build.Dir = filepath.Join(root, "rust")
+	build.Stdout, build.Stderr = output, output
+	if err := build.Run(); err != nil {
+		return fmt.Errorf("Rust build failed: %w", err)
+	}
+	if err := regular(built); err != nil {
+		return fmt.Errorf("Rust build wrote no binary: %w", err)
+	}
+	target := filepath.Join(onedir, executable("aria-native"))
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("runtime already exists or cannot be inspected: %s", target)
 	}
-	build := exec.Command("go", "build", "-trimpath", "-ldflags", "-s -w -X main.version="+string(m[1]), "-o", target, ".")
-	build.Dir = filepath.Join(root, "go", "runtime")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	build.Stdout, build.Stderr = output, output
-	if err := build.Run(); err != nil {
-		os.Remove(target)
-		return fmt.Errorf("Go runtime build failed: %w", err)
+	temp, err := copyTemporary(built, onedir)
+	if err != nil {
+		return err
 	}
-	if err := regular(target); err != nil {
-		return fmt.Errorf("Go runtime build wrote no binary: %w", err)
+	if err := os.Rename(temp, target); err != nil {
+		os.Remove(temp)
+		return err
 	}
-	fmt.Fprintf(output, "bundled aria-runtime %s at %s\n", m[1], target)
+	fmt.Fprintf(output, "bundled aria-native at %s\n", target)
 	return nil
 }
 

@@ -1,21 +1,14 @@
 # Dockerfile — Aria Code 本地实例
 # 用于 docker compose -f deploy/compose.yaml up aria-local
 
-# The Feishu relay and native application runtime are Go binaries; Cloud Run
-# runs aria-relay when it sets PORT (scripts/container-entrypoint.sh), while
-# local containers use aria-native + aria-runtime.
+# The Feishu relay is a Go binary; Cloud Run runs aria-relay when it sets
+# PORT (scripts/container-entrypoint.sh), while local containers use aria-native.
 FROM golang:1.27.3-bookworm AS go-binaries
 WORKDIR /src/relay
 COPY go/relay/go.mod go/relay/go.sum ./
 RUN go mod download
 COPY go/relay/*.go ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /aria-relay .
-
-WORKDIR /src/runtime
-COPY go/runtime/go.mod go/runtime/go.sum ./
-RUN go mod download
-COPY go/runtime/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /aria-runtime .
 
 FROM rust:1.88-bookworm AS native-cli
 WORKDIR /src/rust
@@ -42,7 +35,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt websockets fastapi "uvicorn[standard]"
 COPY --from=go-binaries /aria-relay /usr/local/bin/aria-relay
-COPY --from=go-binaries /aria-runtime /usr/local/bin/aria-runtime
 COPY --from=native-cli /aria-native /usr/local/bin/aria-native
 
 COPY . .

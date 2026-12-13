@@ -189,16 +189,12 @@ func TestRelativeCargoTargetDirectory(t *testing.T) {
 	if err := os.Rename(goTool, filepath.Join(cargoDir, executable("go"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "pyproject.toml"), []byte("[project]\nversion = \"1.2.3\"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	os.MkdirAll(filepath.Join(root, "go", "runtime"), 0o755)
 	t.Setenv("PATH", cargoDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	if err := bundle(root, dir, true, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := regular(filepath.Join(dir, executable("aria-runtime"))); err != nil {
-		t.Fatal("the Go engine was not bundled", err)
+	if err := regular(filepath.Join(contentsDir(dir), executable("aria-native"))); err != nil {
+		t.Fatal("aria-native was not bundled", err)
 	}
 	if err := regular(filepath.Join(contentsDir(dir), executable("aria-quant"))); err != nil {
 		t.Fatal("aria-quant was not bundled", err)

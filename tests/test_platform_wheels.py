@@ -87,7 +87,7 @@ def test_platform_wheels_carry_all_three_binaries_with_honest_tags(tmp_path):
         "aria_code-1.2.3-py3-none-manylinux_2_35_x86_64.whl",
         "aria_code-1.2.3-py3-none-manylinux_2_39_aarch64.whl",
         "aria_code-1.2.3-py3-none-macosx_13_0_arm64.whl",
-        "aria_code-1.2.3-py3-none-macosx_12_0_x86_64.whl",
+        "aria_code-1.2.3-py3-none-macosx_11_0_x86_64.whl",
         "aria_code-1.2.3-py3-none-win_amd64.whl",
     ])
     for wheel in wheels:
@@ -96,7 +96,7 @@ def test_platform_wheels_carry_all_three_binaries_with_honest_tags(tmp_path):
         with zipfile.ZipFile(wheel) as z:
             names = z.namelist()
             assert not any("worker" in n for n in names), "the frozen Python worker stays out of the wheel"
-            for binary in ("aria-native", "aria-runtime", "aria-quant"):
+            for binary in ("aria-native", "aria-quant"):
                 n = f"aria_code/_bin/{binary}{suffix}"
                 assert (z.getinfo(n).external_attr >> 16) & 0o111, "pip keeps the executable bit from the zip mode"
             meta = z.read("aria_code-1.2.3.dist-info/WHEEL").decode()
@@ -119,11 +119,10 @@ def test_nothing_is_written_when_a_platform_is_missing_or_wrong(tmp_path):
     with pytest.raises(FileNotFoundError, match="macos-x64"):
         platform_wheels.build(pure_wheel(tmp_path), archives, tmp_path / "out")
     assert not (tmp_path / "out").exists()
-    tar_archive(archives / "aria-code-macos-x64.tar.gz", {"aria-code-bin/aria-runtime": macho(12, 0)})
+    tar_archive(archives / "aria-code-macos-x64.tar.gz", {"aria-code-bin/_internal/aria-quant": macho(11, 0)})
     with pytest.raises(ValueError, match="no aria-native"):
         platform_wheels.build(pure_wheel(tmp_path), archives, tmp_path / "out")
     native_files = {
-        "aria-code-bin/aria-runtime": macho(12, 0),
         "aria-code-bin/_internal/aria-native": macho(12, 0),
     }
     tar_archive(archives / "aria-code-macos-x64.tar.gz", native_files)

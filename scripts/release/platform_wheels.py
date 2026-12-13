@@ -38,7 +38,7 @@ PLATFORMS = {
     "macos-x64": ("macosx", "x86_64", ""),
     "windows-x64": ("win", "amd64", ".exe"),
 }
-BINARIES = ("aria-native", "aria-runtime", "aria-quant")
+BINARIES = ("aria-native", "aria-quant")
 MAX_BINARY = 256 << 20
 GLIBC = re.compile(rb"GLIBC_2\.(\d+)(?:\.\d+)?\x00")
 

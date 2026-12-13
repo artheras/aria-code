@@ -48,22 +48,20 @@ def test_native_dev_launcher_resolves_root_with_spaces_from_another_cwd(tmp_path
     script = tree / "scripts/dev/run_native.sh"
     script.parent.mkdir(parents=True)
     shutil.copy2(ROOT / "scripts/dev/run_native.sh", script)
-    (tree / "go/runtime").mkdir(parents=True)
     native = tree / "rust/target/debug/aria-native"
     native.parent.mkdir(parents=True)
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name in ("go", "cargo"):
-        tool = tools / name
-        tool.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" >> "$TOOL_LOG"\n')
-        tool.chmod(0o755)
+    tool = tools / "cargo"
+    tool.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" >> "$TOOL_LOG"\n')
+    tool.chmod(0o755)
     log = tmp_path / "tool.log"
     env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], TOOL_LOG=str(log))
     # Match the interpreter used for the test rather than an unrelated python3.
     native.write_text(
         "#!"
         + sys.executable
-        + '\nimport json,os,sys\nprint(json.dumps({"runtime":os.environ["ARIA_RUNTIME"],"args":sys.argv[1:]}))\n'
+        + '\nimport json,sys\nprint(json.dumps({"args":sys.argv[1:]}))\n'
     )
     native.chmod(0o755)
     for args, expected in (([], ["chat"]), (["-C", "项目 folder", "--help"], ["-C", "项目 folder", "--help"])):
@@ -72,9 +70,8 @@ def test_native_dev_launcher_resolves_root_with_spaces_from_another_cwd(tmp_path
         )
         assert result.returncode == 0, result.stderr
         value = json.loads(result.stdout)
-        assert value["runtime"] == str(tree / "build/native-dev/aria-runtime")
         assert value["args"] == expected
-    assert log.read_text().splitlines()[0] == str(tree / "go/runtime")
+    assert log.read_text().splitlines()[0] == str(tmp_path)
 
 
 def test_prototype_requires_explicit_output_and_preserves_published_assets(tmp_path):
