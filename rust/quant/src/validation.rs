@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::backtest::{run_backtest, BacktestConfig, BarInput};
 use crate::black_scholes::norm_cdf;
 use crate::risk_policy::{check_order_compliance, RiskPolicy};
 
@@ -220,5 +221,192 @@ pub fn validate_research_backtest(req: &ResearchValidationRequest) -> ResearchVa
         oos_retention,
         reasons,
         warnings,
+    }
+}
+
+/// One purged walk-forward fold: expanding/anchored IS prefix `[0..train_end)`
+/// separated from `[test_start..test_end)` by `purge_gap` bars, with `embargo_bars`
+/// reserved after the test window before any subsequent training window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgedWalkForwardFold {
+    pub fold: usize,
+    pub train_start: usize,
+    pub train_end: usize,
+    pub test_start: usize,
+    pub test_end: usize,
+    pub embargo_end: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WalkForwardFoldMetrics {
+    pub fold: usize,
+    pub train_bars: usize,
+    pub test_bars: usize,
+    pub is_sharpe: f64,
+    pub oos_sharpe: f64,
+    pub oos_total_return: f64,
+    pub oos_max_drawdown: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WalkForwardReport {
+    pub total_folds: usize,
+    pub positive_oos_folds: usize,
+    pub mean_is_sharpe: f64,
+    pub mean_oos_sharpe: f64,
+    pub oos_retention: f64,
+    pub dsr: f64,
+    pub folds: Vec<WalkForwardFoldMetrics>,
+}
+
+/// Generate expanding walk-forward folds with purge gap and post-test embargo.
+pub fn purged_walk_forward_splits(
+    n_obs: usize,
+    n_splits: usize,
+    purge_gap: usize,
+    embargo_bars: usize,
+) -> Result<Vec<PurgedWalkForwardFold>, String> {
+    if n_splits == 0 {
+        return Err("n_splits must be at least 1".to_string());
+    }
+    let min_train = 2;
+    let min_test = 2;
+    let step_unit = n_splits + 1;
+    let fold_size = n_obs / step_unit;
+    if fold_size < min_test || fold_size <= purge_gap + min_train {
+        return Err(format!(
+            "insufficient observations ({n_obs}) for {n_splits} folds with purge_gap={purge_gap}"
+        ));
+    }
+    let mut folds = Vec::with_capacity(n_splits);
+    for i in 0..n_splits {
+        let test_start = (i + 1) * fold_size;
+        let test_end = if i + 1 == n_splits {
+            n_obs
+        } else {
+            test_start + fold_size
+        };
+        let train_end = test_start.saturating_sub(purge_gap);
+        if train_end < min_train || test_end - test_start < min_test {
+            return Err(format!(
+                "fold {i} violates minimum bar requirements (train_end={train_end}, test_len={})",
+                test_end - test_start
+            ));
+        }
+        let embargo_end = (test_end + embargo_bars).min(n_obs);
+        folds.push(PurgedWalkForwardFold {
+            fold: i,
+            train_start: 0,
+            train_end,
+            test_start,
+            test_end,
+            embargo_end,
+        });
+    }
+    Ok(folds)
+}
+
+/// Run purged walk-forward backtests over `bars` and aggregate IS vs OOS metrics.
+pub fn run_walk_forward_validation(
+    bars: &[BarInput],
+    config: &BacktestConfig,
+    n_splits: usize,
+    purge_gap: usize,
+    embargo_bars: usize,
+) -> Result<WalkForwardReport, String> {
+    let folds = purged_walk_forward_splits(bars.len(), n_splits, purge_gap, embargo_bars)?;
+    let mut metrics = Vec::with_capacity(folds.len());
+    let mut total_oos_bars = 0usize;
+
+    for fold in &folds {
+        let is_res = run_backtest(&bars[fold.train_start..fold.train_end], config);
+        let oos_res = run_backtest(&bars[fold.test_start..fold.test_end], config);
+        total_oos_bars += fold.test_end - fold.test_start;
+        metrics.push(WalkForwardFoldMetrics {
+            fold: fold.fold,
+            train_bars: fold.train_end - fold.train_start,
+            test_bars: fold.test_end - fold.test_start,
+            is_sharpe: is_res.sharpe_ratio,
+            oos_sharpe: oos_res.sharpe_ratio,
+            oos_total_return: oos_res.total_return_pct,
+            oos_max_drawdown: oos_res.max_drawdown_pct,
+        });
+    }
+
+    let count = metrics.len() as f64;
+    let mean_is_sharpe = metrics.iter().map(|m| m.is_sharpe).sum::<f64>() / count;
+    let mean_oos_sharpe = metrics.iter().map(|m| m.oos_sharpe).sum::<f64>() / count;
+    let positive_oos_folds = metrics.iter().filter(|m| m.oos_sharpe > 0.0).count();
+    let oos_retention = if mean_is_sharpe > 0.0 {
+        ((mean_oos_sharpe / mean_is_sharpe) * 10_000.0).round() / 10_000.0
+    } else {
+        0.0
+    };
+    let dsr = deflated_sharpe_ratio(
+        mean_oos_sharpe,
+        total_oos_bars,
+        folds.len(),
+        0.0,
+        3.0,
+        0.5,
+        config.periods_per_year.max(1.0) as usize,
+    );
+
+    Ok(WalkForwardReport {
+        total_folds: metrics.len(),
+        positive_oos_folds,
+        mean_is_sharpe: (mean_is_sharpe * 10_000.0).round() / 10_000.0,
+        mean_oos_sharpe: (mean_oos_sharpe * 10_000.0).round() / 10_000.0,
+        oos_retention,
+        dsr,
+        folds: metrics,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_bars(n: usize) -> Vec<BarInput> {
+        (0..n)
+            .map(|i| {
+                let base = 100.0 + (i as f64) * 0.4 + ((i % 3) as f64 - 1.0) * 0.2;
+                BarInput {
+                    date: format!("2026-01-{:02}", (i % 28) + 1),
+                    open: base,
+                    high: base + 0.5,
+                    low: base - 0.5,
+                    close: base + 0.3,
+                    volume: 10_000.0,
+                    signal: 1.0,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn purged_walk_forward_enforces_gap_and_embargo() {
+        let folds = purged_walk_forward_splits(100, 4, 5, 3).unwrap();
+        assert_eq!(folds.len(), 4);
+        for f in &folds {
+            assert_eq!(f.train_end + 5, f.test_start);
+            assert!(f.train_end < f.test_start);
+            assert!(f.test_end <= f.embargo_end);
+        }
+        assert_eq!(folds[3].test_end, 100);
+        assert!(purged_walk_forward_splits(10, 4, 5, 2).is_err());
+        assert!(purged_walk_forward_splits(100, 0, 0, 0).is_err());
+    }
+
+    #[test]
+    fn walk_forward_validation_aggregates_is_and_oos_folds() {
+        let bars = sample_bars(120);
+        let report =
+            run_walk_forward_validation(&bars, &BacktestConfig::default(), 3, 2, 2).unwrap();
+        assert_eq!(report.total_folds, 3);
+        assert_eq!(report.folds.len(), 3);
+        assert!(report.positive_oos_folds > 0);
+        assert!(report.mean_oos_sharpe > 0.0);
+        assert!(report.dsr >= 0.0 && report.dsr <= 1.0);
     }
 }

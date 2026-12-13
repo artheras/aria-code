@@ -29,7 +29,9 @@ pub use portfolio::{
 pub use risk_policy::{check_order_compliance, resolve_risk_policy, RiskCheckOutcome, RiskPolicy};
 pub use validation::{
     deflated_sharpe_ratio, expected_max_sharpe, minimum_backtest_length_years,
-    validate_research_backtest, ResearchValidationReport, ResearchValidationRequest,
+    purged_walk_forward_splits, run_walk_forward_validation, validate_research_backtest,
+    PurgedWalkForwardFold, ResearchValidationReport, ResearchValidationRequest,
+    WalkForwardFoldMetrics, WalkForwardReport,
 };
 pub use valuation::{
     calculate_risk_metrics, compute_wacc, dcf_valuation, peer_comps_valuation, DCFInput,
