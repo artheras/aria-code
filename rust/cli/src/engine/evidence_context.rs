@@ -238,6 +238,67 @@ impl TurnEvidence {
         let with_claims = annotate_claims(answer, Some(self));
         annotate_provenance_stamps(&with_claims, &self.provenance)
     }
+
+    /// Serializes turn evidence into the `contracts/delivery-report.v1.schema.json`
+    /// machine-readable contract.
+    pub fn to_delivery_report_v1(&self, status: &str, stop_reason: &str) -> serde_json::Value {
+        let normalized_status = if status == "done" {
+            "done"
+        } else {
+            "incomplete"
+        };
+        let changed: Vec<serde_json::Value> = self
+            .changed_paths
+            .iter()
+            .map(|path| {
+                serde_json::json!({
+                    "path": path,
+                    "added": 0,
+                    "removed": 0,
+                    "created": false,
+                    "symbols": [],
+                    "tested_by": [],
+                })
+            })
+            .collect();
+        let checks: Vec<serde_json::Value> = self
+            .checks
+            .iter()
+            .map(|c| {
+                serde_json::json!({
+                    "command": c.command,
+                    "passed": c.passed,
+                    "exit_code": if c.passed { serde_json::json!(0) } else { serde_json::json!(1) },
+                })
+            })
+            .collect();
+        let not_run: Vec<serde_json::Value> = self
+            .not_run
+            .iter()
+            .map(|cmd| {
+                serde_json::json!({
+                    "command": cmd,
+                    "reason": "not run",
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "status": normalized_status,
+            "changed": changed,
+            "checks": checks,
+            "not_run": not_run,
+            "verified": self.verified,
+            "review": "",
+            "review_lines": [],
+            "behaviour": serde_json::Value::Null,
+            "risk": serde_json::Value::Null,
+            "checkpoints": [],
+            "refused": [],
+            "stop_reason": stop_reason,
+            "next": "",
+            "impact": "",
+        })
+    }
 }
 
 /// Lists the paths a caller may attach, in order, until the byte budget or the
@@ -762,5 +823,46 @@ mod tests {
         assert!(annotated.contains("199"));
         assert!(annotated.contains("yfinance (financial_quote) | verified | market quote"));
         assert!(!annotated.contains(CLAIM_NOTE_HEADER_ZH));
+    }
+
+    #[test]
+    fn delivery_report_v1_matches_schema_contract() {
+        let schema: Value = serde_json::from_str(include_str!(
+            "../../../../contracts/delivery-report.v1.schema.json"
+        ))
+        .expect("valid delivery-report v1 schema");
+        let dir = tempdir().expect("tempdir");
+        let mut ev = TurnEvidence::new(dir.path());
+        ev.record_changed_file("src/lib.rs");
+        ev.verified = Some(true);
+        ev.checks.push(CheckRecord {
+            command: "cargo test".to_string(),
+            passed: true,
+        });
+
+        let report = ev.to_delivery_report_v1("done", "completed");
+        for req in schema["required"].as_array().expect("required array") {
+            let key = req.as_str().expect("required key");
+            assert!(
+                report.get(key).is_some(),
+                "missing required delivery-report v1 key: {key}"
+            );
+        }
+        let change = &report["changed"][0];
+        for req in schema["$defs"]["change"]["required"]
+            .as_array()
+            .expect("change required")
+        {
+            let key = req.as_str().expect("change key");
+            assert!(change.get(key).is_some(), "missing change key: {key}");
+        }
+        let check = &report["checks"][0];
+        for req in schema["$defs"]["check"]["required"]
+            .as_array()
+            .expect("check required")
+        {
+            let key = req.as_str().expect("check key");
+            assert!(check.get(key).is_some(), "missing check key: {key}");
+        }
     }
 }

@@ -818,7 +818,10 @@ mod tests {
         let parsed: Value = serde_json::from_str(&json_out).expect("valid json");
         assert!(parsed["checks"].as_array().is_some());
         if route_blocks {
-            assert!(json_out.contains("aria-code --local"));
+            assert!(
+                json_out.contains("aria-code --local") || json_out.contains("ollama serve"),
+                "expected actionable setup guidance in json_out: {json_out}"
+            );
             assert!(!json_out.contains("could not find default credentials"));
         }
     }

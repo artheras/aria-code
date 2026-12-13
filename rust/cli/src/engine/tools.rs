@@ -1984,8 +1984,98 @@ pub fn tool_schemas() -> Value {
             }
         }
     }));
+    schemas.push(json!({
+        "type": "function",
+        "function": {
+            "name": "risk_policy_check",
+            "description": "Evaluate a proposed position or trade against default or layered institutional risk policies (position weight, leverage, drawdown circuit-breaker, cash reserve, short-selling).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target_weight": { "type": "number", "description": "Proposed portfolio weight (e.g. 0.12 for 12%)" },
+                    "gross_leverage": { "type": "number", "description": "Proposed gross leverage (e.g. 1.0)" },
+                    "current_drawdown_pct": { "type": "number", "description": "Current drawdown ratio (e.g. 0.05 for 5%)" },
+                    "cash_reserve_pct": { "type": "number", "description": "Remaining cash reserve ratio (e.g. 0.15 for 15%)" },
+                    "is_short": { "type": "boolean", "description": "Whether the proposed order is a short position" },
+                    "max_position_weight": { "type": "number", "description": "Optional override max position weight" },
+                    "max_leverage": { "type": "number", "description": "Optional override max leverage" },
+                    "max_drawdown_pct": { "type": "number", "description": "Optional override max drawdown circuit-breaker" },
+                    "min_cash_reserve_pct": { "type": "number", "description": "Optional override minimum cash reserve" },
+                    "allow_short": { "type": "boolean", "description": "Optional override allowing short sales" }
+                },
+                "required": ["target_weight"]
+            }
+        }
+    }));
     schemas.extend(super::quant_tools::tool_schemas());
     Value::Array(schemas)
+}
+
+fn execute_risk_policy_check(args: &Value) -> Result<Value, String> {
+    let target_weight = args
+        .get("target_weight")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| "risk_policy_check requires numeric 'target_weight'".to_string())?;
+    let gross_leverage = args
+        .get("gross_leverage")
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0);
+    let current_drawdown_pct = args
+        .get("current_drawdown_pct")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let cash_reserve_pct = args
+        .get("cash_reserve_pct")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.10);
+    let is_short = args
+        .get("is_short")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let base = super::risk_policy::RiskPolicy::default_policy("default");
+    let mut override_policy = base.clone();
+    override_policy.name = "request".to_string();
+    if let Some(v) = args.get("max_position_weight").and_then(Value::as_f64) {
+        override_policy.max_position_weight = v;
+    }
+    if let Some(v) = args.get("max_leverage").and_then(Value::as_f64) {
+        override_policy.max_leverage = v;
+    }
+    if let Some(v) = args.get("max_drawdown_pct").and_then(Value::as_f64) {
+        override_policy.max_drawdown_pct = v;
+    }
+    if let Some(v) = args.get("min_cash_reserve_pct").and_then(Value::as_f64) {
+        override_policy.min_cash_reserve_pct = v;
+    }
+    if let Some(v) = args.get("allow_short").and_then(Value::as_bool) {
+        override_policy.allow_short = v;
+    }
+
+    let effective = super::risk_policy::resolve_risk_policy("effective", &[base, override_policy]);
+    let outcome = super::risk_policy::check_order_compliance(
+        &effective,
+        target_weight,
+        gross_leverage,
+        current_drawdown_pct,
+        cash_reserve_pct,
+        is_short,
+    );
+    Ok(json!({
+        "allowed": outcome.allowed,
+        "requires_approval": outcome.requires_approval,
+        "violations": outcome.violations,
+        "warnings": outcome.warnings,
+        "effective_policy": {
+            "name": outcome.effective_policy.name,
+            "max_position_weight": outcome.effective_policy.max_position_weight,
+            "max_leverage": outcome.effective_policy.max_leverage,
+            "max_drawdown_pct": outcome.effective_policy.max_drawdown_pct,
+            "approval_required_above_weight": outcome.effective_policy.approval_required_above_weight,
+            "min_cash_reserve_pct": outcome.effective_policy.min_cash_reserve_pct,
+            "allow_short": outcome.effective_policy.allow_short,
+        }
+    }))
 }
 
 fn global_process_manager() -> &'static std::sync::Mutex<super::processes::ProcessManager> {
@@ -2711,6 +2801,7 @@ fn execute_tool_with_xlsx_write_mode(
         "risk_metrics" => super::quant_tools::execute_risk_metrics(args),
         "wacc_valuation" => super::quant_tools::execute_wacc_valuation(args),
         "peer_comps" => super::quant_tools::execute_peer_comps(args),
+        "risk_policy_check" => execute_risk_policy_check(args),
         "inspect_data" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
             let max_rows = args
@@ -3833,5 +3924,23 @@ mod tests {
         );
         assert_eq!(denied["ok"], false);
         assert!(denied["error"].as_str().unwrap().contains("denied"));
+    }
+
+    #[test]
+    fn risk_policy_check_tool_enforces_strictest_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = execute_tool(
+            dir.path(),
+            "risk_policy_check",
+            &json!({
+                "target_weight": 0.30,
+                "max_position_weight": 0.20,
+                "is_short": true
+            }),
+            false,
+        );
+        assert_eq!(blocked["ok"], true);
+        assert_eq!(blocked["data"]["allowed"], false);
+        assert!(blocked["data"]["violations"].as_array().unwrap().len() >= 2);
     }
 }
