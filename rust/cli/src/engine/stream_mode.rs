@@ -188,26 +188,39 @@ pub fn run_stream_with_writer<W: Write>(
         }
     };
 
-    let answer_res = if !opts.local {
-        if let Some(cloud_provider) = cloud::CloudProvider::from_id(&provider_id) {
-            let api_key = cloud_provider.resolve_api_key().ok_or_else(|| {
-                format!(
-                    "Missing API key for {} ({})",
-                    cloud_provider.display_name(),
-                    cloud_provider.api_key_env().join(" or ")
+    let answer_res = agent::with_allowed_tools_scope(&opts.allow_tools, || {
+        if !opts.local {
+            if let Some(cloud_provider) = cloud::CloudProvider::from_id(&provider_id) {
+                let api_key = cloud_provider.resolve_api_key().ok_or_else(|| {
+                    format!(
+                        "Missing API key for {} ({})",
+                        cloud_provider.display_name(),
+                        cloud_provider.api_key_env().join(" or ")
+                    )
+                })?;
+                agent::run_cloud_agent(
+                    cloud_provider,
+                    &api_key,
+                    &model,
+                    workspace,
+                    &opts.prompt,
+                    opts.allow_write,
+                    8,
+                    Duration::from_secs(120),
+                    log_tool,
                 )
-            })?;
-            agent::run_cloud_agent(
-                cloud_provider,
-                &api_key,
-                &model,
-                workspace,
-                &opts.prompt,
-                opts.allow_write,
-                8,
-                Duration::from_secs(120),
-                log_tool,
-            )
+            } else {
+                agent::run_native_agent(
+                    &resolved_url,
+                    &model,
+                    workspace,
+                    &opts.prompt,
+                    opts.allow_write,
+                    8,
+                    Duration::from_secs(120),
+                    log_tool,
+                )
+            }
         } else {
             agent::run_native_agent(
                 &resolved_url,
@@ -220,18 +233,7 @@ pub fn run_stream_with_writer<W: Write>(
                 log_tool,
             )
         }
-    } else {
-        agent::run_native_agent(
-            &resolved_url,
-            &model,
-            workspace,
-            &opts.prompt,
-            opts.allow_write,
-            8,
-            Duration::from_secs(120),
-            log_tool,
-        )
-    };
+    });
 
     let w = out_cell.into_inner();
     match answer_res {

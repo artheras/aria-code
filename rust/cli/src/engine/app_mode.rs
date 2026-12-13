@@ -444,6 +444,7 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                     let session_id_worker = session_id.clone();
                     let workspace_str = workspace.display().to_string();
                     let allow_write = opts.allow_write;
+                    let allow_tools_worker = opts.allow_tools.clone();
                     let local_only = opts.local;
 
                     let handle = scope.spawn(move || {
@@ -485,15 +486,38 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                             );
                         };
 
-                        let answer_res = if !local_only {
-                            if let Some(cloud_provider) =
-                                cloud::CloudProvider::from_id(&provider_ref)
-                            {
-                                match cloud_provider.resolve_api_key() {
-                                    Some(api_key) => {
-                                        agent::run_cloud_agent_with_history_cancelable(
-                                            cloud_provider,
-                                            &api_key,
+                        let answer_res =
+                            agent::with_allowed_tools_scope(&allow_tools_worker, || {
+                                if !local_only {
+                                    if let Some(cloud_provider) =
+                                        cloud::CloudProvider::from_id(&provider_ref)
+                                    {
+                                        match cloud_provider.resolve_api_key() {
+                                            Some(api_key) => {
+                                                agent::run_cloud_agent_with_history_cancelable(
+                                                    cloud_provider,
+                                                    &api_key,
+                                                    &model_ref,
+                                                    workspace,
+                                                    &snapshot,
+                                                    &text,
+                                                    allow_write,
+                                                    8,
+                                                    Duration::from_secs(120),
+                                                    should_cancel,
+                                                    on_tool_start,
+                                                    on_tool,
+                                                )
+                                            }
+                                            None => Err(format!(
+                                                "Missing API key for {} ({})",
+                                                cloud_provider.display_name(),
+                                                cloud_provider.api_key_env().join(" or ")
+                                            )),
+                                        }
+                                    } else {
+                                        agent::run_native_agent_with_history_streaming_cancelable(
+                                            &url_ref,
                                             &model_ref,
                                             workspace,
                                             &snapshot,
@@ -504,70 +528,50 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                                             should_cancel,
                                             on_tool_start,
                                             on_tool,
+                                            |delta| {
+                                                if !delta.is_empty() {
+                                                    let _ = emit_event(
+                                                        out_ref,
+                                                        &json!({
+                                                            "protocol": 1,
+                                                            "type": "assistant.delta",
+                                                            "turn_id": turn_id_worker,
+                                                            "delta": delta
+                                                        }),
+                                                    );
+                                                }
+                                            },
                                         )
                                     }
-                                    None => Err(format!(
-                                        "Missing API key for {} ({})",
-                                        cloud_provider.display_name(),
-                                        cloud_provider.api_key_env().join(" or ")
-                                    )),
+                                } else {
+                                    agent::run_native_agent_with_history_streaming_cancelable(
+                                        &url_ref,
+                                        &model_ref,
+                                        workspace,
+                                        &snapshot,
+                                        &text,
+                                        allow_write,
+                                        8,
+                                        Duration::from_secs(120),
+                                        should_cancel,
+                                        on_tool_start,
+                                        on_tool,
+                                        |delta| {
+                                            if !delta.is_empty() {
+                                                let _ = emit_event(
+                                                    out_ref,
+                                                    &json!({
+                                                        "protocol": 1,
+                                                        "type": "assistant.delta",
+                                                        "turn_id": turn_id_worker,
+                                                        "delta": delta
+                                                    }),
+                                                );
+                                            }
+                                        },
+                                    )
                                 }
-                            } else {
-                                agent::run_native_agent_with_history_streaming_cancelable(
-                                    &url_ref,
-                                    &model_ref,
-                                    workspace,
-                                    &snapshot,
-                                    &text,
-                                    allow_write,
-                                    8,
-                                    Duration::from_secs(120),
-                                    should_cancel,
-                                    on_tool_start,
-                                    on_tool,
-                                    |delta| {
-                                        if !delta.is_empty() {
-                                            let _ = emit_event(
-                                                out_ref,
-                                                &json!({
-                                                    "protocol": 1,
-                                                    "type": "assistant.delta",
-                                                    "turn_id": turn_id_worker,
-                                                    "delta": delta
-                                                }),
-                                            );
-                                        }
-                                    },
-                                )
-                            }
-                        } else {
-                            agent::run_native_agent_with_history_streaming_cancelable(
-                                &url_ref,
-                                &model_ref,
-                                workspace,
-                                &snapshot,
-                                &text,
-                                allow_write,
-                                8,
-                                Duration::from_secs(120),
-                                should_cancel,
-                                on_tool_start,
-                                on_tool,
-                                |delta| {
-                                    if !delta.is_empty() {
-                                        let _ = emit_event(
-                                            out_ref,
-                                            &json!({
-                                                "protocol": 1,
-                                                "type": "assistant.delta",
-                                                "turn_id": turn_id_worker,
-                                                "delta": delta
-                                            }),
-                                        );
-                                    }
-                                },
-                            )
-                        };
+                            });
 
                         match answer_res {
                             Ok(answer) => {

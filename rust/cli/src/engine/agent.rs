@@ -142,6 +142,39 @@ fn build_system_prompt_for_turn(workspace: &Path, user_prompt: &str) -> String {
     prompt
 }
 
+thread_local! {
+    static EXPLICIT_ALLOW_TOOLS: std::cell::RefCell<Option<std::collections::HashSet<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct AllowToolsReset(Option<std::collections::HashSet<String>>);
+
+impl Drop for AllowToolsReset {
+    fn drop(&mut self) {
+        EXPLICIT_ALLOW_TOOLS.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+pub fn with_allowed_tools_scope<R>(allow_tools: &[String], f: impl FnOnce() -> R) -> R {
+    if allow_tools.is_empty() {
+        return f();
+    }
+    let next: std::collections::HashSet<String> = allow_tools
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if next.is_empty() {
+        return f();
+    }
+    let prev = EXPLICIT_ALLOW_TOOLS.with(|cell| cell.borrow_mut().replace(next));
+    let _reset = AllowToolsReset(prev);
+    f()
+}
+
 struct ToolLoopGuard {
     state: ToolLoopState,
     mcp: mcp::McpRegistry,
@@ -150,6 +183,7 @@ struct ToolLoopGuard {
     proof: proof::ProofCollector,
     evidence: evidence_context::TurnEvidence,
     local_model_only: bool,
+    explicit_allowlist: Option<std::collections::HashSet<String>>,
     trace: diagnostic_trace::DiagnosticTraceStore,
 }
 
@@ -176,6 +210,7 @@ impl ToolLoopGuard {
                 allowed_tools.insert(name.to_string());
             }
         }
+        let explicit_allowlist = EXPLICIT_ALLOW_TOOLS.with(|cell| cell.borrow().clone());
         Self {
             state: ToolLoopState::default(),
             mcp,
@@ -184,6 +219,7 @@ impl ToolLoopGuard {
             proof: proof::ProofCollector::default(),
             evidence: evidence_context::TurnEvidence::new(workspace),
             local_model_only: false,
+            explicit_allowlist,
             trace: diagnostic_trace::DiagnosticTraceStore::new(
                 workspace.join(".aria"),
                 "native-turn",
@@ -230,7 +266,23 @@ impl ToolLoopGuard {
             .cloned()
             .unwrap_or_default();
         arr.extend(self.mcp.tool_schemas().iter().cloned());
-        Value::Array(arr)
+        self.filter_by_explicit_allowlist(Value::Array(arr))
+    }
+
+    fn filter_by_explicit_allowlist(&self, mut schemas: Value) -> Value {
+        let Some(ref allow) = self.explicit_allowlist else {
+            return schemas;
+        };
+        if let Some(entries) = schemas.as_array_mut() {
+            entries.retain(|schema| {
+                schema
+                    .get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| allow.contains(name))
+            });
+        }
+        schemas
     }
 
     fn tool_schemas_for_mode(&self, allow_write: bool, is_home: bool) -> Value {
@@ -241,7 +293,7 @@ impl ToolLoopGuard {
                     entries.retain(|schema| schema["function"]["name"] != "spawn_subagent");
                 }
             }
-            return schemas;
+            return self.filter_by_explicit_allowlist(schemas);
         }
         let mut arr: Vec<Value> = tools::tool_schemas()
             .as_array()
@@ -280,7 +332,7 @@ impl ToolLoopGuard {
             })
             .collect();
         arr.extend(self.mcp.tool_schemas().iter().cloned());
-        Value::Array(arr)
+        self.filter_by_explicit_allowlist(Value::Array(arr))
     }
 
     #[cfg(test)]
@@ -295,6 +347,15 @@ impl ToolLoopGuard {
     }
 
     fn preflight(&self, workspace: &Path, call: &ToolCall) -> Option<Value> {
+        if let Some(ref allow) = self.explicit_allowlist {
+            if !allow.contains(&call.name) {
+                crate::engine::roi::record_blocked_action();
+                return Some(json!({
+                    "ok": false,
+                    "error": format!("Tool `{}` is not permitted by --allow-tools", call.name)
+                }));
+            }
+        }
         if self.local_model_only && call.name == "spawn_subagent" {
             // The generic tool can choose a separate model provider or endpoint.
             return Some(
@@ -2682,6 +2743,30 @@ for line in sys.stdin:
         assert!(!coder.is_override);
         assert_eq!(coder.provider, "openai");
         assert_eq!(coder.model, "gpt-4o");
+    }
+
+    #[test]
+    fn explicit_allow_tools_filters_schemas_and_blocks_disallowed_calls() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "hello\n").unwrap();
+        with_allowed_tools_scope(&["read_file".to_string()], || {
+            let mut guard = ToolLoopGuard::new(dir.path());
+            let schemas = guard.tool_schemas_for_mode(true, false);
+            let names: Vec<&str> = schemas
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|s| s["function"]["name"].as_str())
+                .collect();
+            assert_eq!(names, vec!["read_file"]);
+
+            let blocked_call = ToolCall {
+                name: "list_files".into(),
+                arguments: json!({"path": "."}),
+            };
+            let blocked_out = guard.execute(dir.path(), &blocked_call, true, &mut |_, _, _| {});
+            assert!(blocked_out.contains("not permitted by --allow-tools"));
+        });
     }
 }
 
