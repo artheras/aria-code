@@ -135,11 +135,22 @@ func TestModelCallsMCPToolsUnderApproval(t *testing.T) {
 	})
 	s.done = make(chan struct{})
 	s.runTurn(context.Background(), "t", "use the fake tools")
-	joined := strings.Join(results, "\n")
-	// The read-only tool runs; the other needs an approval this headless
-	// server cannot give.
-	if !strings.Contains(joined, "echo: hi") || strings.Contains(joined, "touched") || !strings.Contains(joined, "declined") {
-		t.Fatal(joined)
+	// The read-only tool runs. The mutation needs authorization a headless
+	// turn cannot obtain; a user never chose to decline it.
+	if len(results) != 2 {
+		t.Fatalf("want two tool responses, got %v", results)
+	}
+	var read, write toolResult
+	if err := json.Unmarshal([]byte(results[0]), &read); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(results[1]), &write); err != nil {
+		t.Fatal(err)
+	}
+	if !read.Success || read.Data["content"] != "echo: hi" || write.Success ||
+		strings.Contains(results[1], "touched") ||
+		!strings.Contains(write.Error, "approval required") || strings.Contains(write.Error, "declined by user") {
+		t.Fatal(results)
 	}
 }
 
