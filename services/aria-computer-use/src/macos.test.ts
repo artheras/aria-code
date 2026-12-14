@@ -156,3 +156,35 @@ test("callMacosTool macos_screenshot maps image_base64 to _image", async () => {
   assert.equal("image_base64" in res, false);
   assert.equal(res.width_points, 1512);
 });
+
+test("callMacosTool handles macos_scroll, macos_drag, and macos_clipboard", async () => {
+  const calls: string[][] = [];
+  const approvals: string[] = [];
+  const exec = (_bin: string, args: string[]) => {
+    calls.push(args);
+    return JSON.stringify({ ok: true });
+  };
+  const approve = async (action: string) => {
+    approvals.push(action);
+  };
+
+  await callMacosTool("macos_scroll", { dx: 0, dy: -120, x: 100, y: 200 }, { binary: "/fake/bridge", exec, approve });
+  assert.equal(approvals.length, 0);
+  assert.deepEqual(calls[0], ["scroll", "--dx", "0", "--dy", "-120", "--x", "100", "--y", "200"]);
+
+  await callMacosTool(
+    "macos_drag",
+    { from_x: 10, from_y: 20, to_x: 110, to_y: 220, steps: 5 },
+    { binary: "/fake/bridge", exec, approve },
+  );
+  assert.deepEqual(approvals, ["macOS drag"]);
+  assert.deepEqual(calls[1], ["drag", "--from-x", "10", "--from-y", "20", "--to-x", "110", "--to-y", "220", "--steps", "5"]);
+
+  await callMacosTool(
+    "macos_clipboard",
+    { action: "write", text: "hello" },
+    { binary: "/fake/bridge", exec, approve },
+  );
+  assert.deepEqual(approvals, ["macOS drag", "macOS clipboard write"]);
+  assert.deepEqual(calls[2], ["clipboard", "--action", "write", "--text", "hello"]);
+});

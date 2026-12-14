@@ -715,6 +715,65 @@
         "destructiveHint": true,
         "openWorldHint": true
       }
+    },
+    {
+      "name": "macos_scroll",
+      "description": "Scroll by pixel deltas (dx, dy) on macOS, optionally moving to (x, y) first.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dx": { "type": "integer" },
+          "dy": { "type": "integer" },
+          "x": { "type": "number" },
+          "y": { "type": "number" }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "macos_drag",
+      "description": "Drag from (from_x, from_y) to (to_x, to_y) on macOS via CGEvent after user approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "from_x": { "type": "number" },
+          "from_y": { "type": "number" },
+          "to_x": { "type": "number" },
+          "to_y": { "type": "number" },
+          "steps": { "type": "integer" }
+        },
+        "required": ["from_x", "from_y", "to_x", "to_y"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "macos_clipboard",
+      "description": "Read from or write text to the macOS clipboard after user approval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["read", "write"] },
+          "text": { "type": "string" }
+        },
+        "required": ["action"],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "openWorldHint": true
+      }
     }
   ]
 }

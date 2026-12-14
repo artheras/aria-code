@@ -240,6 +240,55 @@ export async function callMacosTool(
       if (approve) await approve("macOS key press", key);
       return runMacosBridge("press", cliArgs, opts);
     }
+    case "macos_scroll": {
+      const dx = typeof args.dx === "number" ? Math.trunc(args.dx) : 0;
+      const dy = typeof args.dy === "number" ? Math.trunc(args.dy) : 0;
+      const cliArgs = ["--dx", String(dx), "--dy", String(dy)];
+      if (typeof args.x === "number" && typeof args.y === "number") {
+        cliArgs.push("--x", String(args.x), "--y", String(args.y));
+      }
+      return runMacosBridge("scroll", cliArgs, opts);
+    }
+    case "macos_drag": {
+      if (
+        typeof args.from_x !== "number" ||
+        typeof args.from_y !== "number" ||
+        typeof args.to_x !== "number" ||
+        typeof args.to_y !== "number"
+      ) {
+        throw new Error("from_x, from_y, to_x, and to_y numeric coordinates are required");
+      }
+      const cliArgs = [
+        "--from-x",
+        String(args.from_x),
+        "--from-y",
+        String(args.from_y),
+        "--to-x",
+        String(args.to_x),
+        "--to-y",
+        String(args.to_y),
+      ];
+      if (typeof args.steps === "number" && Number.isInteger(args.steps)) {
+        cliArgs.push("--steps", String(args.steps));
+      }
+      if (approve) {
+        await approve("macOS drag", `(${args.from_x}, ${args.from_y}) -> (${args.to_x}, ${args.to_y})`);
+      }
+      return runMacosBridge("drag", cliArgs, opts);
+    }
+    case "macos_clipboard": {
+      const action = args.action === "write" ? "write" : "read";
+      const cliArgs = ["--action", action];
+      if (action === "write") {
+        const text = typeof args.text === "string" ? args.text : "";
+        if (!text) throw new Error("text is required for clipboard write");
+        if (approve) await approve("macOS clipboard write", `${text.length} chars`);
+        cliArgs.push("--text", text);
+      } else if (approve) {
+        await approve("macOS clipboard read", "system pasteboard");
+      }
+      return runMacosBridge("clipboard", cliArgs, opts);
+    }
     default:
       throw new Error(`Unknown macOS tool: ${name}`);
   }
