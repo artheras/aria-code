@@ -142,9 +142,14 @@ type agentHooks struct {
 func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, contents []*genai.Content, prompt string, hooks agentHooks) ([]*genai.Content, string, error) {
 	var referenceImages []*genai.Part
 	hooks.referenceImages = &referenceImages
-	references, err := resolveReferences(ctx, s, prompt, hooks, c)
-	if err != nil {
-		return contents, "", err
+	browserOnly := c.boolean("browser_only", false)
+	var references string
+	if !browserOnly {
+		var err error
+		references, err = resolveReferences(ctx, s, prompt, hooks, c)
+		if err != nil {
+			return contents, "", err
+		}
 	}
 	contents = settlePending(contents)
 	system := "You are Aria, Arthera's assistant. Answer in the user's language. Never refer to internal agent role names."
@@ -173,7 +178,15 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 		if subagentDepth(ctx) > 0 {
 			tools = dropTools(tools, "spawn_subagent")
 		}
-		system += domainPromptGuardrails(prompt)
+		if browserOnly {
+			tools = browserOnlyTools(tools)
+			if len(tools) == 0 {
+				return contents, "", errors.New("browser-only mode requires an available browser MCP")
+			}
+			system = "You are Aria. Use only the offered browser tools, one UI call at a time. Observe the real page before targeting a visible control. After a changed or failed action, observe again. Do not claim completion without seeing the requested outcome. Answer in the user's language."
+		} else {
+			system += domainPromptGuardrails(prompt)
+		}
 		system += hooks.instructions
 	}
 	// The project's change contract bounds this request: the model reads it
@@ -192,7 +205,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 		hooks.evidence.gate = newReviewGate(c)
 		// Checks run like run_command, under its policy, without a prompt:
 		// they are the planner's or the project's, not the model's.
-		if !remoteScope() && c.boolean("network_enabled", true) && !s.readOnly {
+		if !browserOnly && !remoteScope() && c.boolean("network_enabled", true) && !s.readOnly {
 			hooks.evidence.accept = newAcceptanceGate(c, s.workspace)
 			timeout := float64(300)
 			if n, ok := pyInt(c["acceptance_timeout"]); ok && n > 0 {
@@ -242,7 +255,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 	router := newRoleRouter(p, c)
 	coderProvider := router.ProviderForRole(RoleCoder)
 	reviewerProvider := router.ProviderForRole(RoleReviewer)
-	if !greeting && !s.readOnly && (c.text("planner_model", "") != "" || c.boolean("planner_enabled", false)) {
+	if !browserOnly && !greeting && !s.readOnly && (c.text("planner_model", "") != "" || c.boolean("planner_enabled", false)) {
 		if plan := runPlannerPhase(ctx, router.ProviderForRole(RolePlanner), request+references, hooks.emit); plan != "" {
 			userContent.Parts[0] = genai.NewPartFromText("[Planner Blueprint]\n" + plan + "\n\n[User Request]\n" + request + references)
 		}
@@ -334,7 +347,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 		reads := map[string]toolResult{}
 		preResults := make([]*toolResult, len(calls))
 		preApprovals := make([]string, len(calls))
-		if !greeting && len(calls) > 1 && isConcurrentReadOnlyBatch(calls) {
+		if !browserOnly && !greeting && len(calls) > 1 && isConcurrentReadOnlyBatch(calls) {
 			type pendingRead struct {
 				idx  int
 				key  string
@@ -422,12 +435,13 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 				d, known = hooks.mcp.definition(call.Name)
 				isMCP = known
 			}
+			browserExcluded := browserOnly && (!isMCP || !browserToolAllowed(call.Name))
 			verdict := ContractVerdict{Allowed: true}
 			if contract != nil && known && !greeting {
 				verdict = contract.Check(call.Name, call.Args)
 			}
 			vetoed := ""
-			if hooks.hook != nil && known && !greeting && verdict.Allowed {
+			if !browserExcluded && hooks.hook != nil && known && !greeting && verdict.Allowed {
 				if ok, why := hooks.hook(ctx, "PreToolUse", call.Name, call.Args, nil); !ok {
 					vetoed = why
 				}
@@ -435,6 +449,8 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 			switch {
 			case greeting:
 				result = failed(errors.New("standalone social message: reply directly without tools or file inspection"))
+			case browserExcluded:
+				result = failed(errors.New("browser-only mode: non-browser tool was not run"))
 			case vetoed != "":
 				result = failed(errors.New(vetoed))
 			case !known:
@@ -557,7 +573,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					reads[key] = result
 				}
 			}
-			if hooks.hook != nil && known && !greeting && vetoed == "" && verdict.Allowed {
+			if !browserExcluded && hooks.hook != nil && known && !greeting && vetoed == "" && verdict.Allowed {
 				hooks.hook(ctx, "PostToolUse", call.Name, call.Args, &result)
 			}
 			hooks.evidence.finished(call.Name, call.Args, result)

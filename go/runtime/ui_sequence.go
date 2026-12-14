@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"google.golang.org/genai"
+	"strings"
+)
 
 // A UI action must be chosen after the model has had its own turn to read the
 // previous observation. A fresh-looking ID in the same batch is not evidence
@@ -80,4 +83,26 @@ func (u *uiSequence) completed(name string, success bool) {
 		u.observed = make(map[string]bool)
 	}
 	u.observed[uiScopeKey(server, action)] = success
+}
+
+func browserToolAllowed(name string) bool {
+	_, action, ok := uiTool(name)
+	return ok && strings.HasPrefix(action, "browser_")
+}
+
+func browserOnlyTools(tools []*genai.Tool) []*genai.Tool {
+	var kept []*genai.FunctionDeclaration
+	for _, tool := range tools {
+		if tool != nil {
+			for _, d := range tool.FunctionDeclarations {
+				if d != nil && browserToolAllowed(d.Name) {
+					kept = append(kept, d)
+				}
+			}
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return []*genai.Tool{{FunctionDeclarations: kept}}
 }

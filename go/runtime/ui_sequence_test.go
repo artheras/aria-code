@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"google.golang.org/genai"
+	"testing"
+)
 
 func TestUISequenceRequiresSeparateObservationAndReobservesAfterFailure(t *testing.T) {
 	const observe = "mcp__desktop__browser_observe"
@@ -55,5 +58,19 @@ func TestUISequenceKeepsAdaptersSeparateAndLeavesOrdinaryMCPAlone(t *testing.T) 
 	u.nextRound()
 	if u.check("mcp__first__computer_action") != "" {
 		t.Fatal("computer observation should unlock computer action")
+	}
+}
+
+func TestBrowserOnlyOffersNoFileShellOrExternalServiceTools(t *testing.T) {
+	names := []string{"run_command", "write_file", "mcp__finance__financial_backtest",
+		"mcp__desktop__computer_action", "mcp__browser__browser_upload", "mcp__browser__browser_observe"}
+	var declarations []*genai.FunctionDeclaration
+	for _, name := range names {
+		declarations = append(declarations, &genai.FunctionDeclaration{Name: name})
+	}
+	filtered := browserOnlyTools([]*genai.Tool{{FunctionDeclarations: declarations}})
+	if len(filtered) != 1 || len(filtered[0].FunctionDeclarations) != 1 ||
+		filtered[0].FunctionDeclarations[0].Name != "mcp__browser__browser_observe" {
+		t.Fatal(filtered)
 	}
 }
