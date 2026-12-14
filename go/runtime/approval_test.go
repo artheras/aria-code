@@ -133,3 +133,27 @@ func TestConfigSetsTheExecutionProtocolSettings(t *testing.T) {
 		t.Fatal(listing)
 	}
 }
+
+func TestUnavailableRiskEvaluatorBlocksWithoutClaimingUserDeclined(t *testing.T) {
+	invalid := filepath.Join(t.TempDir(), "not-an-executable")
+	if err := os.WriteFile(invalid, []byte("invalid executable"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARIA_NATIVE_BINARY", invalid)
+	cfg := config{"approval_mode": "risk", "auto_approve_level": 2.0}
+	s := approvalServer(t, cfg, appOptions{
+		skipPermissions: true, allowedTools: []string{"run_command"},
+	})
+	for _, headless := range []bool{true, false} {
+		s.opts.noninteractive = headless
+		ok, reason, err := s.approve(context.Background(), "run_command", map[string]any{"command": "echo test"}, fileChange{})
+		if err != nil || ok || reason != riskEvaluatorUnavailable {
+			t.Fatalf("headless=%v: ok=%v, reason=%q, err=%v", headless, ok, reason, err)
+		}
+		result := approvalFailure(reason)
+		if result.Success || result.Data["approval_error_code"] != "risk_evaluator_unavailable" ||
+			strings.Contains(result.Error, "user declined") {
+			t.Fatal(result)
+		}
+	}
+}

@@ -360,7 +360,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					r := failed(fmt.Errorf("access declined: %s", reason))
+					r := approvalFailure(reason)
 					preResults[i] = &r
 					continue
 				}
@@ -456,7 +456,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					result = failed(fmt.Errorf("user declined: %s", reason))
+					result = approvalFailure(reason)
 					break
 				}
 				approval = reason
@@ -473,7 +473,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					result = failed(fmt.Errorf("user declined: %s", reason))
+					result = approvalFailure(reason)
 					break
 				}
 				approval = reason
@@ -491,7 +491,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					result = failed(fmt.Errorf("user declined: %s", reason))
+					result = approvalFailure(reason)
 					break
 				}
 				approval = reason
@@ -535,7 +535,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					result = failed(fmt.Errorf("access declined: %s", reason))
+					result = approvalFailure(reason)
 					break
 				}
 				approval = reason
@@ -571,6 +571,9 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 			}
 			if result.Error != "" {
 				fields["error"] = result.Error
+			}
+			if code, ok := result.Data["approval_error_code"].(string); ok {
+				fields["error_code"] = code
 			}
 			if result.Reused {
 				fields["reused"] = true

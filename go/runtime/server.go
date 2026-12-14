@@ -288,6 +288,10 @@ func (s *server) approve(ctx context.Context, name string, params map[string]any
 	// allow policy, allowed-tools list, skip-permissions flag or risk mode
 	// stands in for it, and a headless run refuses it.
 	destructive := s.mcp != nil && s.mcp.destructive(name)
+	// Do not ask a person to override an assessment the system could not perform.
+	if assessment.unavailable && (d.mutate || isWebTool(name) || destructive || policy == "ask") {
+		return false, riskEvaluatorUnavailable, nil
+	}
 	if destructive {
 		requirement = "always"
 	}
@@ -353,7 +357,7 @@ func (s *server) approve(ctx context.Context, name string, params map[string]any
 		return false, "", err
 	}
 	if r.Choice == nil || *r.Choice < 0 {
-		return false, "declined", nil
+		return false, "approval cancelled", nil
 	}
 	switch *r.Choice {
 	case 0:
@@ -366,7 +370,7 @@ func (s *server) approve(ctx context.Context, name string, params map[string]any
 		if err != nil {
 			return false, "", err
 		}
-		return false, r.Text, nil
+		return false, strings.TrimSuffix("declined by user: "+strings.TrimSpace(r.Text), ": "), nil
 	default:
 		return false, "invalid approval response", nil
 	}
