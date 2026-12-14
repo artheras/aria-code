@@ -566,6 +566,9 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					fields["success"] = false
 				}
 			}
+			if call.Name == "run_command" {
+				addCommandCompletion(fields, s.workspace, call.Args, result)
+			}
 			if result.Error != "" {
 				fields["error"] = result.Error
 			}

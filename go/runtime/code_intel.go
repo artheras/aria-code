@@ -146,6 +146,16 @@ func findNativeBinaryInDir(dir string) string {
 	return ""
 }
 
+// Packaged runtimes live next to the launcher; PyInstaller puts the Rust
+// companion under _internal. Never resolve this path from the workspace.
+func findBundledNativeBinary(executable string) string {
+	dir := filepath.Dir(executable)
+	if sibling := findNativeBinaryInDir(dir); sibling != "" {
+		return sibling
+	}
+	return findNativeBinaryInDir(filepath.Join(dir, "_internal"))
+}
+
 func findNativeBinary() string {
 	if configured := strings.TrimSpace(os.Getenv("ARIA_NATIVE_BINARY")); configured != "" {
 		if info, err := os.Stat(configured); err == nil && !info.IsDir() {
@@ -153,7 +163,7 @@ func findNativeBinary() string {
 		}
 	}
 	if exe, err := os.Executable(); err == nil {
-		if sibling := findNativeBinaryInDir(filepath.Dir(exe)); sibling != "" {
+		if sibling := findBundledNativeBinary(exe); sibling != "" {
 			return sibling
 		}
 	}

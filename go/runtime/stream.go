@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 )
@@ -39,6 +40,7 @@ type streamEvents struct {
 	out                   io.Writer
 	prompt, model, answer string
 	completed, success    bool
+	commandFailures       map[string]string
 }
 
 func (w *streamEvents) Write(body []byte) (int, error) {
@@ -50,14 +52,41 @@ func (w *streamEvents) Write(body []byte) (int, error) {
 	switch kind {
 	case "turn.started":
 		event["prompt"], event["model"] = w.prompt, w.model
-	case "answer.delta", "tool.started", "tool.completed", "turn.status":
+	case "answer.delta", "tool.started", "turn.status":
+	case "tool.completed":
+		if event["tool"] == "run_command" {
+			key := str(event, "command_id", "")
+			switch {
+			case event["success"] != true:
+				if w.commandFailures == nil {
+					w.commandFailures = make(map[string]string)
+				}
+				w.commandFailures[key] = str(event, "command_status", "failed")
+			case key != "":
+				delete(w.commandFailures, key)
+			}
+		}
 	case "answer.replace":
 		w.answer, _ = event["text"].(string)
 		return len(body), nil
 	case "turn.completed":
 		// A turn whose checks are red did not succeed, however it ended.
 		verified := asMap(event["acceptance"])["verified"]
-		event["response"], event["success"] = w.answer, event["status"] == "ok" && verified != false
+		event["response"], event["success"] = w.answer, event["status"] == "ok" && verified != false && len(w.commandFailures) == 0
+		if len(w.commandFailures) > 0 {
+			blocked := 0
+			for _, outcome := range w.commandFailures {
+				if outcome == "blocked" {
+					blocked++
+				}
+			}
+			failed := len(w.commandFailures) - blocked
+			event["command_checks"] = map[string]int{"failed": failed, "blocked": blocked}
+			if event["status"] == "ok" && verified != false {
+				event["status"] = "failed"
+				event["error"] = fmt.Sprintf("Unresolved command checks: %d failed, %d could not run.", failed, blocked)
+			}
+		}
 	case "session.state":
 		return len(body), nil
 	default:

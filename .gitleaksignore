@@ -1,0 +1,3 @@
+# Historical synthetic token in the trajectory secret-masking unit test.
+# Scope this exemption to one commit, file, rule, and line; new matches still fail CI.
+2fe17219bccb9f6872157cd7e4c5ff749361805d:rust/cli/src/engine/trajectory.rs:generic-api-key:93

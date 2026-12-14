@@ -148,7 +148,7 @@ func findGraphNativeBinary() string {
 		}
 	}
 	if exe, err := os.Executable(); err == nil {
-		if sibling := findNativeBinaryInDir(filepath.Dir(exe)); sibling != "" {
+		if sibling := findBundledNativeBinary(exe); sibling != "" {
 			return sibling
 		}
 	}

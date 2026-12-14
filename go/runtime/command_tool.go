@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -250,4 +252,26 @@ func (s *server) userCommandTimeout(ctx context.Context, turn, command string, t
 		return answer.String(), fmt.Errorf("command exited with code %d", code)
 	}
 	return answer.String(), nil
+}
+
+// Identify retries by the command and working directory without exposing
+// command text in the normal event stream.
+func addCommandCompletion(fields map[string]any, workspace string, args map[string]any, result toolResult) {
+	command := str(args, "command", "")
+	cwd := filepath.Clean(joinPath(workspace, str(args, "cwd", ".")))
+	fields["command_id"] = fmt.Sprintf("%x", sha256.Sum256([]byte(cwd+"\x00"+command)))
+	code, hasCode := result.Data["exit_code"].(int)
+	stderr := strings.TrimSpace(str(result.Data, "stderr", ""))
+	switch {
+	case !hasCode || (code != 0 && (strings.HasPrefix(stderr, "bwrap:") || strings.HasPrefix(stderr, "sandbox-exec:"))):
+		fields["command_status"] = "blocked"
+		fields["success"] = false
+		if str(fields, "error", "") == "" && result.Error == "" {
+			fields["error"] = "Command could not run in the configured environment."
+		}
+	case !result.Success || code != 0:
+		fields["command_status"] = "failed"
+	default:
+		fields["command_status"] = "passed"
+	}
 }
