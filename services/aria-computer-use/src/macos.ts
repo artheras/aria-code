@@ -55,17 +55,59 @@ export function runMacosBridge(
   return parsed;
 }
 
+export type HudSpawn = (binary: string, args: string[]) => ChildProcessWithoutNullStreams;
+
 export class NotchHudClient {
   private child: ChildProcessWithoutNullStreams | null = null;
   private buffer = "";
+  private seq = 0;
+  private readonly pendingConfirms = new Map<
+    string,
+    { resolve: (approved: boolean) => void; timer: ReturnType<typeof setTimeout> }
+  >();
   public aborted = false;
 
-  constructor(private readonly binary: string | null = findMacosBridgeBinary()) {}
+  constructor(
+    private readonly binary: string | null = findMacosBridgeBinary(),
+    private readonly spawnFn: HudSpawn = (bin, args) =>
+      spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"] }),
+  ) {}
+
+  isRunning(): boolean {
+    return Boolean(this.child && this.child.stdin.writable && !this.aborted);
+  }
+
+  private settleAll(approved: boolean): void {
+    for (const [id, pending] of this.pendingConfirms) {
+      clearTimeout(pending.timer);
+      pending.resolve(approved);
+      this.pendingConfirms.delete(id);
+    }
+  }
+
+  private handleLine(line: string): void {
+    try {
+      const event = JSON.parse(line) as Record<string, unknown>;
+      if (event.event === "kill_switch") {
+        this.aborted = true;
+        this.settleAll(false);
+      } else if (event.event === "confirm_decision" && typeof event.id === "string") {
+        const pending = this.pendingConfirms.get(event.id);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.pendingConfirms.delete(event.id);
+          pending.resolve(event.approved === true);
+        }
+      }
+    } catch {
+      // Ignore malformed stdout lines from HUD helper.
+    }
+  }
 
   start(): boolean {
     if (!this.binary || this.child) return Boolean(this.child);
     this.aborted = false;
-    const child = spawn(this.binary, ["hud"], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = this.spawnFn(this.binary, ["hud"]);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       this.buffer += chunk;
@@ -73,24 +115,33 @@ export class NotchHudClient {
       while (idx !== -1) {
         const line = this.buffer.slice(0, idx).trim();
         this.buffer = this.buffer.slice(idx + 1);
-        if (line) {
-          try {
-            const event = JSON.parse(line) as Record<string, unknown>;
-            if (event.event === "kill_switch") {
-              this.aborted = true;
-            }
-          } catch {
-            // Ignore malformed stdout lines from HUD helper.
-          }
-        }
+        if (line) this.handleLine(line);
         idx = this.buffer.indexOf("\n");
       }
     });
     child.on("exit", () => {
       this.child = null;
+      this.settleAll(false);
     });
     this.child = child;
     return true;
+  }
+
+  confirmAction(prompt: string, timeoutMs = 20_000): Promise<boolean> {
+    if (!this.child || !this.child.stdin.writable || this.aborted) {
+      return Promise.resolve(false);
+    }
+    const id = `hud-${++this.seq}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingConfirms.delete(id);
+        resolve(false);
+      }, timeoutMs);
+      this.pendingConfirms.set(id, { resolve, timer });
+      this.child!.stdin.write(
+        `${JSON.stringify({ op: "confirm", id, prompt: prompt.slice(0, 120) })}\n`,
+      );
+    });
   }
 
   updateStatus(title: string, detail: string, state = "running"): void {
@@ -104,6 +155,7 @@ export class NotchHudClient {
   }
 
   close(): void {
+    this.settleAll(false);
     if (!this.child) return;
     try {
       if (this.child.stdin.writable) {

@@ -154,6 +154,7 @@ export interface DownloadRecord {
 export class BrowserSession {
   readonly origins: ReadonlySet<string>;
   readonly approvalMode: ApprovalMode;
+  private readonly hasExplicitApproval: boolean;
   private readonly notchHud: NotchHudClient | null;
   readonly uploadRoot: string;
   readonly downloadDir: string | null;
@@ -192,6 +193,7 @@ export class BrowserSession {
       approval?: (summary: string) => boolean;
       clock?: () => number;
       approvalMode?: ApprovalMode;
+      notchHud?: NotchHudClient | null;
       uploadRoot?: string;
       downloadDir?: string | null;
       profileDir?: string | null;
@@ -210,10 +212,13 @@ export class BrowserSession {
     this.approval = opts?.approval ?? ((summary) => requestHumanApproval(summary));
     this.clock = opts?.clock ?? (() => Date.now());
     this.approvalMode = opts?.approvalMode ?? parseApprovalMode(process.env.ARIA_COMPUTER_APPROVAL_MODE);
+    this.hasExplicitApproval = Boolean(opts?.approval || process.env.ARIA_COMPUTER_APPROVAL_CMD?.trim());
     this.notchHud =
-      process.env.ARIA_NOTCH_HUD === "1" && findMacosBridgeBinary()
-        ? new NotchHudClient()
-        : null;
+      opts?.notchHud !== undefined
+        ? opts.notchHud
+        : process.env.ARIA_NOTCH_HUD === "1" && findMacosBridgeBinary()
+          ? new NotchHudClient()
+          : null;
     this.notchHud?.start();
     this.uploadRoot = opts?.uploadRoot ?? process.env.ARIA_COMPUTER_UPLOAD_DIR ?? process.cwd();
     const rawDownloadDir = opts?.downloadDir !== undefined ? opts.downloadDir : process.env.ARIA_COMPUTER_DOWNLOAD_DIR;
@@ -262,6 +267,19 @@ export class BrowserSession {
         expiresAt: this.clock() + TIERED_WINDOW_MS,
       });
     }
+  }
+
+  private async authorizeDesktopMutation(prompt: string): Promise<void> {
+    // When Notch HUD is active and no explicit test/host approval hook overrides it,
+    // use the Notch HUD as the single interactive approval entry (no duplicate osascript popup).
+    if (!this.hasExplicitApproval && this.notchHud?.isRunning()) {
+      const approved = await this.notchHud.confirmAction(prompt);
+      if (!approved) {
+        throw new PermissionDeniedError("User approval was denied or timed out in macOS Notch HUD");
+      }
+      return;
+    }
+    this.authorizeMutation("macos://desktop", prompt, true);
   }
 
   private getFrame(frameIndex: number): FrameLike {
@@ -875,7 +893,7 @@ export class BrowserSession {
       return callMacosTool(name, args, {
         hud: this.notchHud,
         approve: async (action, target) => {
-          this.authorizeMutation("macos://desktop", `${action}: ${target}`, true);
+          await this.authorizeDesktopMutation(`${action}: ${target}`);
         },
       });
     }
