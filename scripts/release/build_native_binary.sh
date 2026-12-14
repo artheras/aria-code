@@ -94,7 +94,9 @@ echo "── Running PyInstaller (--onedir) ──"
 if [[ "${SKIP_NATIVE_INDEXER:-}" != "1" ]]; then
   command -v go >/dev/null || { echo "Go is required to assemble native releases." >&2; exit 1; }
   echo "── Bundling the native indexer (aria-native) ──"
-  (cd "$PROJECT_ROOT/rust" && rustup show >/dev/null)   # the toolchain rust-toolchain.toml pins
+  if command -v rustup >/dev/null 2>&1; then
+    (cd "$PROJECT_ROOT/rust" && rustup show >/dev/null)   # the toolchain rust-toolchain.toml pins
+  fi
   go -C "$PROJECT_ROOT/go/buildtools" run . --root "$PROJECT_ROOT" --frontend "$BIN_DIR"
   go -C "$PROJECT_ROOT/go/buildtools" run . verify "$BIN_DIR"
 fi
@@ -134,6 +136,31 @@ fi
 BIN_NAMES=("$BIN_NAME" "$MCP_BIN_NAME")
 BIN_PATHS=("$BIN_PATH" "$MCP_BIN_PATH")
 BIN_DIRS=("$BIN_DIR" "$MCP_BIN_DIR")
+
+# Bundle Computer Use service + native macOS bridge inside _internal/services/aria-computer-use
+CU_SRC="$PROJECT_ROOT/services/aria-computer-use"
+if [[ -d "$CU_SRC" ]]; then
+  echo "── Building & bundling aria-computer-use + aria-macos-bridge ──"
+  if [[ ! -d "$CU_SRC/node_modules" ]]; then
+    (cd "$CU_SRC" && npm ci --ignore-scripts)
+  fi
+  (cd "$CU_SRC" && npm run build)
+  if [[ -d "$CU_SRC/macos" ]] && command -v swift >/dev/null 2>&1; then
+    (cd "$CU_SRC/macos" && swift build -c release)
+  fi
+  for d in "${BIN_DIRS[@]}"; do
+    CU_DEST="$d/_internal/services/aria-computer-use"
+    mkdir -p "$CU_DEST"
+    cp -R "$CU_SRC/dist" "$CU_DEST/"
+    cp "$CU_SRC/package.json" "$CU_DEST/"
+    cp -R "$CU_SRC/node_modules" "$CU_DEST/"
+    if [[ -f "$CU_SRC/macos/.build/release/aria-macos-bridge" ]]; then
+      mkdir -p "$CU_DEST/macos/.build/release"
+      cp "$CU_SRC/macos/.build/release/aria-macos-bridge" "$CU_DEST/macos/.build/release/aria-macos-bridge"
+      chmod +x "$CU_DEST/macos/.build/release/aria-macos-bridge"
+    fi
+  done
+fi
 
 # The release ships each directory as one archive: upload-artifact would drop
 # the build's symlinks and execute bits. Called on every exit path below, so an
@@ -181,6 +208,18 @@ cat > "$ENTITLEMENTS" <<'PLIST'
 </plist>
 PLIST
 
+codesign_retry() {
+  local attempt
+  for attempt in 1 2 3; do
+    if codesign "$@"; then
+      return 0
+    fi
+    echo "codesign attempt $attempt failed; retrying in 2s..." >&2
+    sleep 2
+  done
+  return 1
+}
+
 for i in "${!BIN_PATHS[@]}"; do
   p="${BIN_PATHS[$i]}"
   d="${BIN_DIRS[$i]}"
@@ -190,20 +229,24 @@ for i in "${!BIN_PATHS[@]}"; do
   echo "── Signing the libraries in $d/_internal ──"
   while IFS= read -r -d '' f; do
     if file -b "$f" | grep -q 'Mach-O'; then
-      codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$f"
+      codesign_retry --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$f"
     fi
   done < <(find "$d/_internal" -type f -print0)
 
-  # The renamed Python worker is a sibling of the Rust frontend. Sign it with
-  # the same runtime entitlements before signing/notarizing the outer launcher.
+  # The renamed Python worker (or bundled aria-native) is a sibling of the launcher.
   if [[ -f "$d/aria-code-worker" ]]; then
-    codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
+    codesign_retry --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
       --entitlements "$ENTITLEMENTS" "$d/aria-code-worker"
     codesign --verify --strict --verbose=2 "$d/aria-code-worker"
   fi
+  if [[ -f "$d/aria-native" ]]; then
+    codesign_retry --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
+      --entitlements "$ENTITLEMENTS" "$d/aria-native"
+    codesign --verify --strict --verbose=2 "$d/aria-native"
+  fi
 
   echo "── Signing $p with $SIGN_IDENTITY ──"
-  codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
+  codesign_retry --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
     --entitlements "$ENTITLEMENTS" "$p"
 
   echo "── Verifying signature ──"

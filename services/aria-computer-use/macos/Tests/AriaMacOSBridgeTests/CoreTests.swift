@@ -36,4 +36,11 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(macVirtualKeyCode(for: "esc"), 53)
         XCTAssertNil(macVirtualKeyCode(for: "unknown_key"))
     }
+
+    func testInterpolateDragPointsReachesTarget() {
+        let pts = interpolateDragPoints(from: Point2D(x: 0, y: 0), to: Point2D(x: 100, y: 50), steps: 4)
+        XCTAssertEqual(pts.count, 4)
+        XCTAssertEqual(pts.first, Point2D(x: 25, y: 12.5))
+        XCTAssertEqual(pts.last, Point2D(x: 100, y: 50))
+    }
 }

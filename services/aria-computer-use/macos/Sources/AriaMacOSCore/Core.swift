@@ -118,3 +118,15 @@ public func macVirtualKeyCode(for name: String) -> UInt16? {
     default: return nil
     }
 }
+
+/// Interpolate smooth points along a drag segment (excluding start, including end).
+public func interpolateDragPoints(from: Point2D, to: Point2D, steps: Int = 8) -> [Point2D] {
+    let n = max(1, min(64, steps))
+    return (1...n).map { i in
+        let t = Double(i) / Double(n)
+        return Point2D(
+            x: from.x + (to.x - from.x) * t,
+            y: from.y + (to.y - from.y) * t
+        )
+    }
+}

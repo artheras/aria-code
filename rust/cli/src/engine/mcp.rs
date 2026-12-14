@@ -871,15 +871,44 @@ pub fn discover_ecosystem_mcp_servers(workspace: &Path) -> Vec<McpServerConfig> 
         });
     }
 
-    // Isolated browser Computer Use MCP service (`aria-computer-use`),
-    // backed by the first-class Node.js/TypeScript Playwright server.
+    // Isolated browser & macOS Computer Use MCP service (`aria-computer-use`),
+    // backed by the first-class Node.js/TypeScript Playwright server + macOS bridge.
     // Never hardcode ARIA_COMPUTER_ORIGINS here; the host explicitly authorizes origins.
-    let ts_cu_cli = base
+    let mut cu_candidates = vec![base
         .join("services")
         .join("aria-computer-use")
         .join("dist")
-        .join("cli.js");
-    if ts_cu_cli.is_file() {
+        .join("cli.js")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            cu_candidates.push(
+                exe_dir
+                    .join("_internal")
+                    .join("services")
+                    .join("aria-computer-use")
+                    .join("dist")
+                    .join("cli.js"),
+            );
+            cu_candidates.push(
+                exe_dir
+                    .join("services")
+                    .join("aria-computer-use")
+                    .join("dist")
+                    .join("cli.js"),
+            );
+            if let Some(root_dir) = exe_dir.parent() {
+                cu_candidates.push(
+                    root_dir
+                        .join("_internal")
+                        .join("services")
+                        .join("aria-computer-use")
+                        .join("dist")
+                        .join("cli.js"),
+                );
+            }
+        }
+    }
+    if let Some(ts_cu_cli) = cu_candidates.into_iter().find(|p| p.is_file()) {
         found.push(McpServerConfig {
             name: "aria-computer-use".into(),
             command: "node".into(),

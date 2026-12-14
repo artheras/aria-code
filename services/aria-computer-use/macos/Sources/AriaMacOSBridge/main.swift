@@ -219,6 +219,97 @@ func cmdPress(_ args: [String]) {
     printJSON(["ok": true, "key": key])
 }
 
+func cmdScroll(_ args: [String]) {
+    guard AXIsProcessTrusted() else {
+        failJSON("Accessibility permission not granted")
+    }
+    let dx = Int32(parseFlag("--dx", in: args).flatMap(Int.init) ?? 0)
+    let dy = Int32(parseFlag("--dy", in: args).flatMap(Int.init) ?? 0)
+    if let xs = parseFlag("--x", in: args), let x = Double(xs),
+       let ys = parseFlag("--y", in: args), let y = Double(ys) {
+        let move = CGEvent(
+            mouseEventSource: nil,
+            mouseType: .mouseMoved,
+            mouseCursorPosition: CGPoint(x: x, y: y),
+            mouseButton: .left
+        )
+        move?.post(tap: .cghidEventTap)
+    }
+    guard let ev = CGEvent(
+        scrollWheelEvent2Source: nil,
+        units: .pixel,
+        wheelCount: 2,
+        wheel1: dy,
+        wheel2: dx,
+        wheel3: 0
+    ) else {
+        failJSON("Failed to create scroll CGEvent")
+    }
+    ev.post(tap: .cghidEventTap)
+    printJSON(["ok": true, "dx": dx, "dy": dy])
+}
+
+func cmdDrag(_ args: [String]) {
+    guard AXIsProcessTrusted() else {
+        failJSON("Accessibility permission not granted")
+    }
+    guard let fx = parseFlag("--from-x", in: args).flatMap(Double.init),
+          let fy = parseFlag("--from-y", in: args).flatMap(Double.init),
+          let tx = parseFlag("--to-x", in: args).flatMap(Double.init),
+          let ty = parseFlag("--to-y", in: args).flatMap(Double.init) else {
+        failJSON("--from-x, --from-y, --to-x, and --to-y are required")
+    }
+    let steps = parseFlag("--steps", in: args).flatMap(Int.init) ?? 8
+    let start = CGPoint(x: fx, y: fy)
+    let end = CGPoint(x: tx, y: ty)
+    guard let down = CGEvent(
+        mouseEventSource: nil,
+        mouseType: .leftMouseDown,
+        mouseCursorPosition: start,
+        mouseButton: .left
+    ) else {
+        failJSON("Failed to create drag start CGEvent")
+    }
+    down.post(tap: .cghidEventTap)
+    for pt in interpolateDragPoints(from: Point2D(x: fx, y: fy), to: Point2D(x: tx, y: ty), steps: steps) {
+        let drag = CGEvent(
+            mouseEventSource: nil,
+            mouseType: .leftMouseDragged,
+            mouseCursorPosition: CGPoint(x: pt.x, y: pt.y),
+            mouseButton: .left
+        )
+        drag?.post(tap: .cghidEventTap)
+        usleep(10_000)
+    }
+    let up = CGEvent(
+        mouseEventSource: nil,
+        mouseType: .leftMouseUp,
+        mouseCursorPosition: end,
+        mouseButton: .left
+    )
+    up?.post(tap: .cghidEventTap)
+    printJSON(["ok": true, "from": ["x": fx, "y": fy], "to": ["x": tx, "y": ty]])
+}
+
+func cmdClipboard(_ args: [String]) {
+    let action = (parseFlag("--action", in: args) ?? "read").lowercased()
+    let pb = NSPasteboard.general
+    switch action {
+    case "read":
+        let text = pb.string(forType: .string) ?? ""
+        printJSON(["ok": true, "action": "read", "text": text])
+    case "write":
+        guard let text = parseFlag("--text", in: args) else {
+            failJSON("--text is required for clipboard write")
+        }
+        pb.clearContents()
+        let ok = pb.setString(text, forType: .string)
+        printJSON(["ok": ok, "action": "write", "chars": text.count])
+    default:
+        failJSON("Unsupported clipboard action: \(action)")
+    }
+}
+
 final class NotchHudController: NSObject {
     private let panel: NSPanel
     private let titleLabel: NSTextField
@@ -346,6 +437,44 @@ final class NotchHudController: NSObject {
     }
 }
 
+func cmdScreenshot(_ args: [String]) {
+    guard CGPreflightScreenCaptureAccess() else {
+        failJSON("Screen Recording permission not granted (enable in System Settings -> Privacy & Security -> Screen & System Audio Recording)")
+    }
+    let tmpUrl = FileManager.default.temporaryDirectory
+        .appendingPathComponent("aria-macos-shot-\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: tmpUrl) }
+
+    var captureArgs = ["-x", "-t", "png"]
+    if let widStr = parseFlag("--window-id", in: args), let wid = Int(widStr), wid > 0 {
+        captureArgs.append(contentsOf: ["-o", "-l", String(wid)])
+    }
+    captureArgs.append(tmpUrl.path)
+
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    proc.arguments = captureArgs
+    do {
+        try proc.run()
+        proc.waitUntilExit()
+    } catch {
+        failJSON("Failed to invoke screencapture: \(error.localizedDescription)")
+    }
+    guard proc.terminationStatus == 0, let data = try? Data(contentsOf: tmpUrl), !data.isEmpty else {
+        failJSON("screencapture exited with status \(proc.terminationStatus)")
+    }
+    let screen = NSScreen.main
+    let frame = screen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let scale = Double(screen?.backingScaleFactor ?? 2.0)
+    printJSON([
+        "ok": true,
+        "image_base64": data.base64EncodedString(),
+        "width_points": frame.width,
+        "height_points": frame.height,
+        "scale": scale,
+    ])
+}
+
 func cmdHud() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
@@ -363,17 +492,21 @@ func cmdHud() {
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let sub = args.first else {
-    failJSON("Usage: aria-macos-bridge <permissions|windows|observe|activate|click|type|press|hud>", code: 2)
+    failJSON("Usage: aria-macos-bridge <permissions|windows|observe|screenshot|activate|click|type|press|scroll|drag|clipboard|hud>", code: 2)
 }
 
 switch sub {
 case "permissions": cmdPermissions()
 case "windows": cmdWindows()
 case "observe": cmdObserve(Array(args.dropFirst()))
+case "screenshot": cmdScreenshot(Array(args.dropFirst()))
 case "activate": cmdActivate(Array(args.dropFirst()))
 case "click": cmdClick(Array(args.dropFirst()))
 case "type": cmdType(Array(args.dropFirst()))
 case "press": cmdPress(Array(args.dropFirst()))
+case "scroll": cmdScroll(Array(args.dropFirst()))
+case "drag": cmdDrag(Array(args.dropFirst()))
+case "clipboard": cmdClipboard(Array(args.dropFirst()))
 case "hud": cmdHud()
 default:
     failJSON("Unknown command: \(sub)", code: 2)

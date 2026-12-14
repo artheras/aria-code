@@ -28,6 +28,8 @@ const READ_ONLY_TOOLS = new Set([
   "macos_permissions",
   "macos_windows",
   "macos_observe",
+  "macos_screenshot",
+  "macos_scroll",
 ]);
 
 const DESTRUCTIVE_TOOLS = new Set([
@@ -42,6 +44,8 @@ const DESTRUCTIVE_TOOLS = new Set([
   "macos_click",
   "macos_type",
   "macos_press",
+  "macos_drag",
+  "macos_clipboard",
 ]);
 
 function toolSchema(
@@ -233,6 +237,11 @@ export const TOOLS: McpToolSchema[] = [
     { pid: { type: "integer" } },
   ),
   toolSchema(
+    "macos_screenshot",
+    "Capture a PNG screenshot of the macOS screen or a specific window_id with logical point dimensions.",
+    { window_id: { type: "integer" } },
+  ),
+  toolSchema(
     "macos_activate",
     "Activate a running macOS application by bundle identifier after user approval.",
     { bundle_id: { type: "string" } },
@@ -262,5 +271,36 @@ export const TOOLS: McpToolSchema[] = [
       modifiers: { type: "array", items: { type: "string" } },
     },
     ["key"],
+  ),
+  toolSchema(
+    "macos_scroll",
+    "Scroll by pixel deltas (dx, dy) on macOS, optionally moving to (x, y) first.",
+    {
+      dx: { type: "integer" },
+      dy: { type: "integer" },
+      x: { type: "number" },
+      y: { type: "number" },
+    },
+  ),
+  toolSchema(
+    "macos_drag",
+    "Drag from (from_x, from_y) to (to_x, to_y) on macOS via CGEvent after user approval.",
+    {
+      from_x: { type: "number" },
+      from_y: { type: "number" },
+      to_x: { type: "number" },
+      to_y: { type: "number" },
+      steps: { type: "integer" },
+    },
+    ["from_x", "from_y", "to_x", "to_y"],
+  ),
+  toolSchema(
+    "macos_clipboard",
+    "Read from or write text to the macOS clipboard after user approval.",
+    {
+      action: { type: "string", enum: ["read", "write"] },
+      text: { type: "string" },
+    },
+    ["action"],
   ),
 ];
