@@ -66,6 +66,26 @@ class BacktestAuditTest(unittest.TestCase):
                 prices.write_text(f"day,close\n0,10\n1,{invalid}\n", encoding="utf-8")
                 self.assertEqual(self.report(2, *flags)["status"], "unverifiable")
 
+    def test_builtin_traces_a_supplied_price_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            prices = Path(folder) / "prices.csv"
+            prices.write_text(
+                "day,close\n" + "".join(f"{i},{100 + i}\n" for i in range(35)),
+                encoding="utf-8",
+            )
+            flags = ("--prices", prices, "--strategy", "sma-5-30", "--fee-bps", "5")
+            report = self.report(0, *flags)
+            self.assertEqual(report["inputs"]["lineage_mode"], "built-in-sma-5-30:causal")
+            self.assertEqual(report["checks"]["point_in_time"]["no_close_reads_count"], 29)
+            self.assertEqual(report["checks"]["point_in_time"]["missing_count"], 0)
+            self.assertEqual(report["metrics"]["position_changes"], 1)
+            self.assertAlmostEqual(float(report["metrics"]["gross_return"]), 134 / 129 - 1)
+
+    def test_rejects_two_strategy_inputs(self):
+        proc = invoke("--prices", "x", "--positions", "y", "--strategy", "sma-5-30")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("exactly one", proc.stderr)
+
     def test_never_overwrites_report(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "report.json"

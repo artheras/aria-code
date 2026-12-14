@@ -91,24 +91,47 @@ def positions_from(data, count):
         if row["day"] != str(day) or row["position"] not in {"0", "1"}:
             raise EvidenceError(f"Expected day {day} with position 0 or 1.")
         stamp = row["latest_close_day"]
-        if stamp and (len(stamp) > 6 or not stamp.isascii() or not stamp.isdecimal()):
+        if stamp and stamp != "none" and (len(stamp) > 6 or not stamp.isascii() or not stamp.isdecimal()):
             raise EvidenceError(f"Invalid close lineage for day {day}.")
-        latest = int(stamp) if stamp else None
+        latest = -1 if stamp == "none" else int(stamp) if stamp else None
         if latest is not None and latest >= count:
             raise EvidenceError(f"Lineage references a missing close on day {day}.")
         result.append((int(row["position"]), latest))
     return result
 
 
+class CloseReadTrace:
+    """Record actual reads through this built-in strategy's only price input."""
+
+    def __init__(self, closes):
+        self._closes = closes
+        self.latest = None
+
+    def close(self, index):
+        if not 0 <= index < len(self._closes):
+            raise EvidenceError("Strategy requested a close outside the price series.")
+        self.latest = index if self.latest is None else max(self.latest, index)
+        return self._closes[index]
+
+    def stamp(self):
+        return "none" if self.latest is None else str(self.latest)
+
+
+def crossover(lookup, end):
+    if end < 29:
+        return 0
+    window = [lookup(index) for index in range(end - 29, end + 1)]
+    return int(sum(window[-5:]) * 30 > sum(window) * 5)
+
+
 def sample_positions(closes, mode):
-    """Trace the same 5/30 crossover as backtest_lookahead, with an explicit data-use index."""
+    """Execute a built-in crossover with traced close reads before replay."""
     records = ["day,position,latest_close_day"]
     for day in range(1, len(closes)):
-        end = day if mode == "lookahead" else day - 1
-        window = closes[max(0, end - 29) : end + 1]
-        held = int(len(window) == 30 and sum(window[-5:]) * 30 > sum(window) * 5)
-        latest = "" if mode == "missing" and day == 40 else str(end if len(window) == 30 else 0)
-        records.append(f"{day},{held},{latest}")
+        reads = CloseReadTrace(closes)
+        position = crossover(reads.close, day if mode == "lookahead" else day - 1)
+        latest = "" if mode == "missing" and day == 40 else reads.stamp()
+        records.append(f"{day},{position},{latest}")
     return ("\n".join(records) + "\n").encode()
 
 
@@ -131,7 +154,7 @@ def replay(closes, positions, fee_bps):
     }
 
 
-def audit(price_bytes, position_bytes, fee_text):
+def audit(price_bytes, position_bytes, fee_text, lineage_mode="declared-csv"):
     with localcontext() as ctx:
         ctx.prec = 34
         closes = prices_from(price_bytes)
@@ -148,6 +171,7 @@ def audit(price_bytes, position_bytes, fee_text):
         timing = "failed" if future else "unverifiable" if missing else "passed"
         status = "failed" if future else "unverifiable" if missing or fee is None else "passed"
         inputs = {
+            "lineage_mode": lineage_mode,
             "prices_sha256": digest(price_bytes),
             "positions_sha256": digest(position_bytes),
             "auditor_sha256": digest(Path(__file__).read_bytes()),
@@ -162,6 +186,7 @@ def audit(price_bytes, position_bytes, fee_text):
             "checks": {
                 "point_in_time": {
                     "status": timing, "future_count": len(future), "missing_count": len(missing),
+                    "no_close_reads_count": sum(latest == -1 for _, latest in positions),
                     "future_examples": future[:5], "missing_examples": missing[:5],
                 },
                 "transaction_cost": {
@@ -179,24 +204,27 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--example", choices=["causal", "lookahead", "missing"])
     parser.add_argument("--prices", type=Path)
+    parser.add_argument("--strategy", choices=["sma-5-30"], help="Run and trace a built-in strategy on a local prices CSV.")
     parser.add_argument("--positions", type=Path)
     parser.add_argument("--fee-bps", help="Declared one-way trading cost. Supply 0 explicitly for a cost-free control.")
     parser.add_argument("--output", type=Path, help="New report file; otherwise emit JSON to stdout.")
     args = parser.parse_args(argv)
-    if args.example is not None and (args.prices is not None or args.positions is not None):
-        parser.error("Use --example or both input files, not both.")
-    if args.example is None and (args.prices is None or args.positions is None):
-        parser.error("Choose --example or provide both --prices and --positions.")
+    if args.example is not None and (args.prices is not None or args.positions is not None or args.strategy is not None):
+        parser.error("Use --example without other input options.")
+    if args.example is None and (args.prices is None or (args.positions is None) == (args.strategy is None)):
+        parser.error("Use --prices with exactly one of --positions or --strategy.")
     result = None
     try:
         a = read_input(SAMPLE if args.example else args.prices)
-        if args.example:
+        if args.example or args.strategy:
             with localcontext() as ctx:
                 ctx.prec = 34
-                b = sample_positions(prices_from(a), args.example)
+                b = sample_positions(prices_from(a), args.example or "causal")
+            lineage_mode = f"built-in-sma-5-30:{args.example or 'causal'}"
         else:
             b = read_input(args.positions)
-        result = audit(a, b, args.fee_bps)
+            lineage_mode = "declared-csv"
+        result = audit(a, b, args.fee_bps, lineage_mode)
     except (EvidenceError, DecimalException, OSError, UnicodeError, csv.Error) as err:
         reason = str(err) if isinstance(err, EvidenceError) else type(err).__name__
         result = {"schema": SCHEMA, "status": "unverifiable", "reason": reason}
