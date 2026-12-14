@@ -629,6 +629,23 @@
       }
     },
     {
+      "name": "macos_screenshot",
+      "description": "Capture a PNG screenshot of the macOS screen or a specific window_id with logical point dimensions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "window_id": { "type": "integer" }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "macos_activate",
       "description": "Activate a running macOS application by bundle identifier after user approval.",
       "inputSchema": {

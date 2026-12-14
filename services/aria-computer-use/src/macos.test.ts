@@ -133,3 +133,26 @@ test("BrowserSession uses Notch HUD as single approval entry without duplicate n
   await assert.rejects(callPromise, /macOS Notch HUD/);
   await session.close();
 });
+
+test("callMacosTool macos_screenshot maps image_base64 to _image", async () => {
+  const res = await callMacosTool(
+    "macos_screenshot",
+    { window_id: 42 },
+    {
+      binary: "/fake/bridge",
+      exec: (_bin, args) => {
+        assert.deepEqual(args, ["screenshot", "--window-id", "42"]);
+        return JSON.stringify({
+          ok: true,
+          image_base64: "AQID",
+          width_points: 1512,
+          height_points: 982,
+          scale: 2,
+        });
+      },
+    },
+  );
+  assert.equal(res._image, "AQID");
+  assert.equal("image_base64" in res, false);
+  assert.equal(res.width_points, 1512);
+});

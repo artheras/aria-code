@@ -28,6 +28,7 @@ const READ_ONLY_TOOLS = new Set([
   "macos_permissions",
   "macos_windows",
   "macos_observe",
+  "macos_screenshot",
 ]);
 
 const DESTRUCTIVE_TOOLS = new Set([
@@ -231,6 +232,11 @@ export const TOOLS: McpToolSchema[] = [
     "macos_observe",
     "Inspect the macOS Accessibility element tree (roles, titles, logical point frames) of the active or target app.",
     { pid: { type: "integer" } },
+  ),
+  toolSchema(
+    "macos_screenshot",
+    "Capture a PNG screenshot of the macOS screen or a specific window_id with logical point dimensions.",
+    { window_id: { type: "integer" } },
   ),
   toolSchema(
     "macos_activate",

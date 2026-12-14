@@ -196,6 +196,16 @@ export async function callMacosTool(
       }
       return runMacosBridge("observe", cliArgs, opts);
     }
+    case "macos_screenshot": {
+      const cliArgs: string[] = [];
+      if (typeof args.window_id === "number" && Number.isInteger(args.window_id)) {
+        cliArgs.push("--window-id", String(args.window_id));
+      }
+      const res = runMacosBridge("screenshot", cliArgs, opts);
+      const image = typeof res.image_base64 === "string" ? res.image_base64 : undefined;
+      delete res.image_base64;
+      return image ? { ...res, _image: image } : res;
+    }
     case "macos_activate": {
       const bundleId = String(args.bundle_id ?? "").trim();
       if (!bundleId) throw new Error("bundle_id is required");

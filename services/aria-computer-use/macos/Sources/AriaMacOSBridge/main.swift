@@ -346,6 +346,44 @@ final class NotchHudController: NSObject {
     }
 }
 
+func cmdScreenshot(_ args: [String]) {
+    guard CGPreflightScreenCaptureAccess() else {
+        failJSON("Screen Recording permission not granted (enable in System Settings -> Privacy & Security -> Screen & System Audio Recording)")
+    }
+    let tmpUrl = FileManager.default.temporaryDirectory
+        .appendingPathComponent("aria-macos-shot-\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: tmpUrl) }
+
+    var captureArgs = ["-x", "-t", "png"]
+    if let widStr = parseFlag("--window-id", in: args), let wid = Int(widStr), wid > 0 {
+        captureArgs.append(contentsOf: ["-o", "-l", String(wid)])
+    }
+    captureArgs.append(tmpUrl.path)
+
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    proc.arguments = captureArgs
+    do {
+        try proc.run()
+        proc.waitUntilExit()
+    } catch {
+        failJSON("Failed to invoke screencapture: \(error.localizedDescription)")
+    }
+    guard proc.terminationStatus == 0, let data = try? Data(contentsOf: tmpUrl), !data.isEmpty else {
+        failJSON("screencapture exited with status \(proc.terminationStatus)")
+    }
+    let screen = NSScreen.main
+    let frame = screen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+    let scale = Double(screen?.backingScaleFactor ?? 2.0)
+    printJSON([
+        "ok": true,
+        "image_base64": data.base64EncodedString(),
+        "width_points": frame.width,
+        "height_points": frame.height,
+        "scale": scale,
+    ])
+}
+
 func cmdHud() {
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
@@ -363,13 +401,14 @@ func cmdHud() {
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let sub = args.first else {
-    failJSON("Usage: aria-macos-bridge <permissions|windows|observe|activate|click|type|press|hud>", code: 2)
+    failJSON("Usage: aria-macos-bridge <permissions|windows|observe|screenshot|activate|click|type|press|hud>", code: 2)
 }
 
 switch sub {
 case "permissions": cmdPermissions()
 case "windows": cmdWindows()
 case "observe": cmdObserve(Array(args.dropFirst()))
+case "screenshot": cmdScreenshot(Array(args.dropFirst()))
 case "activate": cmdActivate(Array(args.dropFirst()))
 case "click": cmdClick(Array(args.dropFirst()))
 case "type": cmdType(Array(args.dropFirst()))
