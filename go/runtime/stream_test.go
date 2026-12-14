@@ -167,3 +167,42 @@ func TestHostBarrierAcceptsOnlyANewline(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadlessUnresolvedCommandChecksFailTheTurn(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		events          []string
+		wantSuccess     bool
+		failed, blocked int
+	}{
+		{"passed", []string{`{"tool":"run_command","success":true,"command_id":"a","command_status":"passed"}`}, true, 0, 0},
+		{"assertion failed", []string{`{"tool":"run_command","success":false,"command_id":"a","command_status":"failed","exit_code":1}`}, false, 1, 0},
+		{"execution blocked", []string{`{"tool":"run_command","success":false,"command_id":"a","command_status":"blocked"}`}, false, 0, 1},
+		{"same check reran successfully", []string{`{"tool":"run_command","success":false,"command_id":"a","command_status":"failed"}`, `{"tool":"run_command","success":true,"command_id":"a","command_status":"passed"}`}, true, 0, 0},
+		{"different success does not conceal failure", []string{`{"tool":"run_command","success":false,"command_id":"a","command_status":"failed"}`, `{"tool":"run_command","success":true,"command_id":"b","command_status":"passed"}`}, false, 1, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			w := streamEvents{out: &out}
+			for _, record := range tt.events {
+				if _, err := w.Write([]byte(`{"type":"tool.completed",` + record[1:])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := w.Write([]byte(`{"type":"turn.completed","status":"ok"}`)); err != nil {
+				t.Fatal(err)
+			}
+			if !w.completed || w.success != tt.wantSuccess {
+				t.Fatalf("completed=%v success=%v: %s", w.completed, w.success, out.String())
+			}
+			if !tt.wantSuccess {
+				events := decodeStream(t, out.Bytes())
+				last := events[len(events)-1]
+				counts := asMap(last["command_checks"])
+				if last["status"] != "failed" || counts["failed"] != float64(tt.failed) || counts["blocked"] != float64(tt.blocked) {
+					t.Fatal(last)
+				}
+			}
+		})
+	}
+}
