@@ -13,11 +13,14 @@ fi
 echo "==> Building aria-native..."
 (cd "$ROOT/rust" && cargo build --bin aria-native)
 
-echo "==> Building aria-computer-use..."
-(cd "$ROOT/services/aria-computer-use" && npm run build)
+CU_DIR="${ARIA_COMPUTER_USE_DIR:-$(cd "$ROOT/.." && pwd)/aria-computer-use}"
+if [ -d "$CU_DIR" ]; then
+  echo "==> Building aria-computer-use..."
+  (cd "$CU_DIR" && npm run build)
+  export ARIA_COMPUTER_USE_CLI="$CU_DIR/dist/cli.js"
+fi
 
 export ARIA_NATIVE_BINARY="$ROOT/rust/target/debug/aria-native"
-export ARIA_COMPUTER_USE_CLI="$ROOT/services/aria-computer-use/dist/cli.js"
 
 echo "==> Launching ARIA Desktop with:"
 echo "    ARIA_NATIVE_BINARY=$ARIA_NATIVE_BINARY"

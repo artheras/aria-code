@@ -138,8 +138,15 @@ BIN_PATHS=("$BIN_PATH" "$MCP_BIN_PATH")
 BIN_DIRS=("$BIN_DIR" "$MCP_BIN_DIR")
 
 # Bundle Computer Use service + native macOS bridge inside _internal/services/aria-computer-use
-CU_SRC="$PROJECT_ROOT/services/aria-computer-use"
-if [[ -d "$CU_SRC" ]]; then
+CU_SRC=""
+if [[ -n "${ARIA_COMPUTER_USE_DIR:-}" && -d "${ARIA_COMPUTER_USE_DIR}" ]]; then
+  CU_SRC="$ARIA_COMPUTER_USE_DIR"
+elif [[ -d "$PROJECT_ROOT/../aria-computer-use" ]]; then
+  CU_SRC="$PROJECT_ROOT/../aria-computer-use"
+elif [[ -d "$PROJECT_ROOT/services/aria-computer-use" ]]; then
+  CU_SRC="$PROJECT_ROOT/services/aria-computer-use"
+fi
+if [[ -n "$CU_SRC" && -d "$CU_SRC" ]]; then
   echo "── Building & bundling aria-computer-use + aria-macos-bridge ──"
   if [[ ! -d "$CU_SRC/node_modules" ]]; then
     (cd "$CU_SRC" && npm ci --ignore-scripts)

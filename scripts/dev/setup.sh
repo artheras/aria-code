@@ -22,8 +22,9 @@ fi
 "$ROOT/.venv/bin/python" -m pip install -q -e ".[dev]" ruff
 
 echo "==> Installing Node dependencies"
-if [ ! -d "$ROOT/services/aria-computer-use/node_modules" ]; then
-  (cd "$ROOT/services/aria-computer-use" && npm ci --no-audit --no-fund)
+CU_DIR="${ARIA_COMPUTER_USE_DIR:-$ROOT/../aria-computer-use}"
+if [ -d "$CU_DIR" ] && [ ! -d "$CU_DIR/node_modules" ]; then
+  (cd "$CU_DIR" && npm ci --no-audit --no-fund)
 fi
 if [ ! -d "$ROOT/npm/node_modules" ] && [ -f "$ROOT/npm/package-lock.json" ]; then
   (cd "$ROOT/npm" && npm ci --no-audit --no-fund)

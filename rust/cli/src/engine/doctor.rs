@@ -591,7 +591,7 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
             name: "node_runtime".into(),
             status: CheckStatus::Warn,
             detail: "node not found on PATH".into(),
-            suggestion: "Install Node.js >= 20 to run services/aria-computer-use".into(),
+            suggestion: "Install Node.js >= 20 to run aria-computer-use".into(),
         },
     });
     checks.push(check_go_runtime(workspace));
