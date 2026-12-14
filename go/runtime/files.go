@@ -188,6 +188,20 @@ type toolResult struct {
 }
 
 func failed(err error) toolResult { return toolResult{Error: err.Error()} }
+
+func approvalFailure(reason string) toolResult {
+	if reason == riskEvaluatorUnavailable {
+		return toolResult{
+			Error: "risk assessment unavailable: " + reason + "; operation was not run",
+			Data:  map[string]any{"approval_error_code": "risk_evaluator_unavailable"},
+		}
+	}
+	if reason == "" {
+		reason = "approval was not granted"
+	}
+	return toolResult{Error: "operation not approved: " + reason}
+}
+
 func str(params map[string]any, key, fallback string) string {
 	if value, ok := params[key].(string); ok {
 		return value

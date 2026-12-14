@@ -231,6 +231,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 	var answer strings.Builder
 	textToolRetries, promptEchoRetries := 0, 0
 	guard := newLoopGuard(defaultReadOnlySoftThreshold)
+	ui := uiSequence{}
 	budget := c.number("max_tool_rounds", 20)
 	if budget < 1 {
 		budget = 1
@@ -317,6 +318,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 		if len(calls) > 32 {
 			return contents, answer.String(), errors.New("model exceeded 32 calls in one batch")
 		}
+		ui.nextRound()
 		responses := []*genai.Part{}
 		toolImages := []*genai.Part{}
 		partialContents := func() []*genai.Content {
@@ -360,7 +362,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					r := failed(fmt.Errorf("access declined: %s", reason))
+					r := approvalFailure(reason)
 					preResults[i] = &r
 					continue
 				}
@@ -444,6 +446,10 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 				// learns which rule held.
 				result = verdict.toolResult(call.Name)
 			case isMCP:
+				if why := ui.check(call.Name); why != "" {
+					result = failed(errors.New(why))
+					break
+				}
 				if d.mutate {
 					reads = map[string]toolResult{}
 				}
@@ -456,11 +462,12 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					result = failed(fmt.Errorf("user declined: %s", reason))
+					result = approvalFailure(reason)
 					break
 				}
 				approval = reason
 				result = hooks.mcp.call(ctx, call.Name, call.Args)
+				ui.completed(call.Name, result.Success)
 			case call.Name == "run_command":
 				reads = map[string]toolResult{}
 				spec, err := commandPlan(s, c, call.Args)
@@ -473,7 +480,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					result = failed(fmt.Errorf("user declined: %s", reason))
+					result = approvalFailure(reason)
 					break
 				}
 				approval = reason
@@ -491,7 +498,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					result = failed(fmt.Errorf("user declined: %s", reason))
+					result = approvalFailure(reason)
 					break
 				}
 				approval = reason
@@ -535,7 +542,7 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 					return partialContents(), answer.String(), err
 				}
 				if !allowed {
-					result = failed(fmt.Errorf("access declined: %s", reason))
+					result = approvalFailure(reason)
 					break
 				}
 				approval = reason
@@ -571,6 +578,9 @@ func nativeTurn(ctx context.Context, p modelProvider, s *scope, c config, conten
 			}
 			if result.Error != "" {
 				fields["error"] = result.Error
+			}
+			if code, ok := result.Data["approval_error_code"].(string); ok {
+				fields["error_code"] = code
 			}
 			if result.Reused {
 				fields["reused"] = true
