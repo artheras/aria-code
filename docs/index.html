@@ -6,18 +6,18 @@
   <title>Aria Code — Open-Source Terminal AI Coding Agent, MCP Server &amp; Context-Hygiene Proxy</title>
   <meta name="description" content="Aria Code is an open-source terminal-first AI coding agent, MCP server, and context-hygiene proxy built with Rust and Go for software engineering, CI code review, quantitative finance, and 3PL logistics.">
   <meta name="keywords" content="Aria Code, AI coding agent, terminal AI agent, MCP server, context hygiene proxy, CI code review, quantitative finance CLI, 3PL logistics AI, Rust CLI, Go runtime">
-  <link rel="canonical" href="https://artheras.github.io/aria-code/">
+  <link rel="canonical" href="https://docs.arthera.xyz/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Aria Code — Verifiable intelligence for real work">
   <meta property="og:description" content="Numbers you can check, client data kept apart, actions a person approves. Built with Rust (aria-native) and Go (aria-runtime).">
-  <meta property="og:url" content="https://artheras.github.io/aria-code/">
+  <meta property="og:url" content="https://docs.arthera.xyz/">
   <meta property="og:image" content="https://raw.githubusercontent.com/artheras/aria-code/main/docs/assets/aria-aplus-dark.png">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Aria Code — Terminal AI Coding Agent &amp; MCP Server">
   <meta name="twitter:description" content="Open-source Rust + Go AI agent for coding, CI review, context-hygiene proxying, financial analysis, and 3PL logistics.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css">
   <script type="application/ld+json">
   {
@@ -34,10 +34,11 @@
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to content</a>
   <header class="topbar">
-    <div class="wrap topbar-inner">
+    <div class="topbar-inner">
       <a class="brand" href="./">
-        <span class="brand-mark">A</span>
+        <img class="brand-logo" src="./assets/aria-aplus-light.png" alt="" width="28" height="28">
         <span>Aria Code</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
@@ -47,10 +48,13 @@
         <a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz &#8599;</a>
         <a class="nav-cta" href="https://github.com/artheras/aria-code">GitHub</a>
       </nav>
+      <button class="menu-toggle menu-open" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="docs-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     </div>
   </header>
 
-  <main>
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar" aria-label="Docs navigation"></aside>
+  <main class="home-main" id="content">
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
@@ -113,6 +117,10 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <section class="quick-start" aria-label="Guides">
+      <div class="wrap quick-cards" data-quick-cards></div>
     </section>
 
     <section class="showcase">
@@ -258,6 +266,8 @@
       </div>
     </section>
   </main>
+  </div>
+  <div class="sidebar-backdrop" aria-hidden="true"></div>
 
   <footer class="footer">
     <div class="wrap footer-inner">
@@ -292,5 +302,6 @@
       });
     });
   </script>
+  <script src="./docs.js" defer></script>
 </body>
 </html>

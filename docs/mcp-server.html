@@ -6,30 +6,34 @@
   <title>Native Rust MCP Server &amp; SKILL.md Ecosystem — Aria Code</title>
   <meta name="description" content="Run aria-native mcp-serve to expose sandboxed workspace search, symbol index, execution proofs, read-only SQL, and SKILL.md workflows over MCP stdio/HTTP.">
   <meta name="keywords" content="Rust MCP server, aria-native mcp-serve, SKILL.md, Model Context Protocol, workspace tools MCP, execution proof MCP">
-  <link rel="canonical" href="https://artheras.github.io/aria-code/mcp-server.html">
+  <link rel="canonical" href="https://docs.arthera.xyz/mcp-server.html">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Native Rust MCP Server &amp; SKILL.md — Aria Code">
   <meta property="og:description" content="Zero-Python Rust MCP server for workspace tools, SKILL.md discovery, read-only SQL, and execution proofs.">
-  <meta property="og:url" content="https://artheras.github.io/aria-code/mcp-server.html">
+  <meta property="og:url" content="https://docs.arthera.xyz/mcp-server.html">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Native Rust MCP Server and SKILL.md Ecosystem",
-    "url": "https://artheras.github.io/aria-code/mcp-server.html",
+    "url": "https://docs.arthera.xyz/mcp-server.html",
     "author": { "@type": "Organization", "name": "Arthera" },
     "about": ["Model Context Protocol", "Rust MCP Server", "Agent Skills"]
   }
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to content</a>
   <header class="topbar">
-    <div class="wrap topbar-inner">
-      <a class="brand" href="./"><span class="brand-mark">A</span><span>Aria Code</span></a>
+    <div class="topbar-inner">
+      <a class="brand" href="./">
+        <img class="brand-logo" src="./assets/aria-aplus-light.png" alt="" width="28" height="28">
+        <span>Aria Code</span>
+      </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="./code-review.html">Code Review</a>
         <a href="./context-hygiene.html">Context Hygiene</a>
@@ -37,10 +41,13 @@
         <a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz &#8599;</a>
         <a class="nav-cta" href="https://github.com/artheras/aria-code">GitHub</a>
       </nav>
+      <button class="menu-toggle menu-open" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="docs-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     </div>
   </header>
 
-  <main class="article-wrap">
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar" aria-label="Docs navigation"></aside>
+  <main class="article-wrap" id="content">
     <div class="eyebrow"><span class="eyebrow-dot"></span>MCP Server</div>
     <h1>Native Rust MCP Server &amp; <code>SKILL.md</code> Ecosystem</h1>
     <p><code>aria-native mcp-serve</code> exposes Aria Code's sandboxed workspace tools to any MCP-compatible terminal or IDE host—with zero Python startup overhead.</p>
@@ -54,6 +61,9 @@ aria-native -C /path/to/repo mcp-serve --allow-write --http 127.0.0.1:8090</code
     </ul>
     <p><a class="callout-link" href="https://github.com/artheras/aria-code/blob/main/docs/architecture.md">Explore the Architecture on GitHub &rarr;</a></p>
   </main>
+    <aside class="docs-toc" aria-label="On this page"></aside>
+  </div>
+  <div class="sidebar-backdrop" aria-hidden="true"></div>
 
   <footer class="footer">
     <div class="wrap footer-inner">
@@ -61,5 +71,6 @@ aria-native -C /path/to/repo mcp-serve --allow-write --http 127.0.0.1:8090</code
       <nav class="footer-links"><a href="./">Home</a><a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz</a><a href="https://github.com/artheras/aria-code">GitHub</a></nav>
     </div>
   </footer>
+  <script src="./docs.js" defer></script>
 </body>
 </html>

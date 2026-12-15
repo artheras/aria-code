@@ -6,30 +6,34 @@
   <title>Automated CI Code Review (P0–P3) — Aria Code</title>
   <meta name="description" content="Gate pull requests in CI with prioritised P0–P3 code review findings, exact file and line citations, and deterministic verdicts using aria-code review.">
   <meta name="keywords" content="AI code review CI, automated PR review, P0 P1 code review gate, aria-code review, GitHub Actions code review">
-  <link rel="canonical" href="https://artheras.github.io/aria-code/code-review.html">
+  <link rel="canonical" href="https://docs.arthera.xyz/code-review.html">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Automated CI Code Review (P0–P3) — Aria Code">
   <meta property="og:description" content="Prioritised P0–P3 pull request findings with file/line evidence and fail-on gates in CI.">
-  <meta property="og:url" content="https://artheras.github.io/aria-code/code-review.html">
+  <meta property="og:url" content="https://docs.arthera.xyz/code-review.html">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Automated CI Code Review with Prioritised P0-P3 Findings",
-    "url": "https://artheras.github.io/aria-code/code-review.html",
+    "url": "https://docs.arthera.xyz/code-review.html",
     "author": { "@type": "Organization", "name": "Arthera" },
     "about": ["CI Code Review", "Pull Request Gate", "Static Analysis"]
   }
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to content</a>
   <header class="topbar">
-    <div class="wrap topbar-inner">
-      <a class="brand" href="./"><span class="brand-mark">A</span><span>Aria Code</span></a>
+    <div class="topbar-inner">
+      <a class="brand" href="./">
+        <img class="brand-logo" src="./assets/aria-aplus-light.png" alt="" width="28" height="28">
+        <span>Aria Code</span>
+      </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="./code-review.html">Code Review</a>
         <a href="./context-hygiene.html">Context Hygiene</a>
@@ -37,10 +41,13 @@
         <a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz &#8599;</a>
         <a class="nav-cta" href="https://github.com/artheras/aria-code">GitHub</a>
       </nav>
+      <button class="menu-toggle menu-open" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="docs-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     </div>
   </header>
 
-  <main class="article-wrap">
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar" aria-label="Docs navigation"></aside>
+  <main class="article-wrap" id="content">
     <div class="eyebrow"><span class="eyebrow-dot"></span>CI Code Review</div>
     <h1>Automated CI Code Review (P0–P3)</h1>
     <p>Run <code>/review</code> interactively in the terminal or gate pull requests in CI with deterministic severity thresholds:</p>
@@ -54,6 +61,9 @@ aria-native review --base main --json --fail-on P1</code></pre>
     </ul>
     <p><a class="callout-link" href="https://github.com/artheras/aria-code/blob/main/docs/code-review.md">Read the full Code Review documentation on GitHub &rarr;</a></p>
   </main>
+    <aside class="docs-toc" aria-label="On this page"></aside>
+  </div>
+  <div class="sidebar-backdrop" aria-hidden="true"></div>
 
   <footer class="footer">
     <div class="wrap footer-inner">
@@ -61,5 +71,6 @@ aria-native review --base main --json --fail-on P1</code></pre>
       <nav class="footer-links"><a href="./">Home</a><a href="https://arthera.xyz/" target="_blank" rel="noopener">arthera.xyz</a><a href="https://github.com/artheras/aria-code">GitHub</a></nav>
     </div>
   </footer>
+  <script src="./docs.js" defer></script>
 </body>
 </html>

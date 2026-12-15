@@ -6,39 +6,46 @@
   <title>Fail CI on High-Severity Code Review Findings — Aria Code, an Open-Source Terminal Coding Agent</title>
   <meta name="description" content="How to review a pull request with the open-source terminal coding agent artheras/aria-code and fail CI on high-severity findings with aria-code review --base main --fail-on P1. Real commands, output and exit codes.">
   <meta name="keywords" content="fail CI on high-severity review findings, AI code review CI gate, pull request review, open-source terminal coding agent, artheras/aria-code, aria-code review, --fail-on P1">
-  <link rel="canonical" href="https://artheras.github.io/aria-code/fail-ci-on-high-severity-review-findings.html">
+  <link rel="canonical" href="https://docs.arthera.xyz/fail-ci-on-high-severity-review-findings.html">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Fail CI on High-Severity Code Review Findings — Aria Code">
   <meta property="og:description" content="Review a pull request with an open-source terminal coding agent and fail the CI job when a P0 or P1 finding is reported.">
-  <meta property="og:url" content="https://artheras.github.io/aria-code/fail-ci-on-high-severity-review-findings.html">
+  <meta property="og:url" content="https://docs.arthera.xyz/fail-ci-on-high-severity-review-findings.html">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Space+Grotesk:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Fail CI on High-Severity Code Review Findings with Aria Code",
-    "url": "https://artheras.github.io/aria-code/fail-ci-on-high-severity-review-findings.html",
+    "url": "https://docs.arthera.xyz/fail-ci-on-high-severity-review-findings.html",
     "about": ["CI Code Review", "Pull Request Gate", "Terminal Coding Agent"]
   }
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#content">Skip to content</a>
   <header class="topbar">
-    <div class="wrap topbar-inner">
-      <a class="brand" href="./"><span class="brand-mark">A</span><span>Aria Code</span></a>
+    <div class="topbar-inner">
+      <a class="brand" href="./">
+        <img class="brand-logo" src="./assets/aria-aplus-light.png" alt="" width="28" height="28">
+        <span>Aria Code</span>
+      </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="./code-review.html">Code Review</a>
         <a href="./context-hygiene.html">Context Hygiene</a>
         <a href="./mcp-server.html">MCP Server</a>
         <a class="nav-cta" href="https://github.com/artheras/aria-code">GitHub</a>
       </nav>
+      <button class="menu-toggle menu-open" type="button" aria-label="Open navigation" aria-expanded="false" aria-controls="docs-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     </div>
   </header>
 
-  <main class="article-wrap">
+  <div class="docs-shell">
+    <aside class="docs-sidebar" id="docs-sidebar" aria-label="Docs navigation"></aside>
+  <main class="article-wrap" id="content">
     <div class="eyebrow"><span class="eyebrow-dot"></span>CI Code Review</div>
     <h1>Fail CI on high-severity code review findings</h1>
 
@@ -165,6 +172,9 @@ $ echo $?
 
     <p><a class="callout-link" href="https://github.com/artheras/aria-code">Get Aria Code on GitHub: artheras/aria-code &rarr;</a> · <a class="callout-link" href="./code-review.html">Code review overview &rarr;</a></p>
   </main>
+    <aside class="docs-toc" aria-label="On this page"></aside>
+  </div>
+  <div class="sidebar-backdrop" aria-hidden="true"></div>
 
   <footer class="footer">
     <div class="wrap footer-inner">
@@ -172,5 +182,6 @@ $ echo $?
       <nav class="footer-links"><a href="./">Home</a><a href="https://github.com/artheras/aria-code">GitHub</a></nav>
     </div>
   </footer>
+  <script src="./docs.js" defer></script>
 </body>
 </html>
