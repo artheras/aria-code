@@ -111,6 +111,7 @@ type RiskAssessment struct {
 	Systems      []string `json:"systems"`
 	Summary      string   `json:"summary"`
 	cachedCard   []string
+	unavailable  bool
 }
 
 func (a RiskAssessment) uses(capability string) bool {
@@ -372,6 +373,8 @@ func callNativeRisk(payload any) (RiskAssessment, bool) {
 	return res.RiskAssessment, true
 }
 
+const riskEvaluatorUnavailable = "aria-native risk evaluator unavailable"
+
 // AssessCommand delegates to `aria-native risk` (backed by Rust).
 func AssessCommand(command string) RiskAssessment {
 	if res, ok := callNativeRisk(map[string]any{"command": command, "with_card": true}); ok {
@@ -380,7 +383,8 @@ func AssessCommand(command string) RiskAssessment {
 	return RiskAssessment{
 		Level: 4, Name: levelNames[4], Score: 85,
 		Capabilities: []string{"process.execute"},
-		Reasons:      []string{"aria-native risk evaluator unavailable"},
+		Reasons:      []string{riskEvaluatorUnavailable},
+		unavailable:  true,
 		Hosts:        []string{}, Files: []string{}, Systems: []string{},
 		Summary: "Risk check unavailable",
 	}
@@ -402,7 +406,8 @@ func AssessTool(tool string, params map[string]any, root string) RiskAssessment 
 	return RiskAssessment{
 		Level: 4, Name: levelNames[4], Score: 85,
 		Capabilities: []string{"process.execute"},
-		Reasons:      []string{"aria-native risk evaluator unavailable"},
+		Reasons:      []string{riskEvaluatorUnavailable},
+		unavailable:  true,
 		Hosts:        []string{}, Files: []string{}, Systems: []string{},
 		Summary: "Risk check unavailable",
 	}
