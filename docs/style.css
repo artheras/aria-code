@@ -608,3 +608,20 @@ body.search-open { overflow: hidden; }
   .search-results a { flex-direction: column; align-items: flex-start; gap: 2px; }
   .search-meta { max-width: 100%; }
 }
+
+/* v3 polish */
+.hero .eyebrow { max-width: 100%; flex-wrap: wrap; }
+.eyebrow-dot { flex: 0 0 auto; }
+
+/* Inline code stays whole: move to the next line instead of breaking */
+:not(pre) > code { white-space: nowrap; }
+:not(pre) > code { max-width: 100%; }
+
+@media (max-width: 600px) {
+  .btn-stack { display: flex; flex-wrap: wrap; gap: 10px; }
+  .btn-stack > a { width: auto; flex: 0 1 auto; padding: 0 12px; }
+  :not(pre) > code { display: inline-block; overflow-x: auto; vertical-align: bottom; }
+}
+@media (max-width: 600px) {
+  .hero .eyebrow { font-size: 0.7rem; letter-spacing: 0.04em; }
+}
