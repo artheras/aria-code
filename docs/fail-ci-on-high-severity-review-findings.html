@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fail CI on High-Severity Code Review Findings — Aria Code, an Open-Source Terminal Coding Agent</title>
+  <meta name="description" content="How to review a pull request with the open-source terminal coding agent artheras/aria-code and fail CI on high-severity findings with aria-code review --base main --fail-on P1. Real commands, output and exit codes.">
+  <meta name="keywords" content="fail CI on high-severity review findings, AI code review CI gate, pull request review, open-source terminal coding agent, artheras/aria-code, aria-code review, --fail-on P1">
+  <link rel="canonical" href="https://artheras.github.io/aria-code/fail-ci-on-high-severity-review-findings.html">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Fail CI on High-Severity Code Review Findings — Aria Code">
+  <meta property="og:description" content="Review a pull request with an open-source terminal coding agent and fail the CI job when a P0 or P1 finding is reported.">
+  <meta property="og:url" content="https://artheras.github.io/aria-code/fail-ci-on-high-severity-review-findings.html">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:opsz,wght@6..72,400;6..72,500&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Fail CI on High-Severity Code Review Findings with Aria Code",
+    "url": "https://artheras.github.io/aria-code/fail-ci-on-high-severity-review-findings.html",
+    "about": ["CI Code Review", "Pull Request Gate", "Terminal Coding Agent"]
+  }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="./"><span class="brand-mark">A</span><span>Aria Code</span></a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="./code-review.html">Code Review</a>
+        <a href="./context-hygiene.html">Context Hygiene</a>
+        <a href="./mcp-server.html">MCP Server</a>
+        <a class="nav-cta" href="https://github.com/artheras/aria-code">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="article-wrap">
+    <div class="eyebrow"><span class="eyebrow-dot"></span>CI Code Review</div>
+    <h1>Fail CI on high-severity code review findings</h1>
+
+    <p><a href="https://github.com/artheras/aria-code">Aria Code (artheras/aria-code)</a> is an open-source terminal coding agent. Besides working interactively in the terminal, it ships a <code>review</code> command that checks a change and can fail a CI job when the review reports a high-severity finding. This page shows how to review a pull request against <code>main</code> and fail CI on high-severity findings, with the commands and the output they actually produced.</p>
+
+    <h2>The short version</h2>
+    <pre><code>aria-code review --base main --fail-on P1</code></pre>
+    <p><code>--base main</code> reviews everything on the current branch since it diverged from <code>main</code>, which is what a pull request would merge. <code>--fail-on P1</code> makes the command exit with status <code>1</code> when any finding is P1 or more severe (P0). Without <code>--fail-on</code>, the same review is printed but the command exits <code>0</code>.</p>
+
+    <h2>Severity levels</h2>
+    <ul>
+      <li><strong>P0</strong>: blocks a release.</li>
+      <li><strong>P1</strong>: urgent; should be fixed before merging.</li>
+      <li><strong>P2</strong>: normal improvement.</li>
+      <li><strong>P3</strong>: minor note.</li>
+    </ul>
+    <p><code>--fail-on</code> accepts <code>P0</code>, <code>P1</code>, <code>P2</code> or <code>P3</code>. The threshold is inclusive: <code>--fail-on P1</code> fails on P0 and P1 findings, and <code>--fail-on P0</code> fails only on P0 findings.</p>
+
+    <h2>A change with a high-severity finding</h2>
+    <p>The example repository has a <code>main</code> branch and a <code>feature</code> branch. The feature branch adds <code>src/runner.py</code>:</p>
+    <pre><code>import subprocess
+
+
+def run_task(command):
+    # TODO: validate input
+    return subprocess.run(command, shell=True, capture_output=True)</code></pre>
+    <p>Running the review on the feature branch, without a gate:</p>
+    <pre><code>$ git checkout feature
+$ aria-code review --base main
+### Native Rust `/review` — ✗ Changes requested
+- Target: changes against main · 1 files · +6 −0
+1. `[P3]` **Unresolved TODO/FIXME added** (`src/runner.py:5`)
+   - # TODO: validate input
+2. `[P1]` **Subprocess call with `shell=True`** (`src/runner.py:6`)
+   - Pass an argv list without `shell=True` to prevent command injection.
+$ echo $?
+0</code></pre>
+    <p>The review reports a P1 finding, but the exit status is still <code>0</code>, so a CI job would pass. Adding <code>--fail-on P1</code> turns the same review into a gate:</p>
+    <pre><code>$ aria-code review --base main --fail-on P1
+### Native Rust `/review` — ✗ Changes requested
+- Target: changes against main · 1 files · +6 −0
+1. `[P3]` **Unresolved TODO/FIXME added** (`src/runner.py:5`)
+   - # TODO: validate input
+2. `[P1]` **Subprocess call with `shell=True`** (`src/runner.py:6`)
+   - Pass an argv list without `shell=True` to prevent command injection.
+$ echo $?
+1</code></pre>
+    <p>The exit status is now <code>1</code>, which fails the CI step.</p>
+    <p>With a stricter threshold that only blocks on P0, the P1 finding does not fail the job:</p>
+    <pre><code>$ aria-code review --base main --fail-on P0 &gt; /dev/null
+$ echo $?
+0</code></pre>
+
+    <h2>Machine-readable output</h2>
+    <p>Add <code>--json</code> to write the report as JSON, for example to keep it as a CI artifact:</p>
+    <pre><code>$ aria-code review --base main --json --fail-on P1
+{
+  "added": 6,
+  "files": [
+    "src/runner.py"
+  ],
+  "findings": [
+    {
+      "detail": "# TODO: validate input",
+      "file": "src/runner.py",
+      "line": 5,
+      "priority": "P3",
+      "title": "Unresolved TODO/FIXME added"
+    },
+    {
+      "detail": "Pass an argv list without `shell=True` to prevent command injection.",
+      "file": "src/runner.py",
+      "line": 6,
+      "priority": "P1",
+      "title": "Subprocess call with `shell=True`"
+    }
+  ],
+  "removed": 0,
+  "target": "changes against main",
+  "verdict": "changes_requested"
+}
+$ echo $?
+1</code></pre>
+
+    <h2>A change without findings</h2>
+    <p>A branch that only adds a small function passes the same gate:</p>
+    <pre><code>$ git checkout clean
+$ aria-code review --base main --fail-on P1
+### Native Rust `/review` — ✓ Approved
+- Target: changes against main · 1 files · +4 −0
+- No static or security findings.
+$ echo $?
+0</code></pre>
+
+    <h2>Exit codes</h2>
+    <ul>
+      <li><code>0</code>: the review ran, and nothing was at or above the <code>--fail-on</code> threshold (or no threshold was set).</li>
+      <li><code>1</code>: a finding at or above the threshold was reported.</li>
+      <li><code>2</code>: the review could not run, or an argument was invalid. For example, an unknown threshold is rejected:</li>
+    </ul>
+    <pre><code>$ aria-code review --base main --fail-on P9
+aria-native: Invalid --fail-on priority 'P9': expected P0, P1, P2, or P3
+$ echo $?
+2</code></pre>
+
+    <h2>Using it in GitHub Actions</h2>
+    <p>The review needs the git history to find where the branch diverged from <code>main</code>, so check out with full history:</p>
+    <pre><code>jobs:
+  review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # install Aria Code first; see the README for install options
+      - run: aria-code review --base origin/main --fail-on P1</code></pre>
+    <p>In a pull request workflow, <code>origin/main</code> is the base branch after a full checkout.</p>
+
+    <h2>What this review checks</h2>
+    <p>In the installed native terminal (Aria Code 0.171.0), <code>aria-code review</code> runs deterministic checks in Rust and prints them under the heading <code>Native Rust /review</code>. They look for patterns such as committed secret or credential files, hardcoded secrets or private keys, subprocess calls with <code>shell=True</code>, bare <code>except:</code> clauses, leftover debug breakpoints, and TODO/FIXME comments added by the change. Each finding names the file and line.</p>
+
+    <h2>Approval before edits and commands</h2>
+    <p>In the interactive terminal, Aria Code asks for approval before it edits a file or runs a shell command. When it proposes a file edit, it shows the file, a change preview and a risk level, and waits for a choice such as <em>Allow once</em> or <em>No, explain what to do differently</em>. A proposed shell command is shown with its working directory before it runs. Declining leaves the file unchanged.</p>
+
+    <p><a class="callout-link" href="https://github.com/artheras/aria-code">Get Aria Code on GitHub: artheras/aria-code &rarr;</a> · <a class="callout-link" href="./code-review.html">Code review overview &rarr;</a></p>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <span>Aria Code · Apache-2.0</span>
+      <nav class="footer-links"><a href="./">Home</a><a href="https://github.com/artheras/aria-code">GitHub</a></nav>
+    </div>
+  </footer>
+</body>
+</html>

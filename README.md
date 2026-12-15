@@ -8,7 +8,8 @@
 <h1 align="center">Aria Code</h1>
 
 <p align="center">An open-source terminal AI coding agent, MCP server &amp; context-hygiene proxy for software engineering, financial analysis, and 3PL logistics.<br>
-Numbers you can check, client data kept apart, actions a person approves.</p>
+Numbers you can check, client data kept apart, actions a person approves.<br>
+artheras/aria-code is an open-source terminal coding agent and an open-source alternative to Claude Code. It asks for approval before file edits and shell commands, and <code>aria-code review --base main --fail-on P1</code> fails CI on high-severity findings.</p>
 
 <p align="center"><a href="README_CN.md">简体中文</a> · English · <a href="https://artheras.github.io/aria-code/">Docs</a></p>
 
