@@ -4,7 +4,7 @@ use super::journal::Journal;
 use super::{
     cloud::CloudProvider, compact, diagnostic_trace, evidence_context, hooks, mcp, permissions,
     plugins_healthcare, policy, proof, provider_presets, provider_resilient, role_router, skills,
-    tools,
+    tools, ui_sequence,
 };
 use aria_core::journal::{BatchStatus, CallState};
 #[cfg(test)]
@@ -185,6 +185,7 @@ struct ToolLoopGuard {
     local_model_only: bool,
     explicit_allowlist: Option<std::collections::HashSet<String>>,
     trace: diagnostic_trace::DiagnosticTraceStore,
+    ui: ui_sequence::UiSequence,
 }
 
 impl ToolLoopGuard {
@@ -225,6 +226,7 @@ impl ToolLoopGuard {
                 "native-turn",
                 allowed_tools,
             ),
+            ui: ui_sequence::UiSequence::default(),
         }
     }
 
@@ -428,7 +430,12 @@ impl ToolLoopGuard {
         if let Some(journal) = journal {
             journal.transition(index, CallState::Preflight, None)?;
         }
-        if let Some(blocked) = self.preflight(workspace, call) {
+        let blocked = self.preflight(workspace, call).or_else(|| {
+            self.ui
+                .check(&call.name)
+                .map(|why| json!({ "ok": false, "error": why }))
+        });
+        if let Some(blocked) = blocked {
             on_tool(&call.name, &call.arguments, &blocked);
             if let Some(journal) = journal {
                 journal.transition(index, CallState::Blocked, Some(&blocked))?;
@@ -447,6 +454,10 @@ impl ToolLoopGuard {
             .unwrap_or_else(|| {
                 tools::execute_tool(workspace, &call.name, &call.arguments, allow_write)
             });
+        self.ui.completed(
+            &call.name,
+            output.get("ok").and_then(Value::as_bool) == Some(true),
+        );
         let recorded_output = journal.as_ref().map(|_| output.clone());
         let rendered = self.finish_output(
             workspace,
@@ -679,6 +690,8 @@ impl ToolLoopGuard {
         FDone: FnMut(&str, &Value, &Value),
     {
         aria_core::execution::ensure_running(should_cancel())?;
+        // Each batch is one model response.
+        self.ui.next_round();
         let can_parallel = allow_parallel && can_parallelize(calls);
         if !can_parallel {
             let mut results = Vec::with_capacity(calls.len());
@@ -2079,6 +2092,52 @@ for line in sys.stdin:
         assert_eq!(
             *events.borrow(),
             vec!["start:list_files".to_owned(), "done:list_files".to_owned()]
+        );
+    }
+
+    #[test]
+    fn ui_actions_need_an_observation_from_an_earlier_response() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let call = |name: &str| ToolCall {
+            name: name.into(),
+            arguments: json!({}),
+        };
+        let outputs = std::cell::RefCell::new(Vec::<Value>::new());
+        let record = |_: &str, _: &Value, output: &Value| outputs.borrow_mut().push(output.clone());
+
+        guard.execute_batch(
+            dir.path(),
+            &[call("mcp__desktop__browser_click")],
+            false,
+            |_, _| {},
+            record,
+        );
+        guard.execute_batch(
+            dir.path(),
+            &[
+                call("mcp__desktop__browser_observe"),
+                call("mcp__desktop__browser_click"),
+            ],
+            false,
+            |_, _| {},
+            record,
+        );
+        let outputs = outputs.into_inner();
+        assert_eq!(outputs.len(), 3);
+        let error = |i: usize| outputs[i]["error"].as_str().unwrap_or("").to_owned();
+        assert!(
+            error(0).contains("first observe the current screen"),
+            "{outputs:?}"
+        );
+        // The observation itself is dispatched (no such server here, so it fails).
+        assert!(
+            !error(1).starts_with("The UI call was not run"),
+            "{outputs:?}"
+        );
+        assert!(
+            error(2).contains("one UI tool per model response"),
+            "{outputs:?}"
         );
     }
 
