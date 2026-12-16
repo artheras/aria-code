@@ -1,5 +1,6 @@
 """Verify packaged Aria CLI upgrade/rollback in a disposable workspace."""
 import argparse
+from contextlib import contextmanager
 import http.server
 import json
 import os
@@ -52,8 +53,25 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             ]
             self.reply("\n".join(map(json.dumps, rows))+"\n", "application/x-ndjson")
 
-with tempfile.TemporaryDirectory(prefix="aria-packaged-session-check-") as work, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+class FixtureServer(http.server.ThreadingHTTPServer):
+    # Let server_close join request handlers instead of abandoning them.
+    daemon_threads = False
+
+
+@contextmanager
+def running_fixture():
+    with FixtureServer(("127.0.0.1", 0), Fixture) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server
+        finally:
+            # Stop selecting before closing the listening socket (Windows).
+            server.shutdown()
+            thread.join()
+
+
+with tempfile.TemporaryDirectory(prefix="aria-packaged-session-check-") as work, running_fixture() as server:
     root = Path(work)
     state = root / "state"
     project = root / "project"
@@ -122,5 +140,5 @@ with tempfile.TemporaryDirectory(prefix="aria-packaged-session-check-") as work,
     rollback = exchange(stable_cmd+["--resume",sid], barrier=True)
     assert rollback["session_id"] == sid and all(p in json.dumps(rollback) for p in (old_prompt,new_prompt)), "Stable runtime did not reopen both turns after rollback"
     assert config.read_bytes() == checkpoint, "Back-to-back candidate and rollback changed config bytes"
-    print("PASS: same session, both turns, config unchanged; no publish or network provider calls")
 
+print("PASS: same session, both turns, config unchanged; no publish or network provider calls")
