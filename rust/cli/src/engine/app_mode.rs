@@ -20,6 +20,7 @@ const DEFAULT_OLLAMA_URL: &str = "http://127.0.0.1:11434";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppOptions {
+    pub resume: Option<String>,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub url: Option<String>,
@@ -32,6 +33,7 @@ pub struct AppOptions {
 }
 
 pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOptions, String> {
+    let mut resume = None;
     let mut model: Option<String> = None;
     let mut provider: Option<String> = None;
     let mut url: Option<String> = None;
@@ -83,7 +85,12 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
             }
             "--read-dir" => read_dirs.push(next_val(flag, inline, &mut iter)?),
             "--add-dir" => write_dirs.push(next_val(flag, inline, &mut iter)?),
-            "--banner" | "--resume" => {
+            "--resume" => {
+                let id = next_val(flag, inline, &mut iter)?;
+                crate::sessions::validate_id(&id)?;
+                resume = Some(id);
+            }
+            "--banner" => {
                 let _ = next_val(flag, inline, &mut iter)?;
             }
             _ => return Err(format!("Unsupported app option: {flag}")),
@@ -91,6 +98,7 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
     }
 
     Ok(AppOptions {
+        resume,
         model,
         provider,
         url,
@@ -124,6 +132,10 @@ fn load_session_history_from(root: &Path, id: &str) -> Vec<(String, String)> {
     let Ok(data) = crate::sessions::show(root, id, false) else {
         return Vec::new();
     };
+    text_history(&data)
+}
+
+fn text_history(data: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for msg in data["messages"].as_array().into_iter().flatten() {
         let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
@@ -144,6 +156,28 @@ fn load_session_history_from(root: &Path, id: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+fn load_startup_session(workspace: &Path, id: &str) -> Result<Vec<(String, String)>, String> {
+    // Like interactive resume, require a writable-format snapshot. Resuming a
+    // read-only JSONL log would shadow its old history on the first saved turn.
+    let data = crate::sessions::root()
+        .and_then(|root| crate::sessions::show(&root, id, true))
+        .map_err(|_| {
+            "Could not resume: saved session snapshot is missing or invalid".to_string()
+        })?;
+    if let Some(saved) = data.pointer("/metadata/workspace").and_then(Value::as_str) {
+        let saved = Path::new(saved);
+        if saved != workspace
+            && !matches!((saved.canonicalize(), workspace.canonicalize()), (Ok(a), Ok(b)) if a == b)
+        {
+            return Err(
+                "Saved session belongs to another workspace; open that workspace before resuming"
+                    .into(),
+            );
+        }
+    }
+    Ok(text_history(&data))
 }
 
 struct ActiveTurn<'scope> {
@@ -171,6 +205,23 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
         }
     }
 
+    let out_sync = Mutex::new(out);
+    let (mut session_id, restored) = match opts.resume.as_deref() {
+        None => ("native-app-session".to_string(), Vec::new()),
+        Some(id) => match load_startup_session(workspace, id) {
+            Ok(history) => (id.to_string(), history),
+            Err(error) => {
+                emit_event(
+                    &out_sync,
+                    &json!({"protocol": 1, "type": "protocol.error", "error": error}),
+                )?;
+                emit_event(&out_sync, &json!({"protocol": 1, "type": "session.closed"}))?;
+                return Ok(1);
+            }
+        },
+    };
+    let restored_count = restored.len();
+
     let resolved_url = opts
         .url
         .clone()
@@ -188,23 +239,22 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
             opts.model.as_deref(),
         )
     };
-    let mut session_id = "native-app-session".to_string();
     let mut session_counter: u64 = 1;
-    let history: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
-    let out_sync = Mutex::new(out);
+    let history = Arc::new(Mutex::new(restored));
 
-    emit_event(
-        &out_sync,
-        &json!({
-            "protocol": 1,
-            "type": "session.ready",
-            "session_id": session_id,
-            "runtime": "aria-native",
-            "version": env!("ARIA_PRODUCT_VERSION"),
-            "provider": provider_id,
-            "model": model
-        }),
-    )?;
+    let mut ready = json!({
+        "protocol": 1,
+        "type": "session.ready",
+        "session_id": session_id,
+        "runtime": "aria-native",
+        "version": env!("ARIA_PRODUCT_VERSION"),
+        "provider": provider_id,
+        "model": model
+    });
+    if opts.resume.is_some() {
+        ready["restored_messages"] = json!(restored_count);
+    }
+    emit_event(&out_sync, &ready)?;
 
     std::thread::scope(|scope| {
         let mut active: Option<ActiveTurn<'_>> = None;

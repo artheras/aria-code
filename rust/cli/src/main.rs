@@ -504,6 +504,11 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                             sessions::validate_id(&id)?;
                             resume = Some(id);
                         }
+                        Some(flag) if flag.starts_with("--resume=") => {
+                            let id = flag.strip_prefix("--resume=").unwrap();
+                            sessions::validate_id(id)?;
+                            resume = Some(id.to_owned());
+                        }
                         _ => rest.push(arg),
                     }
                 }

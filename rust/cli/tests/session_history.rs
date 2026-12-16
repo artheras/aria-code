@@ -56,3 +56,95 @@ fn real_converter_keeps_unknown_outcomes_without_python_or_workspace_writes() {
         .status
         .success());
 }
+
+#[test]
+fn jsonl_cli_resume_is_verified_before_ready() {
+    let binary = env!("CARGO_BIN_EXE_aria-native");
+    let fixture = tempfile::tempdir().unwrap();
+    let workspace = fixture.path().join("workspace");
+    let home = fixture.path().join("state");
+    let sessions = home.join("sessions");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+
+    let stored = json!({
+        "id": "stable-session",
+        "metadata": {"workspace": workspace, "unknown_field": true},
+        "messages": [
+            {"role":"user", "content":"Previous question"},
+            {"role":"assistant", "content":[{"type":"text", "text":"Previous answer"}]}
+        ]
+    })
+    .to_string();
+    let good_path = sessions.join("stable-session.json");
+    let bad_path = sessions.join("corrupt.json");
+    std::fs::write(&good_path, &stored).unwrap();
+    std::fs::write(&bad_path, b"{broken").unwrap();
+    std::fs::write(
+        sessions.join("other.json"),
+        json!({"id":"other", "metadata":{"workspace":sessions}, "messages":[]}).to_string(),
+    )
+    .unwrap();
+
+    let run = |resume: &[&str]| {
+        let mut child = Command::new(binary)
+            .current_dir(&workspace)
+            .env("ARIA_HOME", &home)
+            .env("ARIA_RUNTIME", binary)
+            .env_remove("ARIA_ENGINE")
+            .args(["chat", "--jsonl", "--local", "--model", "ollama/fixture"])
+            .args(resume)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Leave stdin open until the first protocol event avoids a shutdown
+        // request racing the application's initialization.
+        let mut input = child.stdin.take().unwrap();
+        let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        use std::io::{BufRead, Read};
+        output.read_line(&mut line).unwrap();
+        if let Ok(event) = serde_json::from_str::<Value>(&line) {
+            if event["type"] == "session.ready" {
+                writeln!(input, r#"{{"type":"shutdown","protocol":1}}"#).unwrap();
+            }
+        }
+        output.read_to_string(&mut line).unwrap();
+        drop(input);
+        let ended = child.wait_with_output().unwrap();
+        (
+            ended.status.code(),
+            line.lines()
+                .map(|row| serde_json::from_str::<Value>(row).unwrap())
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    for flags in [
+        &["--resume", "stable-session"][..],
+        &["--resume=stable-session"][..],
+    ] {
+        let (status, events) = run(flags);
+        assert_eq!(status, Some(0), "{events:?}");
+        assert_eq!(events[0]["type"], "session.ready");
+        assert_eq!(events[0]["session_id"], "stable-session");
+        assert_eq!(events[0]["restored_messages"], 2);
+        assert_eq!(events.last().unwrap()["type"], "session.closed");
+    }
+    let (status, events) = run(&[]);
+    assert_eq!(status, Some(0));
+    assert_eq!(events[0]["session_id"], "native-app-session");
+    assert!(events[0].get("restored_messages").is_none());
+    for id in ["missing", "corrupt", "other"] {
+        let (status, events) = run(&["--resume", id]);
+        assert_eq!(status, Some(1), "{events:?}");
+        assert_eq!(events[0]["type"], "protocol.error");
+        assert_eq!(events[1]["type"], "session.closed");
+        assert_eq!(events.len(), 2);
+    }
+    assert_eq!(std::fs::read_to_string(good_path).unwrap(), stored);
+    assert_eq!(std::fs::read(bad_path).unwrap(), b"{broken");
+    assert!(!sessions.join("missing.json").exists());
+}
