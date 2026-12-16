@@ -1,7 +1,7 @@
 name: Isolated Windows package upgrade check
 on:
-  push:
-    branches: [test/pr554-windows-upgrade]
+  pull_request:
+    branches: [fix/jsonl-startup-resume]
 permissions:
   contents: read
   actions: read
