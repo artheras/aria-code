@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/aria-aplus-dark.png">
-    <img src="docs/assets/aria-aplus-light.png" alt="Aria Code 图标" width="88">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/aria-vacancy-dark.svg">
+    <img src="docs/assets/aria-vacancy-light.svg" alt="Aria Code 图标" width="64">
   </picture>
 </p>
 
