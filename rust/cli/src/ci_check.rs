@@ -357,7 +357,7 @@ fn collect(target: &Target, fetch: impl Fn(&str, bool) -> Result<Vec<u8>, FetchE
 const WORKSPACE_PYTEST: &str = r#"cd -- "$GITHUB_WORKSPACE" && pwd -P && pytest"#;
 const CHECKOUT: &str = "Syncing repository: ";
 
-fn checkout_path<'a>(lines: &'a [String]) -> Option<&'a str> {
+fn checkout_path(lines: &[String]) -> Option<&str> {
     let mut paths = lines.iter().filter_map(|line| {
         line.strip_prefix("Working directory is '")
             .and_then(|s| s.strip_suffix('\''))
