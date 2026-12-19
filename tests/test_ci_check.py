@@ -72,6 +72,34 @@ class Attempt(unittest.TestCase):
         row,_=self.evaluate(lambda d:d.update({path:later}))
         self.assertEqual((row['status'],row['passed']),('verified',242))
 
+    def test_nested_checkout_needs_workspace_proof(self):
+        path=f'{BASE}/jobs/{J}/logs'
+        root='/home/runner/work/repo/repo'
+        cmd=ci_module.WORKSPACE_PYTEST+' -q'
+        log='\n'.join([
+            'Syncing repository: '+T['repo'],f"Working directory is '{root}'",
+            '[command]/usr/bin/git log -1 --format=%H',S,
+            'Syncing repository: example/companion',f"Working directory is '{root}/vendor/dep'",
+            '##[group]Run '+cmd,'##[endgroup]',root,
+            '586 passed, 315 skipped, 282 subtests passed in 120.81s (0:02:00)',
+        ])
+        target=dict(T,command=cmd,format='pytest')
+        out,_=self.evaluate(lambda d:d.update({path:log}),target)
+        self.assertEqual((out['status'],out['passed'],out['skipped']),('verified',586,315))
+        for bad in (
+            log.replace(root+'/vendor/dep',root),
+            log.replace(root+'/vendor/dep',root+'-other/dep'),
+            log.replace('vendor/dep','vendor/../dep'),
+            log.replace(f'\n{root}\n',f'\n{root}/vendor/dep\n'),
+            log.replace(f'\n{root}\n','\n'),
+            log.replace(S,'0'*40),
+            log.replace('example/companion',T['repo']),
+            log.replace('##[endgroup]','##[group]Run other'),
+        ):
+            with self.subTest(bad=bad):
+                row,_=self.evaluate(lambda d:d.update({path:bad}),target)
+                self.assertEqual((row['status'],row['passed']),('unverified',None))
+
     def test_partial_logs(self):
         path=f'{BASE}/jobs/{J}/logs'
         for log in [LOG.replace(S,'0'*40),LOG.replace('##[group]Run npm test','##[group]Run npm test extra'),

@@ -59,7 +59,14 @@ test counts, never reuse another attempt, and do not expose raw CLI stderr.
 The command and its summary must both occur within the target checkout's log
 span. If a different checkout starts before the summary, the result is not
 verified. A later checkout after a complete summary does not invalidate the
-earlier test. To compare native and Python outcomes using the same local
+earlier test. For Bash-based pytest jobs that first check out dependencies into workspace
+subdirectories, pin the command exactly as emitted by the step, for example:
+`cd -- "$GITHUB_WORKSPACE" && pwd -P && pytest --ignore=tests/e2e -q --timeout=60`.
+The checkout paths, the printed physical workspace path, and the selected
+repository and revision must agree. Existing logs without that path evidence
+remain unverified; a workflow success badge never replaces it.
+
+To compare native and Python outcomes using the same local
 fixtures, add the absolute Python executable to the npm smoke test:
 
 ```sh
