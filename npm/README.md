@@ -26,3 +26,9 @@ pip install "aria-code>=0.170.0"
 - GitHub Repository: https://github.com/artheras/aria-code
 - Documentation: https://artheras.github.io/aria-code/
 - Issues: https://github.com/artheras/aria-code/issues
+
+## Verify a historical GitHub Actions result
+
+`aria-code ci-check --target FILE --text` uses your existing GitHub CLI
+(`gh`) login. The command reads one explicitly selected run attempt and never
+triggers CI. See [the target format and exit codes](https://github.com/artheras/aria-code/blob/main/docs/ci-check.md).

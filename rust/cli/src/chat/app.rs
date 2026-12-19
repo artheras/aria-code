@@ -1814,7 +1814,7 @@ mod tests {
         a.event(completion).unwrap();
         let last = a.entries.back().unwrap();
         assert_eq!(last.role, "delivery");
-        assert!(last.text.contains("changed again after the last check"));
+        assert!(last.text.contains("current workspace state not verified"));
         assert!(last.text.contains("L1 low · Local test"));
     }
 
