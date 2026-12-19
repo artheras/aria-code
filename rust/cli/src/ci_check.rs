@@ -354,6 +354,20 @@ fn collect(target: &Target, fetch: impl Fn(&str, bool) -> Result<Vec<u8>, FetchE
            "passed":passed,"skipped":skipped,"source":source})
 }
 
+const WORKSPACE_PYTEST: &str = r#"cd -- "$GITHUB_WORKSPACE" && pwd -P && pytest"#;
+const CHECKOUT: &str = "Syncing repository: ";
+
+fn checkout_path<'a>(lines: &'a [String]) -> Option<&'a str> {
+    let mut paths = lines.iter().filter_map(|line| {
+        line.strip_prefix("Working directory is '")
+            .and_then(|s| s.strip_suffix('\''))
+    });
+    let path = paths.next()?;
+    let rel = path.strip_prefix('/')?;
+    (paths.next().is_none() && rel.split('/').all(|p| !matches!(p, "" | "." | "..")))
+        .then_some(path)
+}
+
 fn evidence(log: &str, t: &Target) -> Option<Vec<String>> {
     let ansi = rx(r"\x1b\[[0-9;]*m");
     let stamp = rx(r"^\d{4}-\d\d-\d\dT\S+\s");
@@ -377,15 +391,42 @@ fn evidence(log: &str, t: &Target) -> Option<Vec<String>> {
     let marker = format!("##[group]Run {}", t.command);
     let mut starts = lines.iter().enumerate().filter(|(_, l)| **l == marker);
     let (start, _) = starts.next().filter(|_| starts.next().is_none())?;
-    if start <= r + 1 || start >= right {
+    if start <= r + 1 {
         return None;
     }
-    let end = (start + 1..right)
-        .find(|&i| lines[i].starts_with("##[group]"))
-        .unwrap_or(right);
+    let mut end = (start + 1..lines.len())
+        .find(|&i| lines[i].starts_with("##[group]") || lines[i].starts_with(CHECKOUT))
+        .unwrap_or(lines.len());
+    let mut summary_start = start + 1;
+    if start >= right {
+        // A dependency checkout does not prove which directory runs the tests.
+        // Require an explicit workspace command and its physical path on stdout.
+        let argv = t.command.strip_prefix(WORKSPACE_PYTEST)?;
+        if !rx(r"\A(?: [A-Za-z0-9_./=:-]+)*\z").is_match(argv) {
+            return None;
+        }
+        let root = checkout_path(&lines[left + 1..right])?;
+        let prefix = format!("{root}/");
+        let bounds: Vec<_> = (right..start)
+            .filter(|&i| lines[i].starts_with(CHECKOUT))
+            .chain(std::iter::once(start))
+            .collect();
+        for pair in bounds.windows(2) {
+            if !checkout_path(&lines[pair[0] + 1..pair[1]])?.starts_with(&prefix) {
+                return None;
+            }
+        }
+        let header_end = (start + 1..end).find(|&i| lines[i] == "##[endgroup]")?;
+        if header_end + 1 >= end || lines[header_end + 1] != root {
+            return None;
+        }
+        summary_start = header_end + 2;
+    } else {
+        end = end.min(right);
+    }
     let summaries = rx(r"^\d+ passed|^\s*Tests\s+\d+|^# (tests|pass|fail|skipped) \d+$");
     Some(
-        lines[start + 1..end]
+        lines[summary_start..end]
             .iter()
             .filter(|l| summaries.is_match(l))
             .cloned()
@@ -811,6 +852,35 @@ mod tests {
         )
         .is_none());
         assert!(evidence(&format!("{checkout}{test}{test}"), &t).is_none());
+    }
+
+    #[test]
+    fn nested_checkout_requires_explicit_physical_workspace() {
+        let mut v: Value = serde_json::from_str(TARGET).unwrap();
+        v["command"] = json!(format!("{WORKSPACE_PYTEST} -q"));
+        v["format"] = json!("pytest");
+        let t = Target::parse(&v).unwrap();
+        let root = "/home/runner/work/repo/repo";
+        let log = format!(
+            "Syncing repository: {}\nWorking directory is '{root}'\n[command]/usr/bin/git log -1 --format=%H\n{}\nSyncing repository: other/project\nWorking directory is '{root}/vendor/dep'\n##[group]Run {}\n##[endgroup]\n{root}\n586 passed, 315 skipped, 282 subtests passed in 120.81s (0:02:00)\n",
+            t.repo, t.sha, t.command
+        );
+        assert_eq!(
+            counts("pytest", &evidence(&log, &t).unwrap()),
+            Some((586, 315))
+        );
+        for bad in [
+            log.replace(&format!("{root}/vendor/dep"), root),
+            log.replace(&format!("{root}/vendor/dep"), &format!("{root}-other/dep")),
+            log.replace("vendor/dep", "vendor/../dep"),
+            log.replace(&format!("\n{root}\n"), &format!("\n{root}/vendor/dep\n")),
+            log.replace(&format!("\n{root}\n"), "\n"),
+            log.replace(t.sha, &"0".repeat(40)),
+            log.replace("other/project", t.repo),
+            log.replace("##[endgroup]", "##[group]Run other"),
+        ] {
+            assert!(evidence(&bad, &t).is_none());
+        }
     }
 
     #[test]

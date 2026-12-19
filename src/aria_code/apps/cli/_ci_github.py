@@ -53,6 +53,18 @@ class Gh:
             raise GhUnavailable('response_too_large')
         return data.decode('utf-8',errors='replace') if log else json.loads(data)
 
+WORKSPACE_PYTEST = 'cd -- "$GITHUB_WORKSPACE" && pwd -P && pytest'
+_CHECKOUT = 'Syncing repository: '
+
+
+def _checkout_path(lines):
+    found = [m[1] for line in lines
+             if (m := re.fullmatch(r"Working directory is '(/[^']+)'", line))]
+    if len(found) != 1 or any(part in ('', '.', '..') for part in found[0][1:].split('/')):
+        return None
+    return found[0]
+
+
 def excerpt(log, repo, command):
     lines=[re.sub(r'^\d{4}-\d\d-\d\dT\S+\s','',re.sub(r'\x1b\[[0-9;]*m','',line),count=1)
            for line in log.splitlines()]
@@ -67,12 +79,31 @@ def excerpt(log, repo, command):
     if len(rev)!=1 or len(starts)!=1:
         return None,[]
     start=starts[0]
-    # A job may check out another repository before emitting a test summary.
-    # Match the command and summary only within the selected checkout's log span.
-    if not rev[0][0]+1 < start < right:
+    if start <= rev[0][0] + 1:
         return None,[]
-    end=next((i for i in range(start+1,right) if lines[i].startswith('##[group]')),right)
-    return rev[0][1],[l for l in lines[start+1:end] if
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].startswith(('##[group]', _CHECKOUT))), len(lines))
+    summary_start = start + 1
+    if start >= right:
+        # The command must explicitly enter the workspace and print its physical
+        # path before running pytest; a subdirectory checkout alone proves nothing.
+        if re.fullmatch(re.escape(WORKSPACE_PYTEST) + r'(?: [A-Za-z0-9_./=:-]+)*', command) is None:
+            return None,[]
+        root = _checkout_path(lines[left + 1:right])
+        if root is None:
+            return None,[]
+        bounds = [i for i in range(right, start) if lines[i].startswith(_CHECKOUT)] + [start]
+        for a, b in zip(bounds, bounds[1:]):
+            dep = _checkout_path(lines[a + 1:b])
+            if dep is None or not dep.startswith(root + '/'):
+                return None,[]
+        header_end = next((i for i in range(start + 1, end) if lines[i] == '##[endgroup]'), end)
+        if header_end + 1 >= end or lines[header_end + 1] != root:
+            return None,[]
+        summary_start = header_end + 2
+    else:
+        end = min(end, right)
+    return rev[0][1],[l for l in lines[summary_start:end] if
         re.match(r'^\d+ passed|^\s*Tests\s+\d+|^# (tests|pass|fail|skipped) \d+$',l)]
 
 def hold(reason, **details):

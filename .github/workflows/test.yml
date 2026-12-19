@@ -160,4 +160,4 @@ jobs:
           # hang or fail on a live HTTP call. CI only; unset behaviour for
           # users and the hosted service is unchanged.
           ARIA_OFFLINE: "1"
-        run: pytest --ignore=tests/e2e -q --timeout=60
+        run: cd -- "$GITHUB_WORKSPACE" && pwd -P && pytest --ignore=tests/e2e -q --timeout=60
