@@ -845,7 +845,7 @@ pub fn render_delivery_report(report: &serde_json::Value) -> String {
             }
         }
         if !has_verified && !changed.is_empty() {
-            lines.push("  ⚠ changed again after the last check".to_string());
+            lines.push("  ⚠ current workspace state not verified".to_string());
         }
     } else if not_run.is_empty() && !changed.is_empty() {
         lines.push("  — no check ran (none could be inferred)".to_string());
@@ -998,6 +998,19 @@ mod tests {
         }));
         assert!(out.len() < 9000);
         assert!(out.contains("2 files · +9223372036854775807 / -9223372036854775807"));
+    }
+
+    #[test]
+    fn unknown_verification_does_not_claim_a_later_edit() {
+        let out = render_delivery_report(&serde_json::json!({
+            "status":"done",
+            "changed":[{"path":"src/example.rs","added":1}],
+            "checks":[{"command":"git diff --check","passed":true,"exit_code":0}],
+            "verified":null
+        }));
+        assert!(out.contains("current workspace state not verified"));
+        assert!(!out.contains("changed again"));
+        assert!(out.contains("✓ git diff --check"));
     }
 
     #[test]

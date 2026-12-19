@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(out, "Drafted the check.\n");
         for part in [
             "src/model.rs",
-            "changed again after the last check",
+            "current workspace state not verified",
             "not run: cargo test --doc",
             "L1 low · Local test",
             "Outside the approved scope",

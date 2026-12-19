@@ -1,6 +1,8 @@
 mod chat;
+mod ci_check;
 mod completions;
 mod contract;
+mod delivery_ci;
 mod diagnostics;
 mod engine;
 mod frontend;
@@ -34,6 +36,7 @@ Usage:
   aria-native [--python EXE] [-C DIR] [--timeout-ms N] exec [--jsonl] PROMPT [-- PYTHON OPTIONS...]
   aria-native render [--jsonl] < EVENTS.jsonl
   aria-native [--python EXE] [-C DIR] [--timeout-ms N] tool [--approve-write] NAME JSON
+  aria-native ci-check --target FILE [--text]
   aria-native config [paths|show]
   aria-native sessions list [--limit N]
   aria-native sessions search QUERY [--limit N]
@@ -55,7 +58,7 @@ Usage:
   aria-native backtest --input FILE.json
   aria-native contract < REQUEST.json
   aria-native [-C DIR] verify [--root DIR] [--file PATH] [--no-checks]
-  aria-native delivery < REQUEST.json
+  aria-native delivery [--ci-target FILE [--delivery-commit SHA [--delivery-repo OWNER/REPO]]] [--require-ci] < REQUEST.json
   aria-native proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N] [--print-config TARGET]
   aria-native [-C DIR] pack init [DIR] [--name NAME] [--category coding|logistics|finance|custom]
   aria-native [-C DIR] pack create [DIR] --idea TEXT [--name NAME] [--category CAT]
@@ -296,7 +299,12 @@ enum Mode {
         file: Option<String>,
         no_checks: bool,
     },
-    Delivery,
+    Delivery {
+        ci_target: Option<PathBuf>,
+        delivery_commit: Option<String>,
+        delivery_repo: Option<String>,
+        require_ci: bool,
+    },
     Proxy {
         listen: Option<String>,
         upstream: Option<String>,
@@ -552,10 +560,58 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 };
             }
             Some("delivery") => {
-                if args.next().is_some() {
-                    return Err("Usage: delivery < REQUEST.json".into());
+                let usage =
+                    "Usage: delivery [--ci-target FILE [--delivery-commit SHA [--delivery-repo OWNER/REPO]]] [--require-ci] < REQUEST.json";
+                let mut ci_target = None;
+                let mut delivery_commit = None;
+                let mut delivery_repo = None;
+                let mut require_ci = false;
+                while let Some(flag) = args.next() {
+                    match flag.to_str() {
+                        Some("--ci-target") if ci_target.is_none() => {
+                            let file = args.next().filter(|v| !v.is_empty()).ok_or(usage)?;
+                            ci_target = Some(PathBuf::from(file));
+                        }
+                        Some("--delivery-commit") if delivery_commit.is_none() => {
+                            let sha = utf8(args.next(), usage)?;
+                            if !ci_check::is_commit_sha(&sha) {
+                                return Err("delivery: --delivery-commit needs a full 40-character lowercase commit SHA".into());
+                            }
+                            delivery_commit = Some(sha);
+                        }
+                        Some("--delivery-repo") if delivery_repo.is_none() => {
+                            let repo = utf8(args.next(), usage)?;
+                            if !ci_check::is_repo_slug(&repo) {
+                                return Err(
+                                    "delivery: --delivery-repo needs OWNER/REPO, not a URL".into(),
+                                );
+                            }
+                            delivery_repo = Some(repo);
+                        }
+                        Some("--require-ci") if !require_ci => require_ci = true,
+                        _ => return Err(usage.into()),
+                    }
                 }
-                break Mode::Delivery;
+                if require_ci
+                    && (ci_target.is_none() || delivery_commit.is_none() || delivery_repo.is_none())
+                {
+                    return Err("delivery: --require-ci requires --ci-target, --delivery-commit and --delivery-repo".into());
+                }
+                if delivery_commit.is_some() && ci_target.is_none() {
+                    return Err("delivery: --delivery-commit requires --ci-target".into());
+                }
+                if delivery_repo.is_some() && delivery_commit.is_none() {
+                    return Err(
+                        "delivery: --delivery-repo requires --delivery-commit and --ci-target"
+                            .into(),
+                    );
+                }
+                break Mode::Delivery {
+                    ci_target,
+                    delivery_commit,
+                    delivery_repo,
+                    require_ci,
+                };
             }
             Some("backtest") => {
                 let first = args.next().and_then(|v| v.into_string().ok());
@@ -2204,7 +2260,12 @@ fn run(options: Options) -> Result<i32, String> {
                 },
             )
         }
-        Mode::Delivery => {
+        Mode::Delivery {
+            ci_target,
+            delivery_commit,
+            delivery_repo,
+            require_ci,
+        } => {
             let mut raw = String::new();
             std::io::stdin()
                 .take(4 * 1_048_576 + 1)
@@ -2215,18 +2276,21 @@ fn run(options: Options) -> Result<i32, String> {
             }
             let req: Value =
                 serde_json::from_str(&raw).map_err(|e| format!("Invalid delivery JSON: {e}"))?;
-            let report = req.get("report").cloned().unwrap_or_else(|| req.clone());
-            let text = aria_graph::delivery::render_delivery_report(&report);
+            let report = req.get("report").cloned().unwrap_or(req);
+            let local_text = aria_graph::delivery::render_delivery_report(&report);
+            let ci = ci_target.as_deref().map(|file| {
+                ci_check::check_target_file(
+                    file,
+                    delivery_commit.as_deref(),
+                    delivery_repo.as_deref(),
+                )
+            });
+            let (output, exit) = delivery_ci::finish(report, local_text, ci, require_ci);
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json!({
-                    "ok": true,
-                    "text": text,
-                    "report": report,
-                }))
-                .unwrap_or_default()
+                serde_json::to_string_pretty(&output).unwrap_or_default()
             );
-            Ok(0)
+            Ok(exit)
         }
         Mode::Proxy {
             listen,
@@ -2869,6 +2933,9 @@ fn main() {
         println!("aria-code {}", env!("ARIA_PRODUCT_VERSION"));
         return;
     }
+    if args.first().is_some_and(|arg| arg == "ci-check") {
+        std::process::exit(ci_check::entry(&args[1..]));
+    }
     if args == [OsString::from("--host-xlsx-v1")] {
         if let Err(error) =
             engine::office_write::run_host_xlsx(std::io::stdin().lock(), std::io::stdout().lock())
@@ -2900,7 +2967,16 @@ fn main() {
             return;
         }
     }
-    let options = if args == [OsString::from("--host-model-route-v1")] {
+    let options = if args.first().is_some_and(|arg| arg == "delivery")
+        && args.get(1).is_some_and(|arg| {
+            arg == "--ci-target"
+                || arg == "--delivery-commit"
+                || arg == "--delivery-repo"
+                || arg == "--require-ci"
+        }) {
+        // Explicit opt-in only. Ordinary completion and event rendering never use the network.
+        parse(args)
+    } else if args == [OsString::from("--host-model-route-v1")] {
         parse(vec!["model-select".into()])
     } else if args == [OsString::from("--host-spatial-solve-v1")] {
         parse(vec!["physical".into(), "solve".into()])
@@ -3332,9 +3408,63 @@ mod tests {
         ));
         assert!(matches!(
             options(&["delivery"]).unwrap().mode,
-            Mode::Delivery
+            Mode::Delivery {
+                ci_target: None,
+                delivery_commit: None,
+                delivery_repo: None,
+                require_ci: false
+            }
         ));
         assert!(options(&["delivery", "extra"]).is_err());
+        assert!(options(&["delivery", "--ci-target"]).is_err());
+        assert!(options(&["delivery", "--require-ci"]).is_err());
+        assert!(options(&[
+            "delivery",
+            "--require-ci",
+            "--ci-target",
+            "t.json",
+            "--delivery-commit",
+            &"0".repeat(40)
+        ])
+        .is_err());
+        assert!(matches!(
+            options(&[
+                "delivery",
+                "--require-ci",
+                "--ci-target",
+                "t.json",
+                "--delivery-commit",
+                &"0".repeat(40),
+                "--delivery-repo",
+                "org/repo"
+            ])
+            .unwrap()
+            .mode,
+            Mode::Delivery {
+                require_ci: true,
+                ..
+            }
+        ));
+
+        assert!(options(&["delivery", "--delivery-commit", &"0".repeat(40)]).is_err());
+        assert!(options(&[
+            "delivery",
+            "--ci-target",
+            "t.json",
+            "--delivery-commit",
+            "short"
+        ])
+        .is_err());
+
+        assert!(matches!(
+            options(&["delivery", "--ci-target", "t.json"])
+                .unwrap()
+                .mode,
+            Mode::Delivery {
+                ci_target: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -52,6 +52,7 @@ _PRODUCT_HELP = """Aria Code — AI coding and quantitative engineering CLI
 Usage:
   aria [OPTIONS]
   aria-code [OPTIONS]
+  aria-code ci-check --target FILE [--text]   Verify one historical GitHub CI run
 
 Options:
   -C, --cd DIR                     Set workspace directory
@@ -84,6 +85,12 @@ def main() -> None:
         return
     if argv in (["--help"], ["-h"]):
         print(_PRODUCT_HELP, end="")
+        return
+
+    if argv and argv[0] == "ci-check":
+        from aria_code.apps.cli._ci_github import main as ci_check
+
+        ci_check(argv[1:])
         return
 
     binary = find_native_binary()
