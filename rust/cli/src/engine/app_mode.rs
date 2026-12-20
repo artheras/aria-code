@@ -806,13 +806,42 @@ mod tests {
         ])
         .unwrap();
 
+        struct EventOutput {
+            bytes: Vec<u8>,
+            flushed: usize,
+            completion: Option<std::sync::mpsc::Sender<()>>,
+        }
+
+        impl Write for EventOutput {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.bytes.write(bytes)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                let event = serde_json::from_slice::<Value>(&self.bytes[self.flushed..])
+                    .map_err(std::io::Error::other)?;
+                self.flushed = self.bytes.len();
+                if event["type"] == "turn.completed" && event["turn_id"] == "t1" {
+                    if let Some(completion) = self.completion.take() {
+                        let _ = completion.send(());
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        let (completion, completed) = std::sync::mpsc::channel();
         let feeder = std::thread::spawn(move || {
-            server.join().unwrap();
-            std::thread::sleep(Duration::from_millis(20));
+            let result = completed.recv_timeout(Duration::from_secs(10));
             let _ = tx.send(b"{\"protocol\":1,\"type\":\"shutdown\"}\n".to_vec());
+            result
         });
 
-        let mut out = Vec::new();
+        let mut out = EventOutput {
+            bytes: Vec::new(),
+            flushed: 0,
+            completion: Some(completion),
+        };
         let code = serve_app_with_io(
             dir.path(),
             &opts,
@@ -826,13 +855,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(code, 0);
-        feeder.join().unwrap();
+        let wait_result = feeder.join().unwrap();
 
-        let events: Vec<Value> = String::from_utf8(out)
+        let events: Vec<Value> = String::from_utf8(out.bytes)
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
+        assert!(
+            wait_result.is_ok(),
+            "app did not complete turn t1 before shutdown: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["type"] == "turn.completed" && e["turn_id"] == "t1" && e["status"] == "ok"
+            }),
+            "turn t1 failed: {events:?}"
+        );
+        server.join().unwrap();
         assert_eq!(events[0]["type"], "session.ready");
         assert!(events
             .iter()
@@ -840,9 +880,6 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| e["type"] == "assistant.delta" && e["delta"] == "Mock app reply"));
-        assert!(events
-            .iter()
-            .any(|e| e["type"] == "turn.completed" && e["turn_id"] == "t1" && e["status"] == "ok"));
         assert_eq!(events.last().unwrap()["type"], "session.closed");
     }
 

@@ -438,25 +438,81 @@ mod tests {
         );
     }
 
+    // A single TCP read may return only the headers (or a prefix of them).
+    // Reply only after the full request, so closing the mock cannot discard unread bytes.
+    fn read_mock_ollama_request(input: &mut impl std::io::BufRead) -> std::io::Result<Vec<u8>> {
+        use std::io::{Error, ErrorKind};
+
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 || !line.starts_with("POST ") {
+            return Err(Error::new(ErrorKind::InvalidData, "expected an HTTP POST"));
+        }
+        let mut length = None;
+        loop {
+            line.clear();
+            if input.read_line(&mut line)? == 0 {
+                return Err(Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "incomplete HTTP headers",
+                ));
+            }
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("Content-Length") {
+                    length = value.trim().parse::<usize>().ok();
+                }
+            }
+        }
+        let length = length
+            .filter(|length| (1..=1024 * 1024).contains(length))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "invalid HTTP request length"))?;
+        let mut body = vec![0; length];
+        input.read_exact(&mut body)?;
+        Ok(body)
+    }
+
+    #[test]
+    fn mock_ollama_reader_consumes_fragmented_headers_and_body() {
+        use std::io::{BufReader, ErrorKind};
+        let prefix = b"POST /api/chat HTTP/1.1\r\ncontent-length: 5\r\n\r\n";
+        let request = [prefix.as_slice(), b"hello"].concat();
+        let mut fragmented = BufReader::with_capacity(3, request.as_slice());
+        assert_eq!(read_mock_ollama_request(&mut fragmented).unwrap(), b"hello");
+        let mut truncated = &request[..request.len() - 1];
+        assert_eq!(
+            read_mock_ollama_request(&mut truncated).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+    }
+
     #[test]
     fn stream_mode_runs_end_to_end_against_mock_ollama_server() {
-        use std::io::{Read, Write};
+        use std::io::{BufReader, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
-                let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Mock stream ok\"},\"done\":true}\n";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let body = read_mock_ollama_request(&mut BufReader::new(&mut stream))
+                .expect("mock Ollama must receive the full HTTP request");
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["model"], "qwen3:8b");
+            let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Mock stream ok\"},\"done\":true}\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
         });
 
         let dir = tempfile::tempdir().unwrap();
