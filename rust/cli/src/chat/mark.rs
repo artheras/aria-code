@@ -16,7 +16,8 @@ pub const TEAL: Color = Color::Rgb(214, 217, 224);
 pub const RESTING: &str = "•";
 
 /// Working: smooth optical aperture pulse across one cell width.
-pub const BREATH: [&str; 6] = ["·", "∘", "•", "●", "•", "∘"];
+/// Avoids `·` because the status bar uses it as a separator.
+pub const BREATH: [&str; 6] = ["∘", "•", "◉", "●", "◉", "•"];
 
 /// The mark at rest, for prefixing a line that is not working.
 #[cfg(test)]
@@ -82,7 +83,7 @@ mod tests {
     fn the_frames_are_optical_dot_glyphs() {
         for frame in BREATH {
             assert!(
-                "·∘•●".contains(frame),
+                "∘•◉●".contains(frame),
                 "{frame} is not an optical dot glyph"
             );
         }
