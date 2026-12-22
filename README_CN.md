@@ -20,9 +20,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-64748b?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
-<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.170.0"</code></p>
+<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.171.0"</code></p>
 
-<p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.170.0 TUI 界面演示：原生工具执行、紧凑 Diff 摘要与安全包络验证" width="860"></p>
+<p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.171.0 TUI 界面演示：原生工具执行、紧凑 Diff 摘要与安全包络验证" width="860"></p>
 
 ## Aria Code 能做什么
 

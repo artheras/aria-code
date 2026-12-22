@@ -20,9 +20,9 @@ Numbers you can check, client data kept apart, actions a person approves.</p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-64748b?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
-<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.170.0"</code></p>
+<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.171.0"</code></p>
 
-<p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.170.0 TUI session showing native tool execution, compact diff summary, and safety envelope verification" width="860"></p>
+<p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.171.0 TUI session showing native tool execution, compact diff summary, and safety envelope verification" width="860"></p>
 
 ## What Aria Code does
 
