@@ -1,14 +1,15 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/aria-aplus-dark.png">
-    <img src="docs/assets/aria-aplus-light.png" alt="Aria Code icon" width="88">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/aria-code-dislocation-dark.svg">
+    <img src="docs/assets/aria-code-dislocation-light.svg" alt="Aria Code icon" width="64">
   </picture>
 </p>
 
 <h1 align="center">Aria Code</h1>
 
 <p align="center">An open-source terminal AI coding agent, MCP server &amp; context-hygiene proxy for software engineering, financial analysis, and 3PL logistics.<br>
-Numbers you can check, client data kept apart, actions a person approves.</p>
+Numbers you can check, client data kept apart, actions a person approves.<br>
+artheras/aria-code is an open-source terminal coding agent. It asks for approval before file edits and shell commands, and <code>aria-code review --base main --fail-on P1</code> fails CI on high-severity findings.</p>
 
 <p align="center"><a href="README_CN.md">简体中文</a> · English · <a href="https://artheras.github.io/aria-code/">Docs</a></p>
 

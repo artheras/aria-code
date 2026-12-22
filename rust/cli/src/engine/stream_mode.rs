@@ -4,6 +4,8 @@
 //! while executing directly on `engine::agent` (cloud or local Ollama).
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
@@ -134,6 +136,119 @@ pub fn resolve_provider_and_model(provider: Option<&str>, model: Option<&str>) -
     ("ollama".to_string(), raw_model.to_string())
 }
 
+/// Outcome of one run_command call, keyed so a retry of the same check can
+/// resolve an earlier failure. The key hashes the workspace and command, so
+/// the normal event stream never carries the command text in it.
+fn command_completion(workspace: &Path, args: &Value, result: &Value) -> (String, &'static str) {
+    let command = args.get("command").and_then(Value::as_str).unwrap_or("");
+    let mut hasher = Sha256::new();
+    hasher.update(workspace.to_string_lossy().as_bytes());
+    hasher.update([0u8]);
+    hasher.update(command.as_bytes());
+    let id = format!("{:x}", hasher.finalize());
+    let ok = result.get("ok").and_then(Value::as_bool) == Some(true);
+    let code = result.get("exit_code").and_then(Value::as_i64);
+    let stderr = result
+        .get("stderr")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let sandboxed = stderr.starts_with("bwrap:") || stderr.starts_with("sandbox-exec:");
+    let status = match code {
+        None => "blocked",
+        Some(_) if !ok => "blocked",
+        Some(code) if code != 0 && sandboxed => "blocked",
+        Some(0) => "passed",
+        Some(_) => "failed",
+    };
+    (id, status)
+}
+
+/// Command checks that failed or could not run and were not later rerun
+/// successfully. A turn whose checks are red did not succeed, however it ended.
+#[derive(Debug, Default)]
+struct CommandChecks {
+    unresolved: BTreeMap<String, &'static str>,
+}
+
+impl CommandChecks {
+    fn record(&mut self, id: String, status: &'static str) {
+        if status == "passed" {
+            self.unresolved.remove(&id);
+        } else {
+            self.unresolved.insert(id, status);
+        }
+    }
+
+    /// (failed, blocked)
+    fn counts(&self) -> (usize, usize) {
+        let blocked = self
+            .unresolved
+            .values()
+            .filter(|status| **status == "blocked")
+            .count();
+        (self.unresolved.len() - blocked, blocked)
+    }
+}
+
+/// The tool.completed event, with run_command classified as passed, failed or blocked.
+fn tool_completed_event(
+    workspace: &Path,
+    checks: &mut CommandChecks,
+    tool: &str,
+    args: &Value,
+    result: &Value,
+) -> Value {
+    let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let mut event = json!({
+        "protocol": 1,
+        "type": "tool.completed",
+        "tool": tool,
+        "arguments": args,
+        "success": ok,
+        "error": result.get("error").cloned().unwrap_or(Value::Null)
+    });
+    if tool == "run_command" {
+        let (id, status) = command_completion(workspace, args, result);
+        event["command_id"] = json!(id);
+        event["command_status"] = json!(status);
+        if let Some(code) = result.get("exit_code") {
+            event["exit_code"] = code.clone();
+        }
+        if status != "passed" {
+            event["success"] = json!(false);
+        }
+        if status == "blocked" && event["error"].is_null() {
+            event["error"] = json!("Command could not run in the configured environment.");
+        }
+        checks.record(id, status);
+    }
+    event
+}
+
+/// The final turn.completed event for a turn whose agent loop returned.
+fn completed_turn_event(checks: &CommandChecks) -> Value {
+    let (failed, blocked) = checks.counts();
+    if failed + blocked == 0 {
+        return json!({
+            "protocol": 1,
+            "type": "turn.completed",
+            "turn_id": "turn-1",
+            "status": "ok",
+            "success": true
+        });
+    }
+    json!({
+        "protocol": 1,
+        "type": "turn.completed",
+        "turn_id": "turn-1",
+        "status": "failed",
+        "success": false,
+        "error": format!("Unresolved command checks: {failed} failed, {blocked} could not run."),
+        "command_checks": { "failed": failed, "blocked": blocked }
+    })
+}
+
 pub fn run_stream_with_writer<W: Write>(
     workspace: &Path,
     opts: &StreamOptions,
@@ -171,20 +286,12 @@ pub fn run_stream_with_writer<W: Write>(
     )?;
 
     let out_cell = std::cell::RefCell::new(out);
+    let checks_cell = std::cell::RefCell::new(CommandChecks::default());
     let log_tool = |tool: &str, args: &Value, result: &Value| {
-        let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        let event =
+            tool_completed_event(workspace, &mut checks_cell.borrow_mut(), tool, args, result);
         if let Ok(mut w) = out_cell.try_borrow_mut() {
-            let _ = emit_event(
-                *w,
-                &json!({
-                    "protocol": 1,
-                    "type": "tool.completed",
-                    "tool": tool,
-                    "arguments": args,
-                    "success": ok,
-                    "error": result.get("error").cloned().unwrap_or(Value::Null)
-                }),
-            );
+            let _ = emit_event(*w, &event);
         }
     };
 
@@ -246,15 +353,9 @@ pub fn run_stream_with_writer<W: Write>(
                     "delta": answer
                 }),
             )?;
-            emit_event(
-                w,
-                &json!({
-                    "protocol": 1,
-                    "type": "turn.completed",
-                    "turn_id": "turn-1",
-                    "status": "ok"
-                }),
-            )?;
+            let completed = completed_turn_event(&checks_cell.borrow());
+            let succeeded = completed["success"] == true;
+            emit_event(w, &completed)?;
             emit_event(
                 w,
                 &json!({
@@ -262,7 +363,7 @@ pub fn run_stream_with_writer<W: Write>(
                     "type": "session.closed"
                 }),
             )?;
-            Ok(0)
+            Ok(if succeeded { 0 } else { 1 })
         }
         Err(err) => {
             emit_event(
@@ -337,25 +438,81 @@ mod tests {
         );
     }
 
+    // A single TCP read may return only the headers (or a prefix of them).
+    // Reply only after the full request, so closing the mock cannot discard unread bytes.
+    fn read_mock_ollama_request(input: &mut impl std::io::BufRead) -> std::io::Result<Vec<u8>> {
+        use std::io::{Error, ErrorKind};
+
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 || !line.starts_with("POST ") {
+            return Err(Error::new(ErrorKind::InvalidData, "expected an HTTP POST"));
+        }
+        let mut length = None;
+        loop {
+            line.clear();
+            if input.read_line(&mut line)? == 0 {
+                return Err(Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "incomplete HTTP headers",
+                ));
+            }
+            if line == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("Content-Length") {
+                    length = value.trim().parse::<usize>().ok();
+                }
+            }
+        }
+        let length = length
+            .filter(|length| (1..=1024 * 1024).contains(length))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "invalid HTTP request length"))?;
+        let mut body = vec![0; length];
+        input.read_exact(&mut body)?;
+        Ok(body)
+    }
+
+    #[test]
+    fn mock_ollama_reader_consumes_fragmented_headers_and_body() {
+        use std::io::{BufReader, ErrorKind};
+        let prefix = b"POST /api/chat HTTP/1.1\r\ncontent-length: 5\r\n\r\n";
+        let request = [prefix.as_slice(), b"hello"].concat();
+        let mut fragmented = BufReader::with_capacity(3, request.as_slice());
+        assert_eq!(read_mock_ollama_request(&mut fragmented).unwrap(), b"hello");
+        let mut truncated = &request[..request.len() - 1];
+        assert_eq!(
+            read_mock_ollama_request(&mut truncated).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+    }
+
     #[test]
     fn stream_mode_runs_end_to_end_against_mock_ollama_server() {
-        use std::io::{Read, Write};
+        use std::io::{BufReader, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let mut buf = [0u8; 4096];
-                let _ = stream.read(&mut buf);
-                let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Mock stream ok\"},\"done\":true}\n";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-            }
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let body = read_mock_ollama_request(&mut BufReader::new(&mut stream))
+                .expect("mock Ollama must receive the full HTTP request");
+            let request: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["model"], "qwen3:8b");
+            let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Mock stream ok\"},\"done\":true}\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
         });
 
         let dir = tempfile::tempdir().unwrap();
@@ -386,5 +543,106 @@ mod tests {
             .iter()
             .any(|e| e["type"] == "turn.completed" && e["status"] == "ok"));
         assert_eq!(events.last().unwrap()["type"], "session.closed");
+    }
+
+    #[test]
+    fn command_completion_separates_passed_failed_and_blocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = json!({ "command": "python3 -m unittest" });
+        for (name, result, want) in [
+            (
+                "passed",
+                json!({"ok": true, "exit_code": 0, "stderr": ""}),
+                "passed",
+            ),
+            (
+                "test failed",
+                json!({"ok": true, "exit_code": 1, "stderr": "AssertionError"}),
+                "failed",
+            ),
+            (
+                "sandbox blocked",
+                json!({"ok": true, "exit_code": 1, "stderr": "bwrap: loopback: Operation not permitted"}),
+                "blocked",
+            ),
+            (
+                "denied before spawn",
+                json!({"ok": false, "error": "Command execution denied: --allow-write is required for non-readonly commands"}),
+                "blocked",
+            ),
+        ] {
+            let (id, status) = command_completion(dir.path(), &args, &result);
+            assert_eq!(status, want, "{name}");
+            assert_eq!(id.len(), 64, "{name}");
+            assert!(!id.contains("unittest"), "{name}");
+        }
+    }
+
+    #[test]
+    fn unresolved_command_checks_fail_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = json!({ "command": "cargo test" });
+        let b = json!({ "command": "cargo check" });
+        let passed = json!({"ok": true, "exit_code": 0, "stderr": ""});
+        let failed = json!({"ok": true, "exit_code": 1, "stderr": "assertion failed"});
+        let blocked = json!({"ok": false, "error": "Command blocked by native safety policy"});
+        // (name, run_command calls, turn succeeds, failed, blocked)
+        type Case<'a> = (&'a str, Vec<(&'a Value, &'a Value)>, bool, usize, usize);
+        let cases: Vec<Case> = vec![
+            ("passed", vec![(&a, &passed)], true, 0, 0),
+            ("assertion failed", vec![(&a, &failed)], false, 1, 0),
+            ("execution blocked", vec![(&a, &blocked)], false, 0, 1),
+            (
+                "same check reran successfully",
+                vec![(&a, &failed), (&a, &passed)],
+                true,
+                0,
+                0,
+            ),
+            (
+                "different success does not conceal failure",
+                vec![(&a, &failed), (&b, &passed)],
+                false,
+                1,
+                0,
+            ),
+        ];
+        for (name, calls, want_success, want_failed, want_blocked) in cases {
+            let mut checks = CommandChecks::default();
+            for (args, result) in calls {
+                let event =
+                    tool_completed_event(dir.path(), &mut checks, "run_command", args, result);
+                let status = event["command_status"].as_str().unwrap();
+                assert_eq!(event["success"] == true, status == "passed", "{name}");
+                assert!(event.get("arguments").is_some(), "{name}");
+            }
+            let completed = completed_turn_event(&checks);
+            assert_eq!(completed["success"] == true, want_success, "{name}");
+            if want_success {
+                assert_eq!(completed["status"], "ok", "{name}");
+            } else {
+                assert_eq!(completed["status"], "failed", "{name}");
+                assert_eq!(completed["command_checks"]["failed"], want_failed, "{name}");
+                assert_eq!(
+                    completed["command_checks"]["blocked"], want_blocked,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_tools_do_not_affect_command_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut checks = CommandChecks::default();
+        let event = tool_completed_event(
+            dir.path(),
+            &mut checks,
+            "read_file",
+            &json!({"path": "missing.txt"}),
+            &json!({"ok": false, "error": "not found"}),
+        );
+        assert!(event.get("command_status").is_none());
+        assert_eq!(completed_turn_event(&checks)["status"], "ok");
     }
 }

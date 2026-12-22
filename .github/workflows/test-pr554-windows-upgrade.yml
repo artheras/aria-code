@@ -1,0 +1,45 @@
+name: Isolated Windows package upgrade check
+on:
+  pull_request:
+    branches: [fix/jsonl-startup-resume]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-pr554-upgrade.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify official stable and pinned candidate archives
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $d = Join-Path $env:RUNNER_TEMP 'aria-pr554-upgrade'
+          New-Item -Type Directory -Path $d | Out-Null
+          $base = Join-Path $d 'stable.zip'
+          $candidate = Join-Path $d 'candidate.zip'
+          curl.exe --fail --location --silent --show-error --max-time 120 -o "$base" 'https://github.com/artheras/aria-code/releases/download/v0.171.0/aria-code-windows-x64.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Stable download failed' }
+          curl.exe --fail --location --silent --show-error --max-time 120 -H "Authorization: Bearer $env:GH_TOKEN" -o "$candidate" 'https://api.github.com/repos/artheras/aria-code/actions/artifacts/16946601812/zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate download failed' }
+          if ((Get-FileHash -Algorithm SHA256 $base).Hash -ne '87242479c89dacdcb256fd967c2cfa4d2600ebd3e441afacc26eddeab855aaec') { throw 'Stable digest mismatch' }
+          if ((Get-FileHash -Algorithm SHA256 $candidate).Hash -ne '8dd139ad007f3e77000a8d2b531fa29c2bdd584f0488f65b0d58a14c07b75c23') { throw 'Candidate digest mismatch' }
+          Expand-Archive -LiteralPath $base -DestinationPath "$d/stable"
+          Expand-Archive -LiteralPath $candidate -DestinationPath "$d/candidate"
+          Expand-Archive -LiteralPath "$d/candidate/aria-code-bin.zip" -DestinationPath "$d/new"
+      - name: Verify stable to candidate to stable with synthetic conversation
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP 'aria-pr554-upgrade'
+          python scripts/check-pr554-upgrade.py --stable-dir "$d/stable" --candidate-dir "$d/new"
+          if ($LASTEXITCODE -ne 0) { throw 'Upgrade or rollback verification failed' }

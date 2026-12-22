@@ -76,6 +76,7 @@ pub mod tools;
 pub mod training_compare;
 pub mod trajectory;
 pub mod turn_recovery;
+pub mod ui_sequence;
 pub mod usage;
 mod workbook;
 pub mod workflow;

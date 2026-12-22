@@ -1,27 +1,33 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://artheras.github.io/aria-code/</loc>
+    <loc>https://docs.arthera.xyz/</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://artheras.github.io/aria-code/context-hygiene.html</loc>
+    <loc>https://docs.arthera.xyz/context-hygiene.html</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
-    <loc>https://artheras.github.io/aria-code/code-review.html</loc>
+    <loc>https://docs.arthera.xyz/code-review.html</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
-    <loc>https://artheras.github.io/aria-code/mcp-server.html</loc>
+    <loc>https://docs.arthera.xyz/mcp-server.html</loc>
     <lastmod>2026-12-02</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://docs.arthera.xyz/fail-ci-on-high-severity-review-findings.html</loc>
+    <lastmod>2026-12-15</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
   </url>
 </urlset>

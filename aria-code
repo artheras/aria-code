@@ -13,6 +13,12 @@ while [[ -L "$SOURCE" ]]; do
 done
 SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 
+# CI evidence checking uses the standard library and the local GitHub CLI.
+if [[ "${1:-}" == "ci-check" ]]; then
+  export PYTHONPATH="$SCRIPT_DIR/src"
+  exec "${ARIA_PYTHON:-python3}" -m aria_code.apps.cli.main "$@"
+fi
+
 # Prefer native Rust binary when built unless ARIA_USE_PYTHON=1 or --with-python is requested.
 NATIVE_BIN="${ARIA_NATIVE_BIN:-$SCRIPT_DIR/rust/target/release/aria-native}"
 if [[ "${ARIA_USE_PYTHON:-0}" != "1" && -x "$NATIVE_BIN" ]]; then
