@@ -1,35 +1,22 @@
-//! The mascot's mark: one cell of it, for everywhere the whole robot is too much.
+//! The Aria Code terminal mark: one optical particle cell for line prefixes and activity.
 //!
-//! The robot is the product's face and belongs on the welcome screen, where a
-//! picture earns its space. It does not belong on every screen after that, and
-//! the chat has had no activity indicator at all — nothing says the model is
-//! working, and nothing carries the brand once the banner scrolls away.
-//!
-//! Claude Code solves both with one character: a glyph that prefixes lines and
-//! animates through a family of related shapes while it works, so the brand
-//! mark and the spinner are the same thing. The approach is worth taking; the
-//! glyph is not, because it is theirs.
-//!
-//! So the mark is taken from the robot instead. Its ears and base line are a
-//! lower block in #F9B467, and the mark is that detail: the same colour, the same
-//! vocabulary of partial blocks, breathing through heights while a turn runs.
-//! It reads as the robot looking back, not as a borrowed sparkle.
+//! Matches the 2B 32-QAM optical brand identity used on Desktop and Web: a single
+//! monochrome focal point at rest that breathes smoothly through aperture sizes
+//! while a turn runs. Every frame is one character wide so following text never jumps.
 
 use ratatui::{
     style::{Color, Style},
     text::Span,
 };
 
-/// The mark's default colour matches the theme-teal mascot.
-pub const TEAL: Color = Color::Rgb(15, 112, 139);
+/// Default neutral optical ink used when callers do not pass a theme color.
+pub const TEAL: Color = Color::Rgb(214, 217, 224);
 
-/// Resting: the eye as the robot wears it.
-pub const RESTING: &str = "▄";
+/// Resting: a single calm focal dot.
+pub const RESTING: &str = "•";
 
-/// Working: the same eye, opening and closing. Partial blocks only — the
-/// robot's own vocabulary, so the mark never stops looking like it came from
-/// the robot.
-pub const BREATH: [&str; 6] = ["▁", "▂", "▄", "▆", "▄", "▂"];
+/// Working: smooth optical aperture pulse across one cell width.
+pub const BREATH: [&str; 6] = ["·", "∘", "•", "●", "•", "∘"];
 
 /// The mark at rest, for prefixing a line that is not working.
 #[cfg(test)]
@@ -63,22 +50,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_mark_is_the_colour_the_robot_is_recognised_by() {
-        // Changing this makes the mark stop being the robot's.
-        assert_eq!(TEAL, Color::Rgb(15, 112, 139));
+    fn the_mark_uses_the_neutral_optical_ink_color() {
+        assert_eq!(TEAL, Color::Rgb(214, 217, 224));
         assert_eq!(resting().style.fg, Some(TEAL));
         assert_eq!(breathing(0).style.fg, Some(TEAL));
     }
 
     #[test]
-    fn resting_is_the_eye_as_the_robot_wears_it() {
+    fn resting_is_the_single_focal_dot() {
         assert_eq!(resting().content, RESTING);
     }
 
     #[test]
     fn breathing_cycles_and_never_panics_on_a_running_count() {
-        // The caller counts ticks for the life of a turn; the frame has to
-        // wrap rather than index past the end.
         for tick in [0usize, 5, 6, 7, 1_000_000] {
             let span = breathing(tick);
             assert!(BREATH.contains(&span.content.as_ref()));
@@ -88,7 +72,6 @@ mod tests {
 
     #[test]
     fn every_frame_is_one_cell_wide() {
-        // A frame of another width would make the text after it jump.
         for frame in BREATH {
             assert_eq!(frame.chars().count(), 1);
         }
@@ -96,11 +79,12 @@ mod tests {
     }
 
     #[test]
-    fn the_frames_are_the_robots_own_vocabulary() {
-        // Partial blocks, as the robot is drawn. A sparkle here would be
-        // borrowed from somewhere else.
+    fn the_frames_are_optical_dot_glyphs() {
         for frame in BREATH {
-            assert!("▁▂▃▄▅▆▇█".contains(frame), "{frame} is not a partial block");
+            assert!(
+                "·∘•●".contains(frame),
+                "{frame} is not an optical dot glyph"
+            );
         }
     }
 
