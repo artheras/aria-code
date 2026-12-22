@@ -35,7 +35,12 @@ fi
   tests/test_rust_cli.py
 
 echo "==> [5/6] Computer Use TypeScript tests"
-(cd "$ROOT/services/aria-computer-use" && npm test)
+CU_DIR="${ARIA_COMPUTER_USE_DIR:-$ROOT/../aria-computer-use}"
+if [ -d "$CU_DIR" ]; then
+  (cd "$CU_DIR" && npm test)
+else
+  echo "    (skipped: standalone aria-computer-use not found at $CU_DIR)"
+fi
 
 if [ -d "$ROOT/services/arthera-for-confluence/backend/tests" ]; then
   echo "==> [6/6] Confluence Gateway backend tests"

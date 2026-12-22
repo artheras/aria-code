@@ -874,11 +874,28 @@ pub fn discover_ecosystem_mcp_servers(workspace: &Path) -> Vec<McpServerConfig> 
     // Isolated browser & macOS Computer Use MCP service (`aria-computer-use`),
     // backed by the first-class Node.js/TypeScript Playwright server + macOS bridge.
     // Never hardcode ARIA_COMPUTER_ORIGINS here; the host explicitly authorizes origins.
-    let mut cu_candidates = vec![base
-        .join("services")
-        .join("aria-computer-use")
-        .join("dist")
-        .join("cli.js")];
+    let mut cu_candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(cli) = std::env::var("ARIA_COMPUTER_USE_CLI") {
+        let trimmed = cli.trim();
+        if !trimmed.is_empty() {
+            cu_candidates.push(PathBuf::from(trimmed));
+        }
+    }
+    if let Ok(dir) = std::env::var("ARIA_COMPUTER_USE_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            cu_candidates.push(PathBuf::from(trimmed).join("dist").join("cli.js"));
+        }
+    }
+    if let Some(parent) = base.parent() {
+        cu_candidates.push(parent.join("aria-computer-use").join("dist").join("cli.js"));
+    }
+    cu_candidates.push(
+        base.join("services")
+            .join("aria-computer-use")
+            .join("dist")
+            .join("cli.js"),
+    );
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             cu_candidates.push(

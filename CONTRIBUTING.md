@@ -65,7 +65,7 @@ aria-code --model qwen2.5-coder:7b -p "hello"
 - Add a new `/slash` command in `rust/cli/src/chat/`
 - Add a quantitative algorithm or test in `rust/quant/src/`
 - Improve an enterprise agent pack template in `rust/cli/src/engine/pack.rs`
-- Add a browser/MCP tool or E2E test in `services/aria-computer-use/`
+- Add a browser/MCP tool or E2E test in [`artheras/aria-computer-use`](https://github.com/artheras/aria-computer-use)
 - Write a new Rust, Go, or Python unit test
 
 ### Bigger contributions

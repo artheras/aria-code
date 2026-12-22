@@ -21,9 +21,9 @@ artheras/aria-code is an open-source terminal coding agent. It asks for approval
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-64748b?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
-<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.170.0"</code></p>
+<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.171.0"</code></p>
 
-<p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.170.0 TUI session showing native tool execution, compact diff summary, and safety envelope verification" width="860"></p>
+<p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.171.0 TUI session showing native tool execution, compact diff summary, and safety envelope verification" width="860"></p>
 
 ## What Aria Code does
 
@@ -63,7 +63,7 @@ flowchart LR
 | **Document Studio** | [`artheras/arthera-doc-studio`](https://github.com/artheras/arthera-doc-studio) | Tier-2 high-design `.xlsx`/`.pptx`/`.docx`, LibreOffice formula audit, and `pdftoppm` visual self-inspection |
 | **Career Copilot** | [`artheras/career-service`](https://github.com/artheras/career-service) | Honest resume parsing, JD matching, Greenhouse/Lever/Ashby & job-alert ingestion, SQLite tracker |
 | **Financial Service** | [`artheras/financial-service`](https://github.com/artheras/financial-service) | Statements, Piotroski F / Altman Z'', portfolio backtests, and Bearer-protected `streamable-http` |
-| **Computer Use** | [`services/aria-computer-use`](services/aria-computer-use/README.md) | Controlled browser automation with host approval hooks |
+| **Computer Use** | [`artheras/aria-computer-use`](https://github.com/artheras/aria-computer-use) | Controlled browser & macOS automation with host approval hooks |
 | **Bots & Relay** | [`services/aria-bots`](services/aria-bots/README.md) & [`go/relay`](go/relay/README.md) | Feishu/Telegram 3PL & market bots with multi-turn `--resume` |
 
 ## Quick start

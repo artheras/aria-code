@@ -35,9 +35,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest can route to retired/queued macos-14 pools and cancel after 15m;
-        # pin macos-15 directly.
-        os: [ubuntu-latest, macos-15, windows-latest]
+        # Avoid macOS hosted runner queue cancellations on PRs (matching test.yml);
+        # keep macos-15 coverage on pushes to main.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "macos-15", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
