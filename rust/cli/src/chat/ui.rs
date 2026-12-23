@@ -628,24 +628,17 @@ pub fn draw(frame: &mut Frame, app: &App) {
     } else {
         app.tr(" Enter send ", " Enter 发送 ")
     };
-    // Codex-inspired subtle tinted composer band (no hard horizontal rules).
+    // Clean hairline rules above and below the composer (no background fill).
     // Preserves the exact inner width so wrapping and cursor math stay unchanged.
-    let band_bg = if app.theme == "light" {
-        ratatui::style::Color::Rgb(239, 240, 242)
-    } else {
-        ratatui::style::Color::Rgb(24, 27, 33)
-    };
     let mut input = Block::new()
         .borders(Borders::TOP | Borders::BOTTOM)
         .padding(Padding::horizontal(2))
-        .style(Style::new().bg(band_bg))
-        .border_style(Style::new().fg(band_bg).bg(band_bg));
+        .border_style(Style::new().fg(p.muted));
     if busy {
-        input = input.title(Line::styled(label, Style::new().fg(p.accent).bg(band_bg)));
+        input = input.title(Line::styled(label, Style::new().fg(p.accent)));
     }
     if label.width() + hint.width() + 6 <= usize::from(parts[2].width) {
-        input =
-            input.title(Line::styled(hint, Style::new().fg(p.muted).bg(band_bg)).right_aligned());
+        input = input.title(Line::styled(hint, Style::new().fg(p.muted)).right_aligned());
     }
     let mut inside = input.inner(parts[2]);
     frame.render_widget(input, parts[2]);
@@ -655,11 +648,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         ratatui::style::Color::Rgb(245, 246, 248)
     };
     frame.render_widget(
-        Paragraph::new("›").style(
-            Style::new()
-                .fg(if app.ready { prompt_fg } else { p.muted })
-                .bg(band_bg),
-        ),
+        Paragraph::new("›").style(Style::new().fg(if app.ready { prompt_fg } else { p.muted })),
         Rect::new(inside.x, inside.y, 1, inside.height.min(1)),
     );
     inside.x += 2;
