@@ -19,8 +19,14 @@ if [[ "${1:-}" == "ci-check" ]]; then
   exec "${ARIA_PYTHON:-python3}" -m aria_code.apps.cli.main "$@"
 fi
 
-# Prefer native Rust binary when built unless ARIA_USE_PYTHON=1 or --with-python is requested.
-NATIVE_BIN="${ARIA_NATIVE_BIN:-$SCRIPT_DIR/rust/target/release/aria-native}"
+# Prefer native Rust binary (`aria`, falling back to legacy `aria-native`) unless ARIA_USE_PYTHON=1 or --with-python is requested.
+if [[ -n "${ARIA_NATIVE_BIN:-}" ]]; then
+  NATIVE_BIN="$ARIA_NATIVE_BIN"
+elif [[ -x "$SCRIPT_DIR/rust/target/release/aria" ]]; then
+  NATIVE_BIN="$SCRIPT_DIR/rust/target/release/aria"
+else
+  NATIVE_BIN="$SCRIPT_DIR/rust/target/release/aria-native"
+fi
 if [[ "${ARIA_USE_PYTHON:-0}" != "1" && -x "$NATIVE_BIN" ]]; then
   use_native=1
   for arg in "$@"; do

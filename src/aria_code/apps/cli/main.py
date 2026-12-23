@@ -1,6 +1,6 @@
 """Thin native launcher for Aria Code (`aria` / `aria-code`).
 
-Delegates execution directly to the native Rust binary (`aria-native`).
+Delegates execution directly to the native Rust binary (`aria`, falling back to `aria-native`).
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ from typing import Optional
 
 from aria_code._version import __version__
 
-_EXE = "aria-native.exe" if sys.platform == "win32" else "aria-native"
+_EXE = "aria.exe" if sys.platform == "win32" else "aria"
+_LEGACY_EXE = "aria-native.exe" if sys.platform == "win32" else "aria-native"
 
 
 def _is_executable(path: Path) -> bool:
@@ -36,15 +37,20 @@ def find_native_binary() -> Optional[str]:
     exe_dir = Path(sys.executable).resolve().parent
     candidates = [
         exe_dir / "_internal" / _EXE,
+        exe_dir / "_internal" / _LEGACY_EXE,
         exe_dir / _EXE,
+        exe_dir / _LEGACY_EXE,
         pkg_root / "_bin" / _EXE,
+        pkg_root / "_bin" / _LEGACY_EXE,
         pkg_root.parent.parent / "rust" / "target" / "release" / _EXE,
+        pkg_root.parent.parent / "rust" / "target" / "release" / _LEGACY_EXE,
         pkg_root.parent.parent / "rust" / "target" / "debug" / _EXE,
+        pkg_root.parent.parent / "rust" / "target" / "debug" / _LEGACY_EXE,
     ]
     for cand in candidates:
         if _is_executable(cand):
             return str(cand)
-    return shutil.which("aria-native")
+    return shutil.which("aria") or shutil.which("aria-native")
 
 
 _PRODUCT_HELP = """Aria Code — AI coding and quantitative engineering CLI
@@ -71,7 +77,7 @@ Options:
   -V, --version                    Show version and exit
   -h, --help                       Show this help message and exit
 
-Powered by the aria-native runtime.
+Powered by the aria runtime.
 """
 
 
@@ -102,7 +108,7 @@ def main() -> None:
                 "Set it to the native executable's path or unset it to use the installed runtime."
             )
         raise SystemExit(
-            "aria-native binary not found. Install the native release or set ARIA_NATIVE_BINARY."
+            "aria binary not found. Install the native release or set ARIA_NATIVE_BINARY."
         )
 
     args = [binary, *argv]

@@ -22,7 +22,8 @@ from pathlib import Path
 from typing import Optional
 
 _NAME = "aria-runtime.exe" if sys.platform == "win32" else "aria-runtime"
-_RUST_NAME = "aria-native.exe" if sys.platform == "win32" else "aria-native"
+_RUST_NAME = "aria.exe" if sys.platform == "win32" else "aria"
+_LEGACY_RUST_NAME = "aria-native.exe" if sys.platform == "win32" else "aria-native"
 
 
 def _is_executable(path: Path) -> bool:
@@ -57,16 +58,24 @@ def rust_engine() -> Optional[str]:
         return None
     configured = os.environ.get("ARIA_NATIVE_BINARY", "").strip()
     candidates = []
-    if configured and Path(configured).stem == "aria-native":
+    if configured and Path(configured).stem in ("aria", "aria-native"):
         candidates.append(Path(configured))
     if getattr(sys, "frozen", False):
         here = Path(sys.executable).resolve().parent
-        candidates += [here / _RUST_NAME, here.parent / _RUST_NAME]
-    candidates.append(Path(__file__).resolve().parent / "_bin" / _RUST_NAME)
+        candidates += [
+            here / _RUST_NAME,
+            here / _LEGACY_RUST_NAME,
+            here.parent / _RUST_NAME,
+            here.parent / _LEGACY_RUST_NAME,
+        ]
+    candidates += [
+        Path(__file__).resolve().parent / "_bin" / _RUST_NAME,
+        Path(__file__).resolve().parent / "_bin" / _LEGACY_RUST_NAME,
+    ]
     for candidate in candidates:
         if _is_executable(candidate):
             return str(candidate)
-    return shutil.which("aria-native")
+    return shutil.which("aria") or shutil.which("aria-native")
 
 
 def _exec_handover(args: list[str]) -> None:
@@ -91,7 +100,7 @@ def main() -> None:
         if rust_bin is not None:
             _exec_handover([rust_bin, "mcp-serve", *sys.argv[1:]])
 
-    raise SystemExit("aria-code-mcp requires aria-native or aria-runtime on PATH or in _bin/.")
+    raise SystemExit("aria-code-mcp requires aria (or legacy aria-native) on PATH or in _bin/.")
 
 
 if __name__ == "__main__":
