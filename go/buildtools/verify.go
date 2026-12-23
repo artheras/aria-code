@@ -123,7 +123,7 @@ loop:
 	for {
 		select {
 		case <-ctx.Done():
-			failure = ctx.Err()
+			failure = fmt.Errorf("verificationSession timeout (%w; ready=%v closed=%v stderr=%s)", ctx.Err(), ready != nil, closed, diagnostic.String())
 			break loop
 		case event, ok := <-events:
 			if !ok {
