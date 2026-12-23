@@ -12,6 +12,10 @@ description = "Rust CLI binary (`aria`) for Aria Code with its provider and tool
 name = "aria"
 path = "src/main.rs"
 
+[[bin]]
+name = "aria-native"
+path = "src/main.rs"
+
 [dependencies]
 aria-protocol = { path = "../protocol" }
 aria-core = { path = "../core" }
