@@ -109,7 +109,7 @@ async def run_evaluation(case):
             os.chdir(sandbox_dir.name)
         binary = find_native_binary()
         if not binary:
-            mock_console.print("ERROR: aria-native binary not found")
+            mock_console.print("ERROR: aria binary not found")
         else:
             proc = subprocess.run(
                 [binary, "-C", os.getcwd(), "exec", prompt],

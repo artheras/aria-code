@@ -477,3 +477,41 @@ fn repeat_call_guard_breaks_loop_without_orphan_tool_calls_on_all_cloud_protocol
         );
     }
 }
+
+#[test]
+fn budget_exhaustion_stops_gracefully_on_all_cloud_protocols() {
+    for provider in PROVIDERS {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(
+            provider,
+            vec![Some(single_list_reply(provider, "call-1"))],
+            || {},
+        );
+        let token = CancellationToken::default();
+        let mut tool_calls = 0;
+        let result = super::cloud_loops::with_step_budget_override(1, || {
+            run_cloud_agent_at_endpoint(
+                provider,
+                &fixture.endpoint,
+                "fixture-key",
+                "fixture",
+                dir.path(),
+                &[],
+                "Inspect files",
+                false,
+                5,
+                Duration::from_secs(5),
+                &|| token.is_cancelled(),
+                &mut |_, _| {},
+                &mut |_, _, _| tool_calls += 1,
+            )
+        });
+        let text = result.unwrap();
+        assert!(
+            text.contains("Stopped early because maximum tool step budget reached"),
+            "unexpected message for {provider:?}: {text}"
+        );
+        assert_eq!(tool_calls, 0);
+        assert_eq!(fixture.finish().len(), 1);
+    }
+}
