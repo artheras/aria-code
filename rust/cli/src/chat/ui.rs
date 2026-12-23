@@ -657,11 +657,22 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 let used = name_width + 2;
                 let detail = fit(detail, inner_width.saturating_sub(used));
                 let text = format!("{name:<name_width$}  {detail}");
+                let row_w = usize::from(rect.width.saturating_sub(2));
                 if i == selected {
-                    Line::styled(
-                        format!("❯ {text}"),
-                        Style::new().fg(p.selection_fg).bg(p.accent),
-                    )
+                    let used = 2 + text.width();
+                    let pad = " ".repeat(row_w.saturating_sub(used));
+                    Line::from(vec![
+                        Span::styled("› ", Style::new().fg(p.accent).bg(p.user_bg).bold()),
+                        Span::styled(
+                            format!("{name:<name_width$}"),
+                            Style::new().fg(p.accent).bg(p.user_bg).bold(),
+                        ),
+                        Span::styled(
+                            format!("  {detail}{pad}"),
+                            Style::new().fg(p.muted).bg(p.user_bg),
+                        ),
+                    ])
+                    .style(Style::new().bg(p.user_bg))
                 } else {
                     Line::from(vec![
                         Span::styled(format!("  {name:<name_width$}"), Style::new().fg(p.accent)),
@@ -1529,7 +1540,7 @@ mod tests {
         app.editor.insert("/");
         terminal.draw(|f| draw(f, &app)).unwrap();
         let shown = display(&terminal);
-        assert!(shown.contains("❯ /help"), "{shown}");
+        assert!(shown.contains("› /help"), "{shown}");
         assert!(shown.contains("  /model"), "{shown}");
     }
 

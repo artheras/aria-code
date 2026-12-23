@@ -51,19 +51,19 @@ impl Palette {
     pub fn for_theme(theme: &str) -> Self {
         if theme == "light" {
             Self {
-                accent: Color::Rgb(153, 85, 22),
+                accent: Color::Rgb(31, 36, 45),
                 muted: Color::Rgb(95, 95, 95),
                 assistant: Color::Rgb(15, 112, 139),
                 success: Color::Rgb(25, 112, 63),
                 error: Color::Rgb(177, 38, 38),
                 warn: Color::Rgb(140, 84, 0),
                 code_bg: Color::Rgb(242, 242, 242),
-                user_bg: Color::Rgb(241, 242, 244),
+                user_bg: Color::Rgb(239, 241, 245),
                 selection_fg: Color::White,
             }
         } else {
             Self {
-                accent: Color::Rgb(225, 164, 103),
+                accent: Color::Rgb(206, 214, 226),
                 muted: Color::Rgb(160, 160, 160),
                 assistant: Color::Rgb(91, 192, 216),
                 success: Color::Rgb(125, 190, 120),

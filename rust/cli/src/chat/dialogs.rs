@@ -163,10 +163,10 @@ pub(super) fn draw_picker(frame: &mut Frame, app: &App, dialog: &Dialog, area: R
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(p.accent))
+        .border_style(Style::new().fg(p.muted))
         .title(Line::styled(
             app.tr(" Choose ", " 选择 "),
-            Style::new().fg(p.accent),
+            Style::new().fg(p.accent).bold(),
         ))
         .title_bottom(Line::styled(
             app.tr(
@@ -246,10 +246,22 @@ pub(super) fn draw_picker(frame: &mut Frame, app: &App, dialog: &Dialog, area: R
         let name = fit(name, name_width);
         let detail = fit(help, width.saturating_sub(name_width + 6));
         if *i == dialog.selected {
-            drawn.push(Line::styled(
-                format!(" › {name:<name_width$}  {detail}"),
-                Style::new().fg(p.selection_fg).bg(p.accent),
-            ));
+            let line_text = format!(" › {name:<name_width$}  {detail}");
+            let pad = " ".repeat(width.saturating_sub(line_text.width()));
+            drawn.push(
+                Line::from(vec![
+                    Span::styled(" › ", Style::new().fg(p.accent).bg(p.user_bg).bold()),
+                    Span::styled(
+                        format!("{name:<name_width$}"),
+                        Style::new().fg(p.accent).bg(p.user_bg).bold(),
+                    ),
+                    Span::styled(
+                        format!("  {detail}{pad}"),
+                        Style::new().fg(p.muted).bg(p.user_bg),
+                    ),
+                ])
+                .style(Style::new().bg(p.user_bg)),
+            );
         } else {
             drawn.push(Line::from(vec![
                 Span::raw(format!("   {name:<name_width$}")),

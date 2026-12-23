@@ -1884,9 +1884,9 @@ pub(super) fn try_dispatch_native_turn(
                     "type": "turn.phase",
                     "phase": "plan",
                     "label": if zh {
-                        format!("等待 {model} 规划工具调用…")
+                        format!("等待 {model}…")
                     } else {
-                        format!("Waiting for {model} to plan…")
+                        format!("Waiting for {model}…")
                     }
                 }));
                 let ws_path = std::path::PathBuf::from(&workspace);
