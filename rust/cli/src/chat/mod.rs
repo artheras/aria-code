@@ -1,6 +1,7 @@
 mod app;
 mod dialogs;
 mod editor;
+mod format;
 mod hang;
 mod keys;
 mod labels;
