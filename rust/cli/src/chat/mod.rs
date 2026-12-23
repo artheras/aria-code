@@ -14,6 +14,7 @@ mod robot;
 mod theme;
 mod transport;
 mod ui;
+mod ui_sections;
 
 use app::App;
 #[cfg(test)]

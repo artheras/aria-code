@@ -1026,7 +1026,13 @@ pub fn run_native_agent_with_history_streaming_steerable(
                 "content": format!("[Live user steering update]: {}", pre_steered.join("\n"))
             }));
         }
-        compact::compact_messages_if_needed(&mut messages, 24_000, 8);
+        if compact::compact_messages_if_needed(&mut messages, 24_000, 8) {
+            on_tool(
+                "context_compact",
+                &json!({}),
+                &json!({"ok": true, "summary": "Compacted older conversation context"}),
+            );
+        }
         let (content, calls) = stream_ollama_agent_turn_cancelable(
             &agent,
             &url,

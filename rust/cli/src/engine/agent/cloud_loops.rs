@@ -161,7 +161,13 @@ pub(super) fn run_messages_agent_with_history(
 
     for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
-        compact::compact_messages_if_needed(&mut messages, 24_000, 8);
+        if super::super::compact::compact_messages_if_needed(&mut messages, 24_000, 8) {
+            on_tool(
+                "context_compact",
+                &json!({}),
+                &json!({"ok": true, "summary": "Compacted older conversation context"}),
+            );
+        }
         let payload = json!({
             "model": model_id,
             "max_tokens": 4096,
@@ -320,7 +326,13 @@ pub(super) fn run_gemini_agent_with_history(
 
     for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
-        compact_gemini_contents_if_needed(&mut contents, 24_000, 8);
+        if compact_gemini_contents_if_needed(&mut contents, 24_000, 8) {
+            on_tool(
+                "context_compact",
+                &json!({}),
+                &json!({"ok": true, "summary": "Compacted older conversation context"}),
+            );
+        }
         let payload = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents,
@@ -694,7 +706,13 @@ pub(super) fn run_cloud_agent_at_endpoint(
 
     for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
-        compact::compact_messages_if_needed(&mut messages, 24_000, 8);
+        if super::super::compact::compact_messages_if_needed(&mut messages, 24_000, 8) {
+            on_tool(
+                "context_compact",
+                &json!({}),
+                &json!({"ok": true, "summary": "Compacted older conversation context"}),
+            );
+        }
         let mut payload = json!({
             "model": model_id,
             "messages": messages,

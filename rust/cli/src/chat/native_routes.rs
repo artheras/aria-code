@@ -73,6 +73,35 @@ pub(super) enum NativeRoute {
     CustomCloudChat(crate::engine::cloud::CustomProviderConfig),
 }
 
+fn offline_live_data_notice(prompt: &str, zh: bool) -> Option<&'static str> {
+    let low = prompt.to_ascii_lowercase();
+    let wants_live = [
+        "财报",
+        "股价",
+        "行情",
+        "最新消息",
+        "今天新闻",
+        "earnings",
+        "stock price",
+        "share price",
+        "market cap",
+        "latest news",
+        "sec filing",
+        "10-k",
+        "10-q",
+    ]
+    .iter()
+    .any(|kw| prompt.contains(kw) || low.contains(kw));
+    if !wants_live {
+        return None;
+    }
+    Some(if zh {
+        "提示：当前为离线本地模型（network off），无法获取实时财报/行情；如需实时数据，请接入 `financial-service` MCP 或切换到云端模型。"
+    } else {
+        "Note: running an offline local model (network off), so live earnings/market quotes are unavailable. Connect `financial-service` MCP or switch to a cloud model for live data."
+    })
+}
+
 pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<NativeRoute> {
     if request["type"].as_str() != Some("turn.submit") {
         return None;
@@ -1994,6 +2023,13 @@ pub(super) fn try_dispatch_native_turn(
                         format!("Waiting for {model}…")
                     }
                 }));
+                if let Some(notice) = offline_live_data_notice(&prompt, zh) {
+                    let _ = tx.send(json!({
+                        "protocol": 1,
+                        "type": "answer.delta",
+                        "text": format!("{notice}\n\n")
+                    }));
+                }
                 let ws_path = std::path::PathBuf::from(&workspace);
                 let mut streamed = String::new();
                 let res = crate::engine::agent::run_native_agent_with_history_streaming_steerable(
