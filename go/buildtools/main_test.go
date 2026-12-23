@@ -83,7 +83,7 @@ func TestInstallPreservesWorkerAndContentsLayouts(t *testing.T) {
 			if err != nil || string(worker) != "existing worker bytes" {
 				t.Fatalf("worker was changed: %q %v", worker, err)
 			}
-			for _, path := range []string{filepath.Join(contentsDir(dir), executable("aria-native")), filepath.Join(dir, executable("aria-code-bin"))} {
+			for _, path := range []string{filepath.Join(contentsDir(dir), executable("aria")), filepath.Join(dir, executable("aria-code-bin"))} {
 				if _, err := probe(path, dir); err != nil {
 					t.Fatal(err)
 				}
@@ -112,7 +112,7 @@ func TestFailedProbeLeavesExistingLauncherUntouched(t *testing.T) {
 	if string(launcher) != "existing worker bytes" {
 		t.Fatal("launcher replaced on failed probe")
 	}
-	for _, path := range []string{filepath.Join(dir, executable("aria-code-worker")), filepath.Join(contentsDir(dir), executable("aria-native"))} {
+	for _, path := range []string{filepath.Join(dir, executable("aria-code-worker")), filepath.Join(contentsDir(dir), executable("aria"))} {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("failed probe created %s", path)
 		}
@@ -164,7 +164,7 @@ func TestRelativeCargoTargetDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(built, filepath.Join(bin, executable("aria-native"))); err != nil {
+	if err := os.Rename(built, filepath.Join(bin, executable("aria"))); err != nil {
 		t.Fatal(err)
 	}
 	builtQuant, err := copyTemporary(binary, bin)
@@ -193,8 +193,8 @@ func TestRelativeCargoTargetDirectory(t *testing.T) {
 	if err := bundle(root, dir, true, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := regular(filepath.Join(contentsDir(dir), executable("aria-native"))); err != nil {
-		t.Fatal("aria-native was not bundled", err)
+	if err := regular(filepath.Join(contentsDir(dir), executable("aria"))); err != nil {
+		t.Fatal("aria was not bundled", err)
 	}
 	if err := regular(filepath.Join(contentsDir(dir), executable("aria-quant"))); err != nil {
 		t.Fatal("aria-quant was not bundled", err)
@@ -203,17 +203,17 @@ func TestRelativeCargoTargetDirectory(t *testing.T) {
 
 func TestZigbuildTargetsAnOlderGlibc(t *testing.T) {
 	t.Setenv("ARIA_RUST_TARGET", "")
-	if args, built := rustBuild("/t"); strings.Join(args, " ") != "build --release --locked -p aria-native" || built != filepath.Join("/t", "release", executable("aria-native")) {
+	if args, built := rustBuild("/t"); strings.Join(args, " ") != "build --release --locked -p aria-native" || built != filepath.Join("/t", "release", executable("aria")) {
 		t.Fatal(args, built)
 	}
 	t.Setenv("ARIA_RUST_TARGET", "aarch64-unknown-linux-gnu.2.17")
 	args, built := rustBuild("/t")
 	if strings.Join(args, " ") != "zigbuild --release --locked -p aria-native --target aarch64-unknown-linux-gnu.2.17" ||
-		built != filepath.Join("/t", "aarch64-unknown-linux-gnu", "release", executable("aria-native")) {
+		built != filepath.Join("/t", "aarch64-unknown-linux-gnu", "release", executable("aria")) {
 		t.Fatal(args, built)
 	}
 	t.Setenv("ARIA_RUST_TARGET", "x86_64-apple-darwin")
-	if _, built := rustBuild("/t"); built != filepath.Join("/t", "x86_64-apple-darwin", "release", executable("aria-native")) {
+	if _, built := rustBuild("/t"); built != filepath.Join("/t", "x86_64-apple-darwin", "release", executable("aria")) {
 		t.Fatal("a plain target triple keeps its name", built)
 	}
 }
@@ -229,7 +229,7 @@ func TestRealRustReleaseBundle(t *testing.T) {
 	}
 	// The formal launcher forwards index commands to the retained worker;
 	// exercise native indexing through the bundled aria-native instead.
-	if _, err := probe(filepath.Join(contentsDir(dir), executable("aria-native")), dir); err != nil {
+	if _, err := probe(filepath.Join(contentsDir(dir), executable("aria")), dir); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command(filepath.Join(dir, executable("aria-code-bin")), "--version").CombinedOutput(); err != nil {

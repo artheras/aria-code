@@ -189,7 +189,7 @@ func verifyFrontend(ctx context.Context, directory string, output io.Writer) err
 	}
 	frontend := filepath.Join(root, executable("aria-code-bin"))
 	worker := filepath.Join(root, executable("aria-code-worker"))
-	helper := filepath.Join(contentsDir(root), executable("aria-native"))
+	helper := filepath.Join(contentsDir(root), executable("aria"))
 	for _, path := range []string{frontend, worker, helper} {
 		if err := regular(path); err != nil {
 			return err

@@ -90,18 +90,22 @@ fn engine_beside(
 }
 
 pub fn command(python: &OsStr, mode: &str) -> Command {
+    let launcher = env::current_exe().and_then(|exe| exe.canonicalize()).ok();
+    command_in(python, mode, launcher.as_deref().and_then(Path::parent))
+}
+
+fn command_in(python: &OsStr, mode: &str, launcher_dir: Option<&Path>) -> Command {
     let prefer_python = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("python"));
     let prefer_rust_env = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("rust"));
     let is_frozen_worker = Path::new(python)
         .file_stem()
         .is_some_and(|s| s == "aria-code-worker");
-    let launcher = env::current_exe().and_then(|exe| exe.canonicalize()).ok();
     let chosen = engine_with_preference(
         python,
         mode,
         prefer_python,
         prefer_rust_env || is_frozen_worker || mode != "bridge",
-        launcher.as_deref().and_then(Path::parent),
+        launcher_dir,
     );
     let python = chosen.as_os_str();
     let mut cmd = Command::new(python);
@@ -154,7 +158,7 @@ mod tests {
         assert_eq!(native.get_args().collect::<Vec<_>>(), ["app"]);
         let cmd = command(OsStr::new("/somewhere/aria-code-worker.exe"), "app");
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--aria-worker", "app"]);
-        let cmd = command(OsStr::new("python3"), "app");
+        let cmd = command_in(OsStr::new("python3"), "app", None);
         assert_eq!(cmd.get_args().next(), Some(OsStr::new("-u")));
     }
 }
