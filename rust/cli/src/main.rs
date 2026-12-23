@@ -2942,6 +2942,12 @@ fn has_native_subcommand(args: &[OsString]) -> bool {
             cmd,
             "app"
                 | "chat"
+                | "run"
+                | "tool"
+                | "exec"
+                | "review"
+                | "setup"
+                | "update"
                 | "stream"
                 | "bridge"
                 | "session-history"
