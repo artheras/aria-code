@@ -43,12 +43,16 @@ pub fn engine(python: &OsStr, mode: &str, prefer_python: bool) -> std::ffi::OsSt
 }
 
 fn native_rust_in(dir: &Path) -> Option<std::ffi::OsString> {
-    let native = dir.join(if cfg!(windows) {
-        "aria-native.exe"
+    let names = if cfg!(windows) {
+        ["aria.exe", "aria-native.exe"]
     } else {
-        "aria-native"
-    });
-    native.is_file().then(|| native.into_os_string())
+        ["aria", "aria-native"]
+    };
+    names
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+        .map(std::path::PathBuf::into_os_string)
 }
 
 pub fn engine_with_preference(
@@ -137,7 +141,7 @@ pub fn command(python: &OsStr, mode: &str) -> Command {
 pub fn is_native(executable: &OsStr) -> bool {
     Path::new(executable)
         .file_stem()
-        .is_some_and(|s| s == "aria-runtime" || s == "aria-native")
+        .is_some_and(|s| s == "aria" || s == "aria-runtime" || s == "aria-native")
 }
 
 #[cfg(test)]
