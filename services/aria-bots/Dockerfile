@@ -20,8 +20,8 @@ COPY rust/physical ./physical
 COPY rust/quant ./quant
 # aria-native build.rs resolves the shared product version from the repo root.
 COPY src/aria_code/_version.py /src/src/aria_code/_version.py
-RUN cargo build --release --locked -p aria-native -p aria-session --bin aria-native --bin aria-session-history \
-    && cp target/release/aria-native /aria-native \
+RUN cargo build --release --locked -p aria-native -p aria-session --bin aria --bin aria-session-history \
+    && cp target/release/aria /aria \
     && cp target/release/aria-session-history /aria-session-history
 
 FROM python:3.12-slim
@@ -31,7 +31,8 @@ COPY services/aria-bots/pyproject.toml services/aria-bots/README.md ./
 COPY services/aria-bots/src ./src
 RUN pip install --no-cache-dir ".[files]" \
  && useradd --create-home --uid 10001 aria
-COPY --from=native-engine /aria-native /usr/local/bin/aria-native
+COPY --from=native-engine /aria /usr/local/bin/aria
+RUN ln -sf /usr/local/bin/aria /usr/local/bin/aria-native
 COPY --from=native-engine /aria-session-history /usr/local/bin/aria-session-history
 USER aria
 ENTRYPOINT ["aria-relay-client"]

@@ -149,7 +149,7 @@ var glibcSuffix = regexp.MustCompile(`\.\d+\.\d+$`)
 // platform wheel that carries it, run on older distributions than the
 // build machine.
 func rustBuild(targetDir string) ([]string, string) {
-	return rustBuildPackage(targetDir, "aria-native", "aria-native")
+	return rustBuildPackage(targetDir, "aria-native", "aria")
 }
 
 func rustBuildPackage(targetDir, pkg, bin string) ([]string, string) {
@@ -215,7 +215,7 @@ func installRuntime(root, onedir string, output io.Writer) error {
 	if err := regular(built); err != nil {
 		return fmt.Errorf("Rust build wrote no binary: %w", err)
 	}
-	target := filepath.Join(onedir, executable("aria-native"))
+	target := filepath.Join(onedir, executable("aria"))
 	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("runtime already exists or cannot be inspected: %s", target)
 	}
@@ -227,7 +227,7 @@ func installRuntime(root, onedir string, output io.Writer) error {
 		os.Remove(temp)
 		return err
 	}
-	fmt.Fprintf(output, "bundled aria-native at %s\n", target)
+	fmt.Fprintf(output, "bundled aria at %s\n", target)
 	return nil
 }
 
@@ -237,7 +237,7 @@ func installNative(built, onedir string, frontend bool, output io.Writer) error 
 	if err := regular(built); err != nil {
 		return err
 	}
-	target := filepath.Join(contentsDir(onedir), executable("aria-native"))
+	target := filepath.Join(contentsDir(onedir), executable("aria"))
 	temp, err := copyTemporary(built, filepath.Dir(target))
 	if err != nil {
 		return err
@@ -295,7 +295,7 @@ func copyTemporary(source, directory string) (name string, err error) {
 		return "", err
 	}
 	defer in.Close()
-	out, err := os.CreateTemp(directory, ".aria-bundle-*"+filepath.Ext(executable("aria-native")))
+	out, err := os.CreateTemp(directory, ".aria-bundle-*"+filepath.Ext(executable("aria")))
 	if err != nil {
 		return "", err
 	}

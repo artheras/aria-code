@@ -22,8 +22,8 @@ COPY rust/physical ./physical
 COPY rust/quant ./quant
 # aria-native build.rs resolves the shared product version from the repo root.
 COPY src/aria_code/_version.py /src/src/aria_code/_version.py
-RUN cargo build --release --locked -p aria-native \
-    && cp target/release/aria-native /aria-native
+RUN cargo build --release --locked -p aria-native --bin aria \
+    && cp target/release/aria /aria
 
 FROM python:3.11-slim
 
@@ -37,7 +37,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt websockets fastapi "uvicorn[standard]"
 COPY --from=go-binaries /aria-relay /usr/local/bin/aria-relay
-COPY --from=native-cli /aria-native /usr/local/bin/aria-native
+COPY --from=native-cli /aria /usr/local/bin/aria
+RUN ln -sf /usr/local/bin/aria /usr/local/bin/aria-native
 
 COPY . .
 # Installs the console scripts (aria-code, aria-code-mcp) and puts aria_code on

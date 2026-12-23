@@ -103,7 +103,7 @@ func verifierDistribution(t *testing.T, internal bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, target := range []string{filepath.Join(root, executable("aria-code-bin")), filepath.Join(root, executable("aria-code-worker")), filepath.Join(contentsDir(root), executable("aria-native"))} {
+	for _, target := range []string{filepath.Join(root, executable("aria-code-bin")), filepath.Join(root, executable("aria-code-worker")), filepath.Join(contentsDir(root), executable("aria"))} {
 		temp, err := copyTemporary(binary, filepath.Dir(target))
 		if err != nil {
 			t.Fatal(err)
@@ -155,7 +155,7 @@ func TestVerificationSessionTimeout(t *testing.T) {
 	cwd, env := t.TempDir(), verificationEnv(t.TempDir())
 	done := make(chan error, 1)
 	go func() {
-		_, err := verificationSession(ctx, cwd, env, filepath.Join(contentsDir(root), executable("aria-native")))
+		_, err := verificationSession(ctx, cwd, env, filepath.Join(contentsDir(root), executable("aria")))
 		done <- err
 	}()
 	// Windows process creation / executable scanning can exceed the old 200 ms

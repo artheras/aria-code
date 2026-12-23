@@ -43,12 +43,16 @@ pub fn engine(python: &OsStr, mode: &str, prefer_python: bool) -> std::ffi::OsSt
 }
 
 fn native_rust_in(dir: &Path) -> Option<std::ffi::OsString> {
-    let native = dir.join(if cfg!(windows) {
-        "aria-native.exe"
+    let names = if cfg!(windows) {
+        ["aria.exe", "aria-native.exe"]
     } else {
-        "aria-native"
-    });
-    native.is_file().then(|| native.into_os_string())
+        ["aria", "aria-native"]
+    };
+    names
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+        .map(std::path::PathBuf::into_os_string)
 }
 
 pub fn engine_with_preference(
@@ -64,9 +68,14 @@ pub fn engine_with_preference(
     if prefer_rust {
         let worker = Path::new(python);
         if worker.file_stem().is_some_and(|s| s == "aria-code-worker") {
-            if let Some(found) = worker.parent().and_then(native_rust_in) {
-                return found;
-            }
+            let sibling = worker.parent().and_then(native_rust_in);
+            let internal = worker
+                .parent()
+                .map(|p| p.join("_internal"))
+                .and_then(|d| native_rust_in(&d));
+            return sibling
+                .or(internal)
+                .unwrap_or_else(|| python.to_os_string());
         }
         if let Some(found) = launcher_dir.and_then(native_rust_in) {
             return found;
@@ -85,18 +94,22 @@ fn engine_beside(
 }
 
 pub fn command(python: &OsStr, mode: &str) -> Command {
+    let launcher = env::current_exe().and_then(|exe| exe.canonicalize()).ok();
+    command_in(python, mode, launcher.as_deref().and_then(Path::parent))
+}
+
+fn command_in(python: &OsStr, mode: &str, launcher_dir: Option<&Path>) -> Command {
     let prefer_python = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("python"));
     let prefer_rust_env = env::var("ARIA_ENGINE").is_ok_and(|v| v.eq_ignore_ascii_case("rust"));
     let is_frozen_worker = Path::new(python)
         .file_stem()
         .is_some_and(|s| s == "aria-code-worker");
-    let launcher = env::current_exe().and_then(|exe| exe.canonicalize()).ok();
     let chosen = engine_with_preference(
         python,
         mode,
         prefer_python,
         prefer_rust_env || is_frozen_worker || mode != "bridge",
-        launcher.as_deref().and_then(Path::parent),
+        launcher_dir,
     );
     let python = chosen.as_os_str();
     let mut cmd = Command::new(python);
@@ -137,7 +150,7 @@ pub fn command(python: &OsStr, mode: &str) -> Command {
 pub fn is_native(executable: &OsStr) -> bool {
     Path::new(executable)
         .file_stem()
-        .is_some_and(|s| s == "aria-runtime" || s == "aria-native")
+        .is_some_and(|s| s == "aria" || s == "aria-runtime" || s == "aria-native")
 }
 
 #[cfg(test)]
@@ -149,7 +162,7 @@ mod tests {
         assert_eq!(native.get_args().collect::<Vec<_>>(), ["app"]);
         let cmd = command(OsStr::new("/somewhere/aria-code-worker.exe"), "app");
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--aria-worker", "app"]);
-        let cmd = command(OsStr::new("python3"), "app");
+        let cmd = command_in(OsStr::new("python3"), "app", None);
         assert_eq!(cmd.get_args().next(), Some(OsStr::new("-u")));
     }
 }

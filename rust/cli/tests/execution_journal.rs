@@ -6,7 +6,7 @@ use std::{
 };
 
 fn run(workspace: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_aria-native"))
+    Command::new(env!("CARGO_BIN_EXE_aria"))
         .args(["--python", "nonexistent-python", "-C"])
         .arg(workspace)
         .args(args)

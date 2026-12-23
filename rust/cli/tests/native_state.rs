@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
 fn cli(home: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_aria-native"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_aria"));
     command
         .env("HOME", home)
         .env("USERPROFILE", home)

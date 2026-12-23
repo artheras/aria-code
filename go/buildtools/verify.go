@@ -123,7 +123,7 @@ loop:
 	for {
 		select {
 		case <-ctx.Done():
-			failure = ctx.Err()
+			failure = fmt.Errorf("verificationSession timeout (%w; ready=%v closed=%v stderr=%s)", ctx.Err(), ready != nil, closed, diagnostic.String())
 			break loop
 		case event, ok := <-events:
 			if !ok {
@@ -189,7 +189,7 @@ func verifyFrontend(ctx context.Context, directory string, output io.Writer) err
 	}
 	frontend := filepath.Join(root, executable("aria-code-bin"))
 	worker := filepath.Join(root, executable("aria-code-worker"))
-	helper := filepath.Join(contentsDir(root), executable("aria-native"))
+	helper := filepath.Join(contentsDir(root), executable("aria"))
 	for _, path := range []string{frontend, worker, helper} {
 		if err := regular(path); err != nil {
 			return err
