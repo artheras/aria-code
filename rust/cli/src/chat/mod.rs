@@ -1640,6 +1640,16 @@ fn try_dispatch_native_turn(
     if let NativeRoute::WriteMode(requested) = route {
         let next = requested.unwrap_or(!*allow_write_state);
         *allow_write_state = next;
+        app.permission = if next {
+            "workspace-write".into()
+        } else {
+            "read-only".into()
+        };
+        app.status = if next {
+            app.tr("Write mode ON", "写入模式已开启").into()
+        } else {
+            app.tr("Read-only mode", "只读保护模式").into()
+        };
         let msg = if app.zh() {
             if next {
                 "已开启写入模式（Write Mode ON）：原生 coding agent 现在可以修改文件并执行工作区命令。"
@@ -3523,6 +3533,30 @@ fn key_request_inner(app: &mut App, key: KeyEvent) -> Option<Value> {
         KeyCode::Enter if !alt && !key.modifiers.contains(KeyModifiers::SHIFT) => {
             return app.submit()
         }
+        KeyCode::BackTab => {
+            if app.ready && app.turn.is_none() {
+                app.next_turn += 1;
+                let id = format!("turn-{}", app.next_turn);
+                let next_mode =
+                    if matches!(app.permission.as_str(), "workspace-write" | "accept-edits") {
+                        "read-only"
+                    } else {
+                        "workspace-write"
+                    };
+                app.permission = next_mode.into();
+                app.status = if next_mode == "workspace-write" {
+                    app.tr("Write mode ON", "写入模式已开启").into()
+                } else {
+                    app.tr("Read-only mode", "只读保护模式").into()
+                };
+                return Some(json!({
+                    "protocol": 1,
+                    "type": "turn.submit",
+                    "turn_id": id,
+                    "text": format!("/write-mode {}", if next_mode == "workspace-write" { "on" } else { "off" }),
+                }));
+            }
+        }
         KeyCode::Tab => {
             if app.ready
                 && app.reference_completion
@@ -3976,6 +4010,23 @@ mod tests {
             app.editor.text() == "/m",
             "arrows must not touch the text or the history"
         );
+    }
+
+    #[test]
+    fn shift_tab_cycles_permission_mode_without_clearing_draft() {
+        let mut app = with_commands();
+        app.ready = true;
+        app.permission = "workspace-write".into();
+        typed(&mut app, "draft text");
+        let req = press(&mut app, KeyCode::BackTab).expect("should emit write-mode request");
+        assert_eq!(req["type"], "turn.submit");
+        assert_eq!(req["text"], "/write-mode off");
+        assert_eq!(app.permission, "read-only");
+        assert_eq!(app.editor.text(), "draft text");
+
+        let req2 = press(&mut app, KeyCode::BackTab).expect("should toggle back on");
+        assert_eq!(req2["text"], "/write-mode on");
+        assert_eq!(app.permission, "workspace-write");
     }
 
     #[test]
