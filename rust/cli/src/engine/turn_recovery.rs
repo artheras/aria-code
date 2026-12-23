@@ -12,6 +12,127 @@ pub const PROMPT_ECHO_MAX_CHARS: usize = 240;
 
 pub const TEXT_TOOL_CALL_DIRECTIVE: &str = "Your last reply wrote tool calls (or tool results) as text. None of them were executed and no files were changed. Do not write calls or results out as text: call the tools through function calling, and only report results you actually received.";
 pub const PROMPT_ECHO_DIRECTIVE: &str = "Your last reply was an instruction, not an answer: it reads like a continuation of the prompt, and the task is not finished. Carry on with the user's request — call the tools you need. When the work is actually done, reply with what you changed and how you checked it.";
+pub const REPEATED_TOOL_CALL_DIRECTIVE: &str = "You called the same tool with identical arguments repeatedly without making progress. Do not repeat it again: inspect the previous result, try a different approach, or summarize what is blocked.";
+
+/// Core coding tools retained when a small local model runs under the lite
+/// schema profile, cutting prompt overhead and preventing tool-choice drift.
+pub const LITE_CORE_TOOLS: &[&str] = &[
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_files",
+    "search_code",
+    "run_command",
+    "repo_map",
+];
+
+/// Return true for compact local models (e.g. `1.5b`, `2b`, `3b`, `4b`, `7b`, `8b`)
+/// that respond faster and more reliably with a smaller tool schema set.
+pub fn should_use_lite_tool_profile(model: &str) -> bool {
+    let low = model.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    let size_re = regex::Regex::new(r"(?:^|[:\-_/@])(?:0?\.\d+|1(?:\.\d+)?|[2-8])b(?:$|[:\-_/])")
+        .expect("valid size regex");
+    size_re.is_match(&low)
+}
+
+/// Filter a list of tool names down to `LITE_CORE_TOOLS` when lite mode is active.
+pub fn filter_tools_for_model<'a>(model: &str, tools: &'a [&'a str]) -> Vec<&'a str> {
+    if !should_use_lite_tool_profile(model) {
+        return tools.to_vec();
+    }
+    tools
+        .iter()
+        .copied()
+        .filter(|name| LITE_CORE_TOOLS.contains(name))
+        .collect()
+}
+
+/// Tracks repeated identical `(tool, args)` calls inside a single turn.
+#[derive(Debug, Default)]
+pub struct RepeatCallGuard {
+    last_key: String,
+    streak: usize,
+    max_repeats: usize,
+}
+
+impl RepeatCallGuard {
+    pub fn new(max_repeats: usize) -> Self {
+        Self {
+            last_key: String::new(),
+            streak: 0,
+            max_repeats: max_repeats.max(1),
+        }
+    }
+
+    /// Record a call; returns `true` when the identical call has exceeded `max_repeats`.
+    pub fn record(&mut self, tool: &str, canonical_args: &str) -> bool {
+        let key = format!("{tool}\n{}", canonical_args.trim());
+        if key == self.last_key {
+            self.streak += 1;
+        } else {
+            self.last_key = key;
+            self.streak = 1;
+        }
+        self.streak > self.max_repeats
+    }
+
+    pub fn reset(&mut self) {
+        self.last_key.clear();
+        self.streak = 0;
+    }
+}
+
+/// Explicit per-turn execution budget preventing runaway loops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetStatus {
+    Ok,
+    NearLimit { remaining_steps: usize },
+    Exhausted(&'static str),
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnBudget {
+    steps_used: usize,
+    max_steps: usize,
+    elapsed_secs: u64,
+    max_wall_secs: u64,
+}
+
+impl TurnBudget {
+    pub fn new(max_steps: usize, max_wall_secs: u64) -> Self {
+        Self {
+            steps_used: 0,
+            max_steps: max_steps.max(1),
+            elapsed_secs: 0,
+            max_wall_secs: max_wall_secs.max(1),
+        }
+    }
+
+    pub fn tick_step(&mut self, elapsed_secs: u64) -> BudgetStatus {
+        self.steps_used = self.steps_used.saturating_add(1);
+        self.elapsed_secs = elapsed_secs;
+        self.status()
+    }
+
+    pub fn status(&self) -> BudgetStatus {
+        if self.elapsed_secs >= self.max_wall_secs {
+            return BudgetStatus::Exhausted("wall-clock time budget reached");
+        }
+        if self.steps_used >= self.max_steps {
+            return BudgetStatus::Exhausted("maximum tool step budget reached");
+        }
+        let remaining = self.max_steps.saturating_sub(self.steps_used);
+        if remaining <= 2 {
+            return BudgetStatus::NearLimit {
+                remaining_steps: remaining,
+            };
+        }
+        BudgetStatus::Ok
+    }
+}
 
 fn code_span_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -81,5 +202,61 @@ mod tests {
             "First paragraph.\n\nContinue using tools."
         ));
         assert!(!looks_like_prompt_echo("Fixed the bug in main.rs."));
+    }
+
+    #[test]
+    fn lite_tool_profile_targets_small_models_only() {
+        assert!(should_use_lite_tool_profile("qwen2.5-coder:1.5b"));
+        assert!(should_use_lite_tool_profile("aria-code-2b"));
+        assert!(should_use_lite_tool_profile("qwen2.5:7b"));
+        assert!(should_use_lite_tool_profile("llama3.1-8b"));
+        assert!(!should_use_lite_tool_profile("gpt-oss:120b-cloud"));
+        assert!(!should_use_lite_tool_profile("deepseek-v3.1:671b-cloud"));
+        assert!(!should_use_lite_tool_profile("gemini-3.8-flash"));
+
+        let all = [
+            "read_file",
+            "run_command",
+            "backtest_strategy",
+            "canva_edit",
+        ];
+        assert_eq!(
+            filter_tools_for_model("qwen2.5-coder:1.5b", &all),
+            vec!["read_file", "run_command"]
+        );
+        assert_eq!(filter_tools_for_model("gemini-3.8-flash", &all), all);
+    }
+
+    #[test]
+    fn repeat_call_guard_triggers_after_max_repeats() {
+        let mut guard = RepeatCallGuard::new(2);
+        assert!(!guard.record("read_file", "{\"path\":\"a.rs\"}"));
+        assert!(!guard.record("read_file", "{\"path\":\"a.rs\"}"));
+        assert!(guard.record("read_file", "{\"path\":\"a.rs\"}"));
+        assert!(!guard.record("read_file", "{\"path\":\"b.rs\"}"));
+    }
+
+    #[test]
+    fn turn_budget_reports_near_limit_and_exhaustion() {
+        let mut budget = TurnBudget::new(4, 30);
+        assert_eq!(budget.tick_step(2), BudgetStatus::Ok);
+        assert_eq!(
+            budget.tick_step(5),
+            BudgetStatus::NearLimit { remaining_steps: 2 }
+        );
+        assert_eq!(
+            budget.tick_step(10),
+            BudgetStatus::NearLimit { remaining_steps: 1 }
+        );
+        assert_eq!(
+            budget.tick_step(12),
+            BudgetStatus::Exhausted("maximum tool step budget reached")
+        );
+
+        let mut time_budget = TurnBudget::new(10, 15);
+        assert_eq!(
+            time_budget.tick_step(15),
+            BudgetStatus::Exhausted("wall-clock time budget reached")
+        );
     }
 }
