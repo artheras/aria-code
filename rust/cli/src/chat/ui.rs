@@ -526,8 +526,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
         app.tr(" Starting… ", " 正在启动… ")
     } else if busy {
         app.tr(
-            " Enter queues · sent when this task ends ",
-            " Enter 排队 · 任务结束后自动发送 ",
+            " Enter queue · Tab steer · ↑ edit · Esc stop ",
+            " Enter 排队 · Tab 纠偏 · ↑ 编辑 · Esc 停止 ",
         )
     } else if area.width >= 60 {
         app.tr(
@@ -1933,7 +1933,7 @@ mod tests {
         };
         terminal.draw(|f| draw(f, &app)).unwrap();
         let rendered = display(&terminal);
-        assert!(rendered.contains("排队") && rendered.contains("任务结束后自动发送"));
+        assert!(rendered.contains("排队") && rendered.contains("Tab 纠偏"));
         assert!(!rendered.contains("手动发送"));
 
         app.editor.insert("下一条消息");

@@ -216,7 +216,29 @@ fn key_request_inner(app: &mut App, key: KeyEvent) -> Option<Value> {
                 }));
             }
         }
+        KeyCode::Up if app.turn.is_some() && app.editor.is_empty() && !app.queued.is_empty() => {
+            if let Some(last) = app.queued.pop_back() {
+                app.editor.insert(&last);
+                return None;
+            }
+        }
         KeyCode::Tab => {
+            if app.ready && app.turn.is_some() {
+                let text = app.editor.text().trim();
+                if !text.is_empty() && !text.starts_with('/') {
+                    let steer_msg = app.editor.take();
+                    let steer_msg = steer_msg.trim().to_owned();
+                    app.add("user", &format!("[steer] {steer_msg}"), false);
+                    app.scroll = 0;
+                    return Some(
+                        aria_protocol::Request::Steer {
+                            turn_id: app.turn.as_deref(),
+                            text: &steer_msg,
+                        }
+                        .into_value(),
+                    );
+                }
+            }
             if app.ready
                 && app.reference_completion
                 && app.turn.is_none()
@@ -278,5 +300,31 @@ pub(super) fn edit(editor: &mut editor::Editor, key: KeyEvent) {
             editor.insert(&c.to_string())
         }
         _ => (),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_tab_steers_and_up_pulls_queued_message_back() {
+        let mut app = App {
+            ready: true,
+            turn: Some("turn-1".into()),
+            ..App::default()
+        };
+        app.editor.insert("also check edge cases");
+        let req = key_request(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
+            .expect("Tab while busy emits turn.steer");
+        assert_eq!(req["type"], "turn.steer");
+        assert_eq!(req["text"], "also check edge cases");
+        assert!(app.editor.is_empty());
+
+        app.queued.push_back("follow-up task".into());
+        let pulled = key_request(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert!(pulled.is_none());
+        assert_eq!(app.editor.text(), "follow-up task");
+        assert!(app.queued.is_empty());
     }
 }
