@@ -7,7 +7,7 @@ use std::{
 #[test]
 fn real_converter_keeps_unknown_outcomes_without_python_or_workspace_writes() {
     let workspace = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_aria-native"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aria"))
         .args(["--python", "missing-python", "-C"])
         .arg(workspace.path())
         .arg("session-history")
@@ -49,7 +49,7 @@ fn real_converter_keeps_unknown_outcomes_without_python_or_workspace_writes() {
         .unwrap()
         .next()
         .is_none());
-    assert!(!Command::new(env!("CARGO_BIN_EXE_aria-native"))
+    assert!(!Command::new(env!("CARGO_BIN_EXE_aria"))
         .args(["session-history", "unexpected"])
         .output()
         .unwrap()
@@ -59,7 +59,7 @@ fn real_converter_keeps_unknown_outcomes_without_python_or_workspace_writes() {
 
 #[test]
 fn jsonl_cli_resume_is_verified_before_ready() {
-    let binary = env!("CARGO_BIN_EXE_aria-native");
+    let binary = env!("CARGO_BIN_EXE_aria");
     let fixture = tempfile::tempdir().unwrap();
     let workspace = fixture.path().join("workspace");
     let home = fixture.path().join("state");
