@@ -270,11 +270,6 @@ impl Robot {
     /// blink, subtle focal shift, happy brightness, or amber approval alert).
     pub fn compact_pose(theme: &str, pose: MascotPose) -> Self {
         let light = theme == "light";
-        let halo = if light {
-            Color::Rgb(156, 162, 174)
-        } else {
-            Color::Rgb(86, 92, 106)
-        };
         let core = match (pose, light) {
             (MascotPose::Alert, true) => Color::Rgb(217, 119, 6),
             (MascotPose::Alert, false) => Color::Rgb(249, 180, 103),
@@ -292,27 +287,17 @@ impl Robot {
             MascotPose::LookRight => 5,
             _ => 4,
         };
-        let top = Line::from(vec![
-            Span::raw("    "),
-            Span::styled("∘", Style::new().fg(halo)),
-            Span::raw("    "),
-        ]);
+        let top = Line::from(Span::raw("         "));
         let mut mid_spans = Vec::with_capacity(9);
         for c in 0..9usize {
             if c == dot_col {
                 mid_spans.push(Span::styled(dot_glyph, Style::new().fg(core)));
-            } else if c == dot_col.saturating_sub(2) || c == dot_col + 2 {
-                mid_spans.push(Span::styled("∘", Style::new().fg(halo)));
             } else {
                 mid_spans.push(Span::raw(" "));
             }
         }
         let mid = Line::from(mid_spans);
-        let bot = Line::from(vec![
-            Span::raw("    "),
-            Span::styled("∘", Style::new().fg(halo)),
-            Span::raw("    "),
-        ]);
+        let bot = Line::from(Span::raw("         "));
         Self(vec![top, mid, bot])
     }
 }

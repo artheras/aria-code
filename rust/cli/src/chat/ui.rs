@@ -186,9 +186,8 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .contains("has no usable credentials for the default Google model")
     });
     let use_card = roomy && app.turn.is_none() && only_startup_hint;
-    let show_robot =
-        !use_card && !robot.0.is_empty() && area.width >= robot_width + 36 && area.height >= 10;
-    let left_padding = if show_robot { robot_width + 2 } else { 0 };
+    let show_robot = false;
+    let left_padding = 0u16;
     let input_height = (input_rows.len().min(6) as u16)
         .saturating_add(2)
         .min(area.height / 2);
@@ -1253,6 +1252,7 @@ fn identity_lines(app: &App, p: Palette, width: usize) -> Vec<Line<'static>> {
     }
     vec![
         Line::from(vec![
+            Span::styled("● ", Style::new().fg(p.muted)),
             Span::styled("Aria Code", Style::new().bold()),
             Span::styled(format!(" v{}", app.version), Style::new().fg(p.muted)),
         ]),
@@ -1433,7 +1433,7 @@ mod tests {
                         assert_eq!(cell.fg, palette.success);
                         saw_done = true;
                     }
-                    "●" => {
+                    "●" if y > 0 => {
                         assert_eq!(cell.fg, palette.accent);
                         saw_now = true;
                     }
