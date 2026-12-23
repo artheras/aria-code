@@ -70,6 +70,7 @@ pub(super) enum NativeRoute {
     OllamaChat,
     OllamaAgent,
     CloudChat(crate::engine::cloud::CloudProvider),
+    CustomCloudChat(crate::engine::cloud::CustomProviderConfig),
 }
 
 pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<NativeRoute> {
@@ -368,6 +369,12 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
                     return Some(NativeRoute::CloudChat(cloud));
                 }
             }
+            if !app.native_local_only {
+                let custom = crate::engine::cloud::load_custom_providers(Path::new(&app.workspace));
+                if let Some(cfg) = custom.get(&app.provider.trim().to_ascii_lowercase()) {
+                    return Some(NativeRoute::CustomCloudChat(cfg.clone()));
+                }
+            }
         } else if !is_slash_command
             && (app.native_local_only
                 || app.session == "native"
@@ -381,6 +388,12 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
             if let Some(cloud) = native_cloud_provider(app) {
                 if cloud.resolve_api_key().is_some() {
                     return Some(NativeRoute::CloudChat(cloud));
+                }
+            }
+            if !app.native_local_only {
+                let custom = crate::engine::cloud::load_custom_providers(Path::new(&app.workspace));
+                if let Some(cfg) = custom.get(&app.provider.trim().to_ascii_lowercase()) {
+                    return Some(NativeRoute::CustomCloudChat(cfg.clone()));
                 }
             }
         }
@@ -637,6 +650,36 @@ pub(super) fn try_dispatch_native_turn(
                 }
             }
         }
+        if !local_only {
+            let custom = crate::engine::cloud::load_custom_providers(Path::new(&workspace));
+            for cfg in custom.values() {
+                let mdl = cfg.default_model.as_deref().unwrap_or(&cfg.id).to_owned();
+                let active = if cfg.id == provider && mdl == model {
+                    if zh {
+                        "当前 · "
+                    } else {
+                        "active · "
+                    }
+                } else {
+                    ""
+                };
+                let key_hint = match cfg.api_key_is_set() {
+                    Some(true) => "key set",
+                    Some(false) => "key missing",
+                    None => "no key",
+                };
+                picker_models.push((cfg.id.clone(), mdl.clone()));
+                groups.push(if zh {
+                    "自定义 Provider".into()
+                } else {
+                    "Custom Providers".into()
+                });
+                choices.push(json!([
+                    mdl,
+                    format!("{active}{} · {} · {key_hint}", cfg.name, cfg.protocol)
+                ]));
+            }
+        }
         if !choices.is_empty() {
             let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
             let selected = picker_models
@@ -837,6 +880,49 @@ pub(super) fn try_dispatch_native_turn(
                 }));
             }
             NativeRoute::ModelList(target) => {
+                let custom_providers =
+                    crate::engine::cloud::load_custom_providers(Path::new(&workspace));
+                let custom_match = if local_only {
+                    None
+                } else {
+                    target.as_deref().and_then(|raw| {
+                        let trimmed = raw.trim();
+                        if let Some((head, rest)) = trimmed.split_once(char::is_whitespace) {
+                            let key = head.trim().to_ascii_lowercase();
+                            return custom_providers
+                                .get(&key)
+                                .map(|cfg| (cfg.clone(), rest.trim().to_owned()));
+                        }
+                        if let Some((head, rest)) = trimmed.split_once('/') {
+                            let key = head.trim().to_ascii_lowercase();
+                            return custom_providers
+                                .get(&key)
+                                .map(|cfg| (cfg.clone(), rest.trim().to_owned()));
+                        }
+                        let key = trimmed.to_ascii_lowercase();
+                        custom_providers.get(&key).map(|cfg| {
+                            let mdl = cfg.default_model.clone().unwrap_or_else(|| cfg.id.clone());
+                            (cfg.clone(), mdl)
+                        })
+                    })
+                };
+                if let Some((cfg, next_model)) = custom_match {
+                    let msg = model_switch_message(&next_model, &cfg.id, true, zh);
+                    let _ = tx.send(json!({
+                        "protocol": 1,
+                        "type": "model.changed",
+                        "model": next_model,
+                        "provider": cfg.id,
+                    }));
+                    let _ = tx.send(json!({
+                        "protocol": 1,
+                        "type": "answer.delta",
+                        "text": msg,
+                    }));
+                    let _ =
+                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                    return;
+                }
                 let selection = match target.as_deref() {
                     Some(raw) if local_only && !model_provider_word(raw) => {
                         match crate::local_model::explicit_selection("", raw, true) {
@@ -2134,6 +2220,144 @@ pub(super) fn try_dispatch_native_turn(
                 );
                 let res = crate::engine::cloud::stream_cloud_chat_cancelable(
                     cloud,
+                    &model,
+                    &sys,
+                    &prompt,
+                    timeout,
+                    || cancel.is_cancelled(),
+                    |delta| {
+                        let _ = tx.send(json!({
+                            "protocol": 1,
+                            "type": "answer.delta",
+                            "text": delta
+                        }));
+                    },
+                );
+                let status = match res {
+                    Ok(_) => "ok",
+                    Err(e) if e == "cancelled" => "cancelled",
+                    Err(e) => {
+                        let _ = tx.send(json!({
+                            "protocol": 1,
+                            "type": "answer.delta",
+                            "text": format!("\n[{e}]")
+                        }));
+                        "failed"
+                    }
+                };
+                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
+            }
+            NativeRoute::CustomCloudChat(cfg) => {
+                let Some(cp) = cfg.cloud_provider() else {
+                    let _ = tx.send(json!({
+                        "protocol": 1,
+                        "type": "answer.delta",
+                        "text": format!(
+                            "[Custom provider `{}` uses protocol `{}`; only openai/anthropic/gemini are routed here.]",
+                            cfg.id, cfg.protocol
+                        )
+                    }));
+                    let _ = tx
+                        .send(json!({"protocol": 1, "type": "turn.completed", "status": "failed"}));
+                    return;
+                };
+                if cfg.api_key_is_set() == Some(false) {
+                    let env_name = cfg.api_key_env.as_deref().unwrap_or("");
+                    let _ = tx.send(json!({
+                        "protocol": 1,
+                        "type": "answer.delta",
+                        "text": format!("[Missing API key env var `{env_name}` for custom provider `{}`.]", cfg.id)
+                    }));
+                    let _ = tx
+                        .send(json!({"protocol": 1, "type": "turn.completed", "status": "failed"}));
+                    return;
+                }
+                let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
+                let _ = tx.send(json!({
+                    "protocol": 1,
+                    "type": "turn.phase",
+                    "phase": "plan",
+                    "label": if zh {
+                        format!("等待 {model} 响应…")
+                    } else {
+                        format!("Waiting for {model}…")
+                    }
+                }));
+                let use_agent = !crate::engine::policy::is_conversation_only_message(&prompt);
+                if use_agent {
+                    let endpoint = cp.agent_endpoint_with_base(&cfg.base_url, &model, &api_key);
+                    let ws_path = Path::new(&workspace).to_path_buf();
+                    let res = crate::engine::agent::run_cloud_agent_at_custom_endpoint(
+                        cp,
+                        &endpoint,
+                        &api_key,
+                        &model,
+                        &ws_path,
+                        &history,
+                        &prompt,
+                        allow_write,
+                        6,
+                        timeout,
+                        || cancel.is_cancelled(),
+                        |tool, args| {
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "tool.started",
+                                "tool": tool,
+                                "params": args
+                            }));
+                        },
+                        |tool, _args, result| {
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "tool.completed",
+                                "tool": tool,
+                                "success": result["ok"].as_bool().unwrap_or(false),
+                                "output": result.to_string()
+                            }));
+                        },
+                    );
+                    let status = match res {
+                        Ok(answer) => {
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "answer.delta",
+                                "text": answer
+                            }));
+                            persist_native_turn(
+                                &tx,
+                                &session_id,
+                                &workspace,
+                                &model,
+                                &prompt,
+                                &answer,
+                            );
+                            "ok"
+                        }
+                        Err(e) if e == "cancelled" => "cancelled",
+                        Err(e) => {
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "answer.delta",
+                                "text": format!("\n[{e}]")
+                            }));
+                            "failed"
+                        }
+                    };
+                    let _ =
+                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
+                    return;
+                }
+                let endpoint = cp.endpoint_with_base(&cfg.base_url, &model, &api_key);
+                let sys = format!(
+                    "{}\nCurrent workspace path: `{}`.",
+                    crate::engine::policy::general_system_prompt("today"),
+                    workspace
+                );
+                let res = crate::engine::cloud::stream_cloud_chat_at_endpoint_cancelable(
+                    cp,
+                    &endpoint,
+                    &api_key,
                     &model,
                     &sys,
                     &prompt,

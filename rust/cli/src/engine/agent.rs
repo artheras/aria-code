@@ -1140,7 +1140,8 @@ mod cloud_loops;
 #[cfg(test)]
 use cloud_loops::run_cloud_agent_at_endpoint;
 pub use cloud_loops::{
-    resolve_role_target, run_cloud_agent, run_cloud_agent_with_history_cancelable,
+    resolve_role_target, run_cloud_agent, run_cloud_agent_at_custom_endpoint,
+    run_cloud_agent_with_history_cancelable,
 };
 
 #[cfg(test)]

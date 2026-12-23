@@ -481,6 +481,41 @@ pub fn run_cloud_agent_with_history_cancelable(
     )
 }
 
+/// Run a tool-calling agent turn against an explicit custom endpoint URL
+/// (used by user-defined `model_providers` such as vLLM, third-party gateways, or Aria staging).
+#[allow(clippy::too_many_arguments)]
+pub fn run_cloud_agent_at_custom_endpoint(
+    provider: CloudProvider,
+    endpoint_url: &str,
+    api_key: &str,
+    model: &str,
+    workspace: &Path,
+    history: &[(String, String)],
+    prompt: &str,
+    allow_write: bool,
+    max_rounds: usize,
+    timeout: Duration,
+    should_cancel: impl Fn() -> bool,
+    mut on_tool_start: impl FnMut(&str, &Value),
+    mut on_tool: impl FnMut(&str, &Value, &Value),
+) -> Result<String, String> {
+    run_cloud_agent_at_endpoint(
+        provider,
+        endpoint_url,
+        api_key,
+        model,
+        workspace,
+        history,
+        prompt,
+        allow_write,
+        max_rounds,
+        timeout,
+        &should_cancel,
+        &mut on_tool_start,
+        &mut on_tool,
+    )
+}
+
 /// Loads `<workspace>/.aria/config.json` (if present) and resolves any
 /// `<role>_provider` / `<role>_model` override via [`role_router::RoleRouter`].
 pub fn resolve_role_target(

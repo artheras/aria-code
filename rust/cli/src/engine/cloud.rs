@@ -316,7 +316,7 @@ pub fn stream_cloud_chat_cancelable(
     user_message: &str,
     timeout: Duration,
     should_cancel: impl Fn() -> bool,
-    mut on_token: impl FnMut(&str),
+    on_token: impl FnMut(&str),
 ) -> Result<String, String> {
     let api_key = provider.resolve_api_key().ok_or_else(|| {
         format!(
@@ -325,8 +325,35 @@ pub fn stream_cloud_chat_cancelable(
             provider.display_name()
         )
     })?;
-    let model_id = provider.wire_model_id(model);
     let url = provider.endpoint(model, &api_key);
+    stream_cloud_chat_at_endpoint_cancelable(
+        provider,
+        &url,
+        &api_key,
+        model,
+        system_prompt,
+        user_message,
+        timeout,
+        should_cancel,
+        on_token,
+    )
+}
+
+/// Stream a completion against an explicit endpoint URL and API key
+/// (used by custom `model_providers` such as vLLM, third-party gateways, or Aria staging).
+#[allow(clippy::too_many_arguments)]
+pub fn stream_cloud_chat_at_endpoint_cancelable(
+    provider: CloudProvider,
+    url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_message: &str,
+    timeout: Duration,
+    should_cancel: impl Fn() -> bool,
+    mut on_token: impl FnMut(&str),
+) -> Result<String, String> {
+    let model_id = provider.wire_model_id(model);
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .build()
@@ -351,7 +378,7 @@ pub fn stream_cloud_chat_cancelable(
                 payload["reasoning_effort"] = json!(effort);
             }
             agent
-                .post(&url)
+                .post(url)
                 .header("Authorization", &format!("Bearer {api_key}"))
                 .content_type("application/json")
                 .send(payload.to_string())
@@ -367,8 +394,8 @@ pub fn stream_cloud_chat_cancelable(
                 ]
             });
             agent
-                .post(&url)
-                .header("x-api-key", &api_key)
+                .post(url)
+                .header("x-api-key", api_key)
                 .header("anthropic-version", "2023-06-01")
                 .content_type("application/json")
                 .send(payload.to_string())
@@ -384,7 +411,7 @@ pub fn stream_cloud_chat_cancelable(
                 }]
             });
             agent
-                .post(&url)
+                .post(url)
                 .content_type("application/json")
                 .send(payload.to_string())
         }
@@ -442,6 +469,22 @@ impl CustomProviderConfig {
             .as_deref()
             .filter(|k| !k.trim().is_empty())
             .map(|k| env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+    }
+
+    pub fn resolve_api_key(&self) -> Option<String> {
+        self.api_key_env
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+            .and_then(|k| env::var(k).ok().filter(|v| !v.trim().is_empty()))
+    }
+
+    pub fn cloud_provider(&self) -> Option<CloudProvider> {
+        match self.protocol.as_str() {
+            "openai" => Some(CloudProvider::OpenAI),
+            "anthropic" => Some(CloudProvider::Anthropic),
+            "gemini" => Some(CloudProvider::Gemini),
+            _ => None,
+        }
     }
 }
 
