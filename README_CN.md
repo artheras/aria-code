@@ -50,7 +50,7 @@ Aria Code 保持核心 CLI 零依赖，同时自动发现同级目录或工作�
 
 ```mermaid
 flowchart LR
-    U[用户 / 终端 / 飞书] --> CLI[aria / aria-native<br/>Rust 原生前端与 Diff/摘要渲染]
+    U[用户 / 终端 / 飞书] --> CLI[aria<br/>Rust 原生前端与 Diff/摘要渲染]
     CLI --> RT[aria-runtime<br/>Go 沙箱、原生 OOXML、量化与可选 C++20 内核]
     CLI --> MCP1[arthera-doc-studio<br/>Tier-2 高颜值文档 + LibreOffice/Poppler 视觉质检]
     CLI --> MCP2[career-service<br/>简历解析、JD 匹配、ATS 职位拉取与 SQLite 追踪]
@@ -154,7 +154,7 @@ aria-code -p "修复失败的测试并运行" --format jsonl --allow-tools edit_
 | 主题 | 文档 |
 | --- | --- |
 | 源码目录、部署文件和文档放置规则 | [仓库目录说明](docs/development/repository-layout.md) · [文档索引](docs/README.md) |
-| 跨平台抗上下文腐化代理（`aria-native proxy`）与 MCP 交接（`aria-native mcp-serve`） | [上下文保鲜指南](docs/context-hygiene.md) |
+| 跨平台抗上下文腐化代理（`aria proxy`）与 MCP 交接（`aria mcp-serve`） | [上下文保鲜指南](docs/context-hygiene.md) |
 | 架构与运行时 | [架构](docs/architecture.md) |
 | 工具权限与数据边界 | [安全说明](docs/aria-code-safety.md) |
 | Rust CLI 试验入口与分阶段迁移 | [Rust CLI 迁移说明](docs/migrations/rust-cli-migration.md) |

@@ -597,8 +597,51 @@ pub fn handle_eval_command(
             lines.push(format!("- `{s}`"));
         }
         lines.push(String::new());
-        lines.push("Usage: `/eval smoke` · `/eval run <suite>`".to_owned());
+        lines.push("Usage: `/eval smoke` · `/eval run <suite>` · `/eval export-trace`".to_owned());
         return (lines.join("\n"), "ok");
+    }
+
+    if sub == "export-trace" || sub == "export-traces" {
+        let diag_dir = workspace.join(".aria").join("diagnostics");
+        let (jsonl, count) =
+            super::diagnostic_trace::export_eval_cases_from_diagnostics_dir(&diag_dir);
+        if count == 0 {
+            let msg = if zh {
+                format!(
+                    "未在 `{}` 中发现失败/取消的诊断轨迹事件（无可导出的回归用例）。",
+                    diag_dir.display()
+                )
+            } else {
+                format!(
+                    "No failed/cancelled diagnostic trace events found in `{}`.",
+                    diag_dir.display()
+                )
+            };
+            return (msg, "ok");
+        }
+        let out_dir = workspace.join(".aria").join("evals");
+        let out_path = out_dir.join("trace-regression.jsonl");
+        let saved = fs::create_dir_all(&out_dir)
+            .and_then(|()| fs::write(&out_path, format!("{jsonl}\n")))
+            .is_ok();
+        let header = if saved {
+            if zh {
+                format!(
+                    "已从诊断轨迹导出 **{count}** 条脱敏回归用例至 `{}`。",
+                    out_path.display()
+                )
+            } else {
+                format!(
+                    "Exported **{count}** redacted regression eval case(s) to `{}`.",
+                    out_path.display()
+                )
+            }
+        } else {
+            format!(
+                "Exported **{count}** redacted regression eval case(s):\n```jsonl\n{jsonl}\n```"
+            )
+        };
+        return (header, "ok");
     }
 
     let suite_name = if sub == "run" {
@@ -641,7 +684,7 @@ pub fn handle_eval_command(
     (lines.join("\n"), if all_ok { "ok" } else { "failed" })
 }
 
-/// Top-level CLI runner for `aria-native eval [smoke|coding|list|run <suite>] [--json]`.
+/// Top-level CLI runner for `aria eval [smoke|coding|list|run <suite>|export-trace] [--json]`.
 pub fn run_eval_cli(
     workspace: &Path,
     suite: &str,
@@ -656,6 +699,29 @@ pub fn run_eval_cli(
         }
         let (text, st) = handle_eval_command(workspace, "list", allow_write, false);
         return (text, st == "ok");
+    }
+
+    if trimmed == "export-trace" || trimmed == "export-traces" {
+        let diag_dir = workspace.join(".aria").join("diagnostics");
+        let (jsonl, count) =
+            super::diagnostic_trace::export_eval_cases_from_diagnostics_dir(&diag_dir);
+        if want_json {
+            let cases: Vec<Value> = jsonl
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .collect();
+            let payload = json!({
+                "ok": true,
+                "source": diag_dir.display().to_string(),
+                "count": count,
+                "cases": cases,
+            });
+            return (
+                serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned()),
+                true,
+            );
+        }
+        return (jsonl, true);
     }
 
     let suite_name = trimmed
@@ -766,5 +832,45 @@ mod tests {
         assert_eq!(parsed["suite"], "coding");
         assert_eq!(parsed["passed"], 11);
         assert_eq!(parsed["total"], 11);
+    }
+
+    #[test]
+    fn eval_export_trace_handles_empty_and_populated_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (empty_out, empty_ok) = run_eval_cli(dir.path(), "export-trace", false, true);
+        assert!(empty_ok);
+        let parsed: Value = serde_json::from_str(&empty_out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["count"], 0);
+
+        let diag_dir = dir.path().join(".aria").join("diagnostics");
+        fs::create_dir_all(&diag_dir).unwrap();
+        fs::write(
+            diag_dir.join("session-1.json"),
+            r#"[
+              {"kind":"tool.completed","tool":"edit_file","status":"ok","time":"unix:1","success":true},
+              {"kind":"tool.completed","tool":"run_command","status":"failed","time":"unix:2","success":false},
+              {"kind":"turn.completed","tool":"sk-secret-must-not-leak","status":"cancelled","time":"unix:3"}
+            ]"#,
+        )
+        .unwrap();
+
+        let (jsonl, ok) = run_eval_cli(dir.path(), "export-trace", false, false);
+        assert!(ok);
+        let lines: Vec<&str> = jsonl.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let first: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first["tool"], "run_command");
+        assert_eq!(first["status"], "failed");
+        assert_eq!(first["redacted"], true);
+        assert!(!jsonl.contains("sk-secret-must-not-leak"));
+
+        let (cmd_out, cmd_st) = handle_eval_command(dir.path(), "export-trace", false, false);
+        assert_eq!(cmd_st, "ok");
+        assert!(cmd_out.contains("Exported **2**"));
+        assert!(dir
+            .path()
+            .join(".aria/evals/trace-regression.jsonl")
+            .is_file());
     }
 }

@@ -282,6 +282,84 @@ impl DiagnosticTraceStore {
     }
 }
 
+/// Load redacted diagnostic trace files (`*.json`) under `diagnostics_dir` and
+/// export failed/cancelled lifecycle events as JSONL eval cases.
+pub fn export_eval_cases_from_diagnostics_dir(diagnostics_dir: &Path) -> (String, usize) {
+    let Ok(entries) = fs::read_dir(diagnostics_dir) else {
+        return (String::new(), 0);
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json"))
+        .collect();
+    paths.sort();
+
+    let mut store = DiagnosticTraceStore::default();
+    for path in paths {
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.len() > TRACE_MAX_FILE_BYTES {
+            continue;
+        }
+        let Ok(data) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
+        if items.len() > TRACE_CAPACITY {
+            continue;
+        }
+        for item in items {
+            let Some(raw) = DiagnosticEvent::from_json(&item) else {
+                continue;
+            };
+            if !is_allowed_kind(&raw.kind) {
+                continue;
+            }
+            let status = match raw.status.as_str() {
+                s @ ("ok" | "failed" | "cancelled") => s.to_string(),
+                _ => String::new(),
+            };
+            let tool = if raw.kind.starts_with("tool.")
+                && !raw.tool.is_empty()
+                && raw.tool.len() <= 64
+                && raw
+                    .tool
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
+            {
+                raw.tool
+            } else {
+                String::new()
+            };
+            store.trace.push(DiagnosticEvent {
+                status,
+                time: raw.time,
+                kind: raw.kind,
+                tool,
+                success: raw.success,
+            });
+            if store.trace.len() >= TRACE_CAPACITY {
+                break;
+            }
+        }
+        if store.trace.len() >= TRACE_CAPACITY {
+            break;
+        }
+    }
+
+    let jsonl = store.export_eval_cases_jsonl();
+    let count = if jsonl.is_empty() {
+        0
+    } else {
+        jsonl.lines().count()
+    };
+    (jsonl, count)
+}
+
 fn persist_json_atomic(path: &Path, trace: &[DiagnosticEvent]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;

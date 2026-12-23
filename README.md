@@ -51,7 +51,7 @@ Aria Code keeps its core CLI zero-dependency while auto-discovering sibling/work
 
 ```mermaid
 flowchart LR
-    U[User / Terminal / Feishu] --> CLI[aria / aria-native<br/>Rust CLI & Diff/Summary Renderer]
+    U[User / Terminal / Feishu] --> CLI[aria<br/>Rust CLI & Diff/Summary Renderer]
     CLI --> RT[aria-runtime<br/>Go Sandbox, OOXML, Quant + Optional C++20 Kernel]
     CLI --> MCP1[arthera-doc-studio<br/>Tier-2 Office + LibreOffice/Poppler Visual QA]
     CLI --> MCP2[career-service<br/>Resume Parsing, JD Match, ATS Feeds, SQLite Tracker]
@@ -161,7 +161,7 @@ Install extras only for features you use; see [pyproject.toml](pyproject.toml) f
 | Topic | Start here |
 | --- | --- |
 | Source tree, deployment files and documentation placement | [Repository layout](docs/development/repository-layout.md) · [Documentation index](docs/README.md) |
-| Cross-platform Anti-Context-Rot Proxy (`aria-native proxy`) & MCP Handoff (`aria-native mcp-serve`) | [Context Hygiene Guide](docs/context-hygiene.md) |
+| Cross-platform Anti-Context-Rot Proxy (`aria proxy`) & MCP Handoff (`aria mcp-serve`) | [Context Hygiene Guide](docs/context-hygiene.md) |
 | Architecture and runtime | [Architecture](docs/architecture.md) |
 | Opt-in Rust CLI prototype and migration stages | [Rust CLI migration](docs/migrations/rust-cli-migration.md) |
 | Tool permissions and data boundaries | [Safety notes](docs/aria-code-safety.md) |

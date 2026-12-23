@@ -28,66 +28,66 @@ use std::{env, ffi::OsString, path::PathBuf, time::Duration};
 /// A repository file list; bounded as in the native indexer.
 const MAX_INDEX_REQUEST: u64 = 256 * 1024 * 1024;
 
-const HELP: &str = "aria-native — experimental Rust entry point (Python runtime required for tools/chat)
+const HELP: &str = "aria — experimental Rust entry point (Python runtime required for tools/chat)
 
 Usage:
-  aria-native [--python EXE] [-C DIR] [--timeout-ms N] chat [--jsonl] [--resume ID] [-- PYTHON OPTIONS...]
-  aria-native [--python EXE] [-C DIR] run [--] [ARIA ARGUMENTS...]
-  aria-native [--python EXE] [-C DIR] [--timeout-ms N] exec [--jsonl] PROMPT [-- PYTHON OPTIONS...]
-  aria-native render [--jsonl] < EVENTS.jsonl
-  aria-native [--python EXE] [-C DIR] [--timeout-ms N] tool [--approve-write] NAME JSON
-  aria-native ci-check --target FILE [--text]
-  aria-native config [paths|show]
-  aria-native sessions list [--limit N]
-  aria-native sessions search QUERY [--limit N]
-  aria-native sessions show ID
-  aria-native [--python EXE] [-C DIR] resume ID [--] [ARIA ARGUMENTS...]
-  aria-native update [check] [--current VERSION] [--channel native|npm|pip|source] [--offline|--refresh]
-  aria-native update install --to VERSION
-  aria-native update auto-install --current VERSION
-  aria-native update rollback
-  aria-native physical [jsonl|solve|agent-jsonl|mcp|serve --listen 127.0.0.1:8765]
-  aria-native mcp-tools PROGRAM [ARGS...]
-  aria-native mcp [--version] [--allow-write] [--http ADDR]
-  aria-native mcp-serve [--allow-write] [--http ADDR]
-  aria-native bridge [--workspace DIR] [--approve-tool TOOL]
-  aria-native stream --format=jsonl --prompt=TEXT [--model M] [--provider P] [--local]
-  aria-native app [--model M] [--provider P] [--local]
-  aria-native providers [--json]
-  aria-native daemon [ARG...]
-  aria-native backtest --input FILE.json
-  aria-native contract < REQUEST.json
-  aria-native [-C DIR] verify [--root DIR] [--file PATH] [--no-checks]
-  aria-native delivery [--ci-target FILE [--delivery-commit SHA [--delivery-repo OWNER/REPO]]] [--require-ci] < REQUEST.json
-  aria-native proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N] [--print-config TARGET]
-  aria-native [-C DIR] pack init [DIR] [--name NAME] [--category coding|logistics|finance|custom]
-  aria-native [-C DIR] pack create [DIR] --idea TEXT [--name NAME] [--category CAT]
-  aria-native [-C DIR] pack validate|test [PATH] [--json]
-  aria-native [-C DIR] pack inspect [PATH]
-  aria-native [-C DIR] pack export-docker|export-cursor|export-mcp [PATH] [--out DIR]
-  aria-native [-C DIR] pack promo [PATH] [--out DIR] [--brief TEXT]
-  aria-native [-C DIR] pack issue-license --customer NAME --package PKG [--seats N] [--days N]
-  aria-native [-C DIR] pack verify-license [--token TOKEN] [--package PKG]
-  aria-native [-C DIR] pack audit [--limit N] [--json]
-  aria-native [-C DIR] pack usage [--json]
-  aria-native [-C DIR] export INPUT.md OUTPUT.(html|pdf|docx|pptx|xlsx)
-  aria-native [-C DIR] doctor [--json] [--network]
-  aria-native [-C DIR] eval [smoke|coding|list|run SUITE] [--allow-write] [--json]
-  aria-native [-C DIR] handoff save --goal TEXT [--platform NAME] [--id ID] [--decision TEXT]... [--next TEXT]... [--json]
-  aria-native [-C DIR] handoff load [--id ID] [--json]
-  aria-native [-C DIR] proof verify [<PATH>|--latest] [--json]
-  aria-native [-C DIR] executions list
-  aria-native [-C DIR] executions show ID
-  aria-native session-export < REQUEST.json
-  aria-native session-history < REQUEST.json
-  aria-native index imports|symbols < REQUEST.json
-  aria-native completions bash|zsh|fish
-  aria-native --version
+  aria [--python EXE] [-C DIR] [--timeout-ms N] chat [--jsonl] [--resume ID] [-- PYTHON OPTIONS...]
+  aria [--python EXE] [-C DIR] run [--] [ARIA ARGUMENTS...]
+  aria [--python EXE] [-C DIR] [--timeout-ms N] exec [--jsonl] PROMPT [-- PYTHON OPTIONS...]
+  aria render [--jsonl] < EVENTS.jsonl
+  aria [--python EXE] [-C DIR] [--timeout-ms N] tool [--approve-write] NAME JSON
+  aria ci-check --target FILE [--text]
+  aria config [paths|show]
+  aria sessions list [--limit N]
+  aria sessions search QUERY [--limit N]
+  aria sessions show ID
+  aria [--python EXE] [-C DIR] resume ID [--] [ARIA ARGUMENTS...]
+  aria update [check] [--current VERSION] [--channel native|npm|pip|source] [--offline|--refresh]
+  aria update install --to VERSION
+  aria update auto-install --current VERSION
+  aria update rollback
+  aria physical [jsonl|solve|agent-jsonl|mcp|serve --listen 127.0.0.1:8765]
+  aria mcp-tools PROGRAM [ARGS...]
+  aria mcp [--version] [--allow-write] [--http ADDR]
+  aria mcp-serve [--allow-write] [--http ADDR]
+  aria bridge [--workspace DIR] [--approve-tool TOOL]
+  aria stream --format=jsonl --prompt=TEXT [--model M] [--provider P] [--local]
+  aria app [--model M] [--provider P] [--local]
+  aria providers [--json]
+  aria daemon [ARG...]
+  aria backtest --input FILE.json
+  aria contract < REQUEST.json
+  aria [-C DIR] verify [--root DIR] [--file PATH] [--no-checks]
+  aria delivery [--ci-target FILE [--delivery-commit SHA [--delivery-repo OWNER/REPO]]] [--require-ci] < REQUEST.json
+  aria proxy [--listen ADDR] [--upstream URL] [--max-tokens N] [--keep-recent N] [--print-config TARGET]
+  aria [-C DIR] pack init [DIR] [--name NAME] [--category coding|logistics|finance|custom]
+  aria [-C DIR] pack create [DIR] --idea TEXT [--name NAME] [--category CAT]
+  aria [-C DIR] pack validate|test [PATH] [--json]
+  aria [-C DIR] pack inspect [PATH]
+  aria [-C DIR] pack export-docker|export-cursor|export-mcp [PATH] [--out DIR]
+  aria [-C DIR] pack promo [PATH] [--out DIR] [--brief TEXT]
+  aria [-C DIR] pack issue-license --customer NAME --package PKG [--seats N] [--days N]
+  aria [-C DIR] pack verify-license [--token TOKEN] [--package PKG]
+  aria [-C DIR] pack audit [--limit N] [--json]
+  aria [-C DIR] pack usage [--json]
+  aria [-C DIR] export INPUT.md OUTPUT.(html|pdf|docx|pptx|xlsx)
+  aria [-C DIR] doctor [--json] [--network]
+  aria [-C DIR] eval [smoke|coding|list|run SUITE|export-trace] [--allow-write] [--json]
+  aria [-C DIR] handoff save --goal TEXT [--platform NAME] [--id ID] [--decision TEXT]... [--next TEXT]... [--json]
+  aria [-C DIR] handoff load [--id ID] [--json]
+  aria [-C DIR] proof verify [<PATH>|--latest] [--json]
+  aria [-C DIR] executions list
+  aria [-C DIR] executions show ID
+  aria session-export < REQUEST.json
+  aria session-history < REQUEST.json
+  aria index imports|symbols < REQUEST.json
+  aria completions bash|zsh|fish
+  aria --version
 
 Examples:
-  aria-native run -- --health
-  aria-native -C ./project tool read_file '{\"path\":\"README.md\"}'
-  aria-native -C ./project tool --approve-write edit_file '{\"path\":\"app.py\",\"old_string\":\"old\",\"new_string\":\"new\"}'
+  aria run -- --health
+  aria -C ./project tool read_file '{\"path\":\"README.md\"}'
+  aria -C ./project tool --approve-write edit_file '{\"path\":\"app.py\",\"old_string\":\"old\",\"new_string\":\"new\"}'
 
 Tools: read_file, list_files, search_code, write_file, edit_file, multi_edit.
 Tool requests are confined to DIR (default: current directory); writes require

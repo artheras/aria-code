@@ -21,7 +21,7 @@
   <link rel="apple-touch-icon" href="./assets/aria-aplus-dark.png">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Aria Code — Verifiable intelligence for real work">
-  <meta property="og:description" content="Numbers you can check, client data kept apart, actions a person approves. Built with Rust (aria-native) and Go (aria-runtime).">
+  <meta property="og:description" content="Numbers you can check, client data kept apart, actions a person approves. Built with Rust (aria) and Go (aria-runtime).">
   <meta property="og:url" content="https://docs.arthera.xyz/">
   <meta property="og:image" content="https://raw.githubusercontent.com/artheras/aria-code/main/docs/assets/aria-aplus-dark.png">
   <meta name="twitter:card" content="summary_large_image">
@@ -93,7 +93,7 @@
         <div class="terminal" aria-label="Aria Code terminal session">
           <div class="terminal-bar">
             <div class="dots"><span></span><span></span><span></span></div>
-            <span class="terminal-title">aria-native · main</span>
+            <span class="terminal-title">aria · main</span>
           </div>
           <div class="terminal-body">
             <div><span class="t-prompt">$</span> aria-code review --base main --fail-on P1</div>
@@ -120,7 +120,7 @@
         </a>
         <a class="feature-card" href="https://github.com/artheras/aria-code/blob/main/docs/architecture.md" target="_blank" rel="noopener">
           <svg class="feature-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5"/></svg>
-          <span class="feature-title">Rust CLI (aria-native)</span>
+          <span class="feature-title">Rust CLI (aria)</span>
           <span class="feature-desc">Rust command-line runtime with diff and summary rendering.</span>
         </a>
         <a class="feature-card" href="https://github.com/artheras/aria-code/blob/main/docs/architecture.md" target="_blank" rel="noopener">
@@ -190,7 +190,7 @@
               <span class="terminal-title">CI pull request gate</span>
             </div>
             <div class="terminal-body">
-              <div><span class="t-prompt">&gt;</span> aria-native review --base main --json --fail-on P1</div>
+              <div><span class="t-prompt">&gt;</span> aria review --base main --json --fail-on P1</div>
               <div class="t-muted">{</div>
               <div class="t-muted">&nbsp;&nbsp;"verdict": "approved",</div>
               <div class="t-muted">&nbsp;&nbsp;"files": ["go/runtime/mcp_verify.go"],</div>
@@ -218,13 +218,13 @@
           <div class="terminal">
             <div class="terminal-bar">
               <div class="dots"><span></span><span></span><span></span></div>
-              <span class="terminal-title">aria-native proxy</span>
+              <span class="terminal-title">aria proxy</span>
             </div>
             <div class="terminal-body">
-              <div><span class="t-prompt">$</span> aria-native proxy --max-tokens 60000 --keep-recent 6</div>
+              <div><span class="t-prompt">$</span> aria proxy --max-tokens 60000 --keep-recent 6</div>
               <div class="t-muted">Listening on http://127.0.0.1:8787 (OpenAI + Anthropic)</div>
               <br>
-              <div><span class="t-prompt">$</span> aria-native handoff save --goal "Ship PKCE" --platform terminal</div>
+              <div><span class="t-prompt">$</span> aria handoff save --goal "Ship PKCE" --platform terminal</div>
               <div><span class="t-ok">&#10003;</span> Saved clean handoff · 14 stale tool outputs evicted</div>
             </div>
           </div>
@@ -245,10 +245,10 @@
           <div class="terminal">
             <div class="terminal-bar">
               <div class="dots"><span></span><span></span><span></span></div>
-              <span class="terminal-title">aria-native mcp-serve</span>
+              <span class="terminal-title">aria mcp-serve</span>
             </div>
             <div class="terminal-body">
-              <div><span class="t-prompt">$</span> aria-native -C . mcp-serve --allow-write</div>
+              <div><span class="t-prompt">$</span> aria -C . mcp-serve --allow-write</div>
               <div class="t-muted">Exposing workspace tools, index impact, read-only SQL, SKILL.md</div>
               <br>
               <div><span class="t-prompt">&gt;</span> tools/call: index.impact {"paths":["pricing.py"]}</div>
