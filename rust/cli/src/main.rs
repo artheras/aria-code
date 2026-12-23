@@ -2699,6 +2699,7 @@ fn run(options: Options) -> Result<i32, String> {
                     );
                 }
             };
+            let custom_providers = engine::cloud::load_custom_providers(&options.workspace);
             let answer = if let Some(cloud) = engine::cloud::CloudProvider::from_id(&provider) {
                 let api_key = cloud.resolve_api_key().ok_or_else(|| {
                     format!(
@@ -2716,6 +2717,42 @@ fn run(options: Options) -> Result<i32, String> {
                     allow_write,
                     8,
                     Duration::from_secs(120),
+                    log_tool,
+                )?
+            } else if let Some(cfg) = custom_providers.get(&provider.trim().to_ascii_lowercase()) {
+                let cp = cfg.cloud_provider().ok_or_else(|| {
+                    format!(
+                        "Custom provider `{}` uses protocol `{}`; expected openai, anthropic, or gemini",
+                        cfg.id, cfg.protocol
+                    )
+                })?;
+                if cfg.api_key_is_set() == Some(false) {
+                    return Err(format!(
+                        "Missing API key env var `{}` for custom provider `{}`",
+                        cfg.api_key_env.as_deref().unwrap_or(""),
+                        cfg.id
+                    ));
+                }
+                let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
+                let active_model = if model.trim().is_empty() {
+                    cfg.default_model.as_deref().unwrap_or(&cfg.id)
+                } else {
+                    &model
+                };
+                let endpoint = cp.agent_endpoint_with_base(&cfg.base_url, active_model, &api_key);
+                engine::agent::run_cloud_agent_at_custom_endpoint(
+                    cp,
+                    &endpoint,
+                    &api_key,
+                    active_model,
+                    &options.workspace,
+                    &[],
+                    &prompt,
+                    allow_write,
+                    8,
+                    Duration::from_secs(120),
+                    || false,
+                    |_, _| {},
                     log_tool,
                 )?
             } else {
@@ -2743,10 +2780,46 @@ fn run(options: Options) -> Result<i32, String> {
             let _conv_only = engine::policy::is_conversation_only_message(&prompt);
             let sys = engine::policy::general_system_prompt("today");
             let mut out = std::io::stdout().lock();
+            let custom_providers = engine::cloud::load_custom_providers(&options.workspace);
             if let Some(cloud) = engine::cloud::CloudProvider::from_id(&provider) {
                 engine::cloud::stream_cloud_chat_cancelable(
                     cloud,
                     &model,
+                    &sys,
+                    &prompt,
+                    Duration::from_secs(120),
+                    || false,
+                    |delta| {
+                        let _ = out.write_all(delta.as_bytes());
+                        let _ = out.flush();
+                    },
+                )?;
+            } else if let Some(cfg) = custom_providers.get(&provider.trim().to_ascii_lowercase()) {
+                let cp = cfg.cloud_provider().ok_or_else(|| {
+                    format!(
+                        "Custom provider `{}` uses protocol `{}`; expected openai, anthropic, or gemini",
+                        cfg.id, cfg.protocol
+                    )
+                })?;
+                if cfg.api_key_is_set() == Some(false) {
+                    return Err(format!(
+                        "Missing API key env var `{}` for custom provider `{}`",
+                        cfg.api_key_env.as_deref().unwrap_or(""),
+                        cfg.id
+                    ));
+                }
+                let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
+                let active_model = if model.trim().is_empty() {
+                    cfg.default_model.as_deref().unwrap_or(&cfg.id)
+                } else {
+                    &model
+                };
+                let endpoint = cp.endpoint_with_base(&cfg.base_url, active_model, &api_key);
+                engine::cloud::stream_cloud_chat_at_endpoint_cancelable(
+                    cp,
+                    &endpoint,
+                    &api_key,
+                    active_model,
                     &sys,
                     &prompt,
                     Duration::from_secs(120),

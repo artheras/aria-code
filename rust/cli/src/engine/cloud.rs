@@ -554,18 +554,16 @@ pub fn load_custom_providers_from_file(
     out
 }
 
-/// Loads `model_providers` from `~/.aria-code/config.json` with workspace
-/// `<workspace>/.aria/config.json` overriding matching provider IDs.
+/// Loads `model_providers` strictly from the user-level config file
+/// (`~/.aria-code/config.json`). Workspace configs are intentionally ignored
+/// so untrusted cloned repositories cannot redirect prompts or API keys.
 pub fn load_custom_providers(
-    workspace: &std::path::Path,
+    _workspace: &std::path::Path,
 ) -> std::collections::BTreeMap<String, CustomProviderConfig> {
     let mut merged = std::collections::BTreeMap::new();
     if let Ok(root) = crate::state::root() {
         merged.extend(load_custom_providers_from_file(&root.join("config.json")));
     }
-    merged.extend(load_custom_providers_from_file(
-        &workspace.join(".aria").join("config.json"),
-    ));
     merged
 }
 
@@ -580,6 +578,26 @@ pub fn format_endpoint_status_report(
     zh: bool,
 ) -> String {
     let custom = load_custom_providers(workspace);
+    format_endpoint_status_report_with_providers(
+        model,
+        provider,
+        local_ollama_url,
+        permission,
+        workspace,
+        &custom,
+        zh,
+    )
+}
+
+pub fn format_endpoint_status_report_with_providers(
+    model: &str,
+    provider: &str,
+    local_ollama_url: &str,
+    permission: &str,
+    workspace: &std::path::Path,
+    custom: &std::collections::BTreeMap<String, CustomProviderConfig>,
+    zh: bool,
+) -> String {
     let provider_key = provider.trim().to_ascii_lowercase();
 
     let (protocol, base_url, key_status) = if let Some(cfg) = custom.get(&provider_key) {
@@ -851,16 +869,68 @@ mod tests {
         assert_eq!(aria.protocol, "openai");
         assert_eq!(aria.default_model.as_deref(), Some("aria-coder-7b"));
 
-        let report = format_endpoint_status_report(
+        let report = format_endpoint_status_report_with_providers(
             "aria-coder-7b",
             "aria-dev",
             "http://127.0.0.1:11434",
             "read-only",
             dir.path(),
+            &providers,
             false,
         );
         assert!(report.contains("https://staging.arthera.xyz/v1"));
         assert!(report.contains("missing (ARIA_DEV_TEST_KEY_UNSET)"));
         assert!(report.contains("Aria Model Staging"));
+    }
+
+    #[test]
+    fn stream_cloud_chat_at_custom_endpoint_routes_to_base_url() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello Aria\"}}]}\n\ndata: [DONE]\n\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            req
+        });
+
+        let endpoint = CloudProvider::OpenAI.endpoint_with_base(
+            &format!("http://{addr}/v1"),
+            "aria-coder-7b",
+            "local",
+        );
+        let mut streamed = String::new();
+        let result = stream_cloud_chat_at_endpoint_cancelable(
+            CloudProvider::OpenAI,
+            &endpoint,
+            "local",
+            "aria-coder-7b",
+            "system",
+            "hi",
+            Duration::from_secs(5),
+            || false,
+            |d| streamed.push_str(d),
+        )
+        .unwrap();
+        let req = server.join().unwrap();
+        assert!(req.contains("POST /v1/chat/completions HTTP/1.1"));
+        assert!(req
+            .to_ascii_lowercase()
+            .contains("authorization: bearer local"));
+        assert!(req.contains("aria-coder-7b"));
+        assert_eq!(streamed, "Hello Aria");
+        assert_eq!(result, "Hello Aria");
     }
 }

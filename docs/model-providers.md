@@ -114,6 +114,39 @@ model_providers:
 `available=False` 时会给出具体缺哪个环境变量，以及你在
 `env_key_instructions` 里写的获取说明。
 
+## 原生 Rust CLI（`aria`）配置：`~/.aria-code/config.json`
+
+原生 Rust 二进制 `aria` 直接读取用户级 `~/.aria-code/config.json` 中的
+`model_providers`（**不读取项目目录内的 `.aria/config.json`**，防止不可信仓库重定向对话与密钥）：
+
+```json
+{
+  "model_providers": {
+    "aria-dev": {
+      "name": "Aria Model Staging",
+      "base_url": "https://staging.arthera.xyz/v1",
+      "protocol": "openai",
+      "api_key_env": "ARIA_API_KEY",
+      "default_model": "aria-coder-7b"
+    },
+    "vllm-local": {
+      "name": "Local vLLM",
+      "base_url": "http://127.0.0.1:8000/v1",
+      "protocol": "openai",
+      "default_model": "Qwen2.5-Coder-7B-Instruct"
+    }
+  }
+}
+```
+
+- 支持的 `protocol`：`openai`、`anthropic`、`gemini`、`ollama`。
+- 未设置 `api_key_env` 时以占位凭证 `"local"` 请求（兼容无鉴权本地服务）。
+- 交互会话内：
+  - `/model` 弹窗自动列出 **自定义 Provider** 分组；
+  - `/model aria-dev` 或 `/model aria-dev/aria-coder-7b` 直接切换并路由真实对话/工具调用；
+  - `/status` 显示当前模型、实际生效的 `Base URL`、协议、API Key 状态（永不回显密钥值）以及已配置的 `model_providers`。
+- `--local` 模式下严格隔离，忽略自定义 `model_providers`，仅允许本地 Ollama。
+
 ## 原生运行时（Rust/Go）
 
 原生运行时支持 Google（Gemini / Vertex AI），并提供 Ollama 本地快捷配置，
