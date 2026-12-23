@@ -18,6 +18,49 @@ pub enum MascotPose {
     Happy,
     Alert,
 }
+
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineImageProtocol {
+    None,
+    Kitty,
+    ITerm2,
+}
+
+const INLINE_MARK_DARK_PNG: &[u8] = include_bytes!("../../assets/aria-code-mark-dark.png");
+const INLINE_MARK_LIGHT_PNG: &[u8] = include_bytes!("../../assets/aria-code-mark-light.png");
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
 fn color(hex: &str) -> Option<Color> {
     let rgb = hex.strip_prefix('#')?;
     if rgb.len() != 6 || !rgb.is_ascii() {
@@ -155,12 +198,65 @@ impl Robot {
     /// (Kitty, Ghostty, WezTerm, or iTerm2) for the full 2B 32-QAM optical mark.
     #[allow(dead_code)]
     pub fn supports_inline_image() -> bool {
+        Self::inline_image_protocol() != InlineImageProtocol::None
+    }
+
+    /// Detects the inline image protocol supported by the current terminal.
+    #[allow(dead_code)]
+    pub fn inline_image_protocol() -> InlineImageProtocol {
         let term = std::env::var("TERM").unwrap_or_default();
         let prog = std::env::var("TERM_PROGRAM").unwrap_or_default();
-        std::env::var_os("KITTY_WINDOW_ID").is_some()
+        if std::env::var_os("KITTY_WINDOW_ID").is_some()
             || std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some()
             || term.contains("kitty")
-            || matches!(prog.as_str(), "iTerm.app" | "WezTerm" | "ghostty")
+            || matches!(prog.as_str(), "ghostty" | "WezTerm")
+        {
+            InlineImageProtocol::Kitty
+        } else if prog == "iTerm.app" {
+            InlineImageProtocol::ITerm2
+        } else {
+            InlineImageProtocol::None
+        }
+    }
+
+    /// Builds the terminal escape sequence that draws the transparent 2B 32-QAM
+    /// optical mark inline over a `cols x rows` cell box.
+    #[allow(dead_code)]
+    pub fn inline_image_escape(
+        theme: &str,
+        proto: InlineImageProtocol,
+        cols: u16,
+        rows: u16,
+    ) -> Option<String> {
+        let png: &[u8] = if theme == "light" {
+            INLINE_MARK_LIGHT_PNG
+        } else {
+            INLINE_MARK_DARK_PNG
+        };
+        let encoded = encode_base64(png);
+        match proto {
+            InlineImageProtocol::None => None,
+            InlineImageProtocol::ITerm2 => Some(format!(
+                "\x1b]1337;File=inline=1;width={cols};height={rows};preserveAspectRatio=1:{encoded}\x07"
+            )),
+            InlineImageProtocol::Kitty => {
+                // Kitty graphics protocol recommends <= 4096-byte base64 chunks.
+                let mut out = String::with_capacity(encoded.len() + 128);
+                let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(4096).collect();
+                for (i, chunk) in chunks.iter().enumerate() {
+                    let more = u8::from(i + 1 < chunks.len());
+                    let payload = std::str::from_utf8(chunk).ok()?;
+                    if i == 0 {
+                        out.push_str(&format!(
+                            "\x1b_Ga=T,f=100,c={cols},r={rows},q=2,m={more};{payload}\x1b\\"
+                        ));
+                    } else {
+                        out.push_str(&format!("\x1b_Gm={more};{payload}\x1b\\"));
+                    }
+                }
+                Some(out)
+            }
+        }
     }
 
     /// Three rows by nine columns (matching the compact welcome footprint):
@@ -279,6 +375,19 @@ mod tests {
                 "unexpected border in {rendered:?}"
             );
         }
+    }
+    #[test]
+    fn inline_image_encoder_supports_kitty_and_iterm2() {
+        assert_eq!(encode_base64(b"Aria"), "QXJpYQ==");
+        assert_eq!(&INLINE_MARK_DARK_PNG[..4], b"\x89PNG");
+        assert_eq!(&INLINE_MARK_LIGHT_PNG[..4], b"\x89PNG");
+        assert!(Robot::inline_image_escape("dark", InlineImageProtocol::None, 6, 3).is_none());
+        let kitty = Robot::inline_image_escape("dark", InlineImageProtocol::Kitty, 6, 3).unwrap();
+        assert!(kitty.starts_with("\x1b_Ga=T,f=100,c=6,r=3,q=2,m="));
+        assert!(kitty.contains("m=0;"));
+        let iterm = Robot::inline_image_escape("light", InlineImageProtocol::ITerm2, 6, 3).unwrap();
+        assert!(iterm.starts_with("\x1b]1337;File=inline=1;width=6;height=3;"));
+        assert!(iterm.ends_with('\x07'));
     }
     #[test]
     fn spans_keep_exact_glyphs_and_foreground_background() {
