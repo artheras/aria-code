@@ -16,6 +16,59 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+/// Calm single-line summary shown above the latest assistant reply after a
+/// turn finishes, matching Codex / Claude Code's collapsible thinking trace.
+fn thinking_summary_line(secs: u64, zh: bool, p: Palette) -> Line<'static> {
+    let text = if zh {
+        format!("∘ 思考用时 {secs}s · Ctrl+O")
+    } else {
+        format!("∘ Thought for {secs}s · Ctrl+O")
+    };
+    Line::styled(text, Style::new().fg(p.muted))
+}
+
+/// Fold verbose multi-line error output to a calm 3-line summary unless the
+/// user expanded details with Ctrl+O. Returns `(lines, has_folded_hint)`.
+fn format_error_summary(text: &str, expanded: bool, zh: bool) -> (Vec<String>, bool) {
+    let all: Vec<&str> = text.lines().collect();
+    if expanded || all.len() <= 3 {
+        return (all.into_iter().map(str::to_owned).collect(), false);
+    }
+    let non_empty: Vec<&str> = all
+        .iter()
+        .map(|l| l.trim_end())
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if non_empty.len() <= 3 {
+        return (non_empty.into_iter().map(str::to_owned).collect(), false);
+    }
+    let first = non_empty[0];
+    let cause = non_empty
+        .iter()
+        .skip(1)
+        .find(|line| {
+            let trimmed = line.trim();
+            !trimmed.starts_with("Traceback")
+                && (trimmed.contains("Error")
+                    || trimmed.contains("error:")
+                    || trimmed.contains("Exception")
+                    || trimmed.contains("Caused by")
+                    || trimmed.contains("failed")
+                    || trimmed.contains("timeout")
+                    || trimmed.contains("HTTP ")
+                    || trimmed.contains("Permission"))
+        })
+        .copied()
+        .unwrap_or(non_empty[1]);
+    let hidden = non_empty.len().saturating_sub(2);
+    let hint = if zh {
+        format!("… 已折叠 {hidden} 行 · Ctrl+O 查看完整日志")
+    } else {
+        format!("… +{hidden} more lines · Ctrl+O for full log")
+    };
+    (vec![first.to_owned(), cause.to_owned(), hint], true)
+}
+
 fn operation_target<'a>(target: &'a str, workspace: &str) -> std::borrow::Cow<'a, str> {
     let path = std::path::Path::new(target);
     if path.is_absolute() && !workspace.is_empty() {
@@ -336,6 +389,14 @@ pub fn draw(frame: &mut Frame, app: &App) {
         lines.extend(welcome_lines(app, p));
     }
     let (group_start, grouped) = inspection_groups(app);
+    let last_assistant_index =
+        if app.turn.is_none() && !app.details && app.elapsed.is_some_and(|d| d.as_secs() > 0) {
+            app.entries
+                .iter()
+                .rposition(|e| e.role == "assistant" && !e.text.trim().is_empty())
+        } else {
+            None
+        };
     for (index, entry) in app.entries.iter().enumerate() {
         if entry.text.trim().is_empty() || (entry.detail && !app.details) {
             continue;
@@ -464,10 +525,21 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 ));
             }
             if !action.error.is_empty() {
-                lines.push(Line::styled(
-                    format!("  └ {}", action.error),
-                    Style::new().fg(p.error),
-                ));
+                let (err_lines, folded) =
+                    format_error_summary(&action.error, app.details, app.zh());
+                let last_idx = err_lines.len().saturating_sub(1);
+                for (i, line) in err_lines.into_iter().enumerate() {
+                    let prefix = if i == 0 { "  └ " } else { "    " };
+                    let color = if folded && i == last_idx {
+                        p.muted
+                    } else {
+                        p.error
+                    };
+                    lines.push(Line::styled(
+                        format!("{prefix}{line}"),
+                        Style::new().fg(color),
+                    ));
+                }
             }
             if app.details {
                 lines.push(Line::styled(
@@ -506,11 +578,18 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 .collect()
         };
         match entry.role.as_str() {
-            "assistant" => lines.extend(hang::hang(
-                markdown::render(&entry.text, p, width.saturating_sub(hang::INDENT)),
-                mark::prefix_colored(None, p.assistant),
-                width,
-            )),
+            "assistant" => {
+                if last_assistant_index == Some(index) {
+                    if let Some(secs) = app.elapsed.map(|d| d.as_secs()) {
+                        lines.push(thinking_summary_line(secs, app.zh(), p));
+                    }
+                }
+                lines.extend(hang::hang(
+                    markdown::render(&entry.text, p, width.saturating_sub(hang::INDENT)),
+                    mark::prefix_colored(None, p.assistant),
+                    width,
+                ));
+            }
             "user" => lines.extend(hang::hang(
                 plain(&entry.text, Style::new()),
                 vec![
@@ -519,11 +598,27 @@ pub fn draw(frame: &mut Frame, app: &App) {
                 ],
                 width,
             )),
-            "error" => lines.extend(hang::hang(
-                plain(&entry.text, Style::new().fg(p.error)),
-                vec![Span::styled("✗", Style::new().fg(p.error)), Span::raw(" ")],
-                width,
-            )),
+            "error" => {
+                let (err_lines, folded) = format_error_summary(&entry.text, app.details, app.zh());
+                let last_idx = err_lines.len().saturating_sub(1);
+                let styled_lines: Vec<Line<'static>> = err_lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let color = if folded && i == last_idx {
+                            p.muted
+                        } else {
+                            p.error
+                        };
+                        Line::styled(s, Style::new().fg(color))
+                    })
+                    .collect();
+                lines.extend(hang::hang(
+                    styled_lines,
+                    vec![Span::styled("✗", Style::new().fg(p.error)), Span::raw(" ")],
+                    width,
+                ));
+            }
             "delivery" => lines.extend(delivery_lines(&entry.text, p)),
             _ => lines.extend(plain(&entry.text, Style::new())),
         }
@@ -2255,5 +2350,90 @@ mod tests {
             .map(|(x, y)| buffer[(x, y)].symbol().to_string())
             .collect();
         assert!(!text.contains("Show help"));
+    }
+
+    #[test]
+    fn thought_summary_line_formats_english_and_chinese() {
+        let p = super::super::theme::Palette::for_theme("dark");
+        let en = thinking_summary_line(4, false, p);
+        assert_eq!(en.to_string(), "∘ Thought for 4s · Ctrl+O");
+        let zh = thinking_summary_line(7, true, p);
+        assert_eq!(zh.to_string(), "∘ 思考用时 7s · Ctrl+O");
+    }
+
+    #[test]
+    fn format_error_summary_folds_long_errors_unless_expanded() {
+        let raw = "Command failed\nTraceback (most recent call last):\n  File \"a.py\", line 1\n  File \"b.py\", line 2\nPermissionError: denied";
+        let (folded, is_folded) = format_error_summary(raw, false, false);
+        assert!(is_folded);
+        assert_eq!(folded.len(), 3);
+        assert_eq!(folded[0], "Command failed");
+        assert_eq!(folded[1], "PermissionError: denied");
+        assert!(folded[2].contains("+3 more lines · Ctrl+O"));
+
+        let (folded_zh, is_folded_zh) = format_error_summary(raw, false, true);
+        assert!(is_folded_zh);
+        assert!(folded_zh[2].contains("已折叠 3 行 · Ctrl+O"));
+
+        let (full, is_full_folded) = format_error_summary(raw, true, false);
+        assert!(!is_full_folded);
+        assert_eq!(full.len(), 5);
+
+        let (short, is_short_folded) = format_error_summary("line1\nline2", false, false);
+        assert!(!is_short_folded);
+        assert_eq!(short, vec!["line1", "line2"]);
+    }
+
+    #[test]
+    fn completed_turn_shows_thought_summary_above_last_assistant_reply() {
+        use super::super::app::Entry;
+        let mut app = App {
+            ready: true,
+            elapsed: Some(std::time::Duration::from_secs(4)),
+            entries: vec![
+                Entry {
+                    role: "user".into(),
+                    text: "hi".into(),
+                    detail: false,
+                    action: None,
+                },
+                Entry {
+                    role: "assistant".into(),
+                    text: "Done.".into(),
+                    detail: false,
+                    action: None,
+                },
+            ]
+            .into(),
+            ..App::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(70, 20)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = (0..20)
+            .map(|y| {
+                (0..70)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let summary_pos = text
+            .find("Thought for 4s · Ctrl+O")
+            .expect("thought summary should be rendered");
+        let reply_pos = text
+            .find("Done.")
+            .expect("assistant reply should be rendered");
+        assert!(summary_pos < reply_pos);
+
+        // Expanded details view omits the collapsed summary.
+        app.details = true;
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let expanded: String = (0..20)
+            .flat_map(|y| (0..70).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol().to_string())
+            .collect();
+        assert!(!expanded.contains("Thought for 4s · Ctrl+O"));
     }
 }
