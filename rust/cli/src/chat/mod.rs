@@ -2251,7 +2251,7 @@ mod tests {
                 if strict && provider == "openai-compatible" {
                     assert!(error.contains("--local"));
                 } else {
-                    assert!(error.contains("Go-backed"));
+                    assert!(error.contains("aria exec"));
                 }
                 assert!(validate_native_model_provider(provider, strict).is_err());
             }

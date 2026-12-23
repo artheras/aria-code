@@ -162,6 +162,7 @@ def test_native_binary_finds_the_copy_in_a_platform_wheel(tmp_path, monkeypatch)
     binary.write_bytes(b"#!/bin/sh\n")
     monkeypatch.delenv("ARIA_NATIVE_BINARY", raising=False)
     monkeypatch.setattr(cli_main, "__file__", str(fake_module))
+    monkeypatch.setattr(cli_main.sys, "executable", str(tmp_path / "python"))
     monkeypatch.setattr(cli_main.shutil, "which", lambda name: None)
     binary.chmod(0o644)
     assert cli_main.find_native_binary() is None, "a copy that cannot run is not used"

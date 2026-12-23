@@ -5,7 +5,16 @@ edition.workspace = true
 rust-version = "1.88"
 license.workspace = true
 publish = false
-description = "Rust frontend for Aria Code with its provider and tool application runtime"
+default-run = "aria"
+description = "Rust CLI binary (`aria`) for Aria Code with its provider and tool runtime"
+
+[[bin]]
+name = "aria"
+path = "src/main.rs"
+
+[[bin]]
+name = "aria-native"
+path = "src/main.rs"
 
 [dependencies]
 aria-protocol = { path = "../protocol" }

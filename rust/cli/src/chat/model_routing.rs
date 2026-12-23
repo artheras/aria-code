@@ -70,7 +70,7 @@ pub(super) fn validate_native_model_provider(provider: &str, local: bool) -> Res
         "lmstudio" | "llamacpp" | "vllm" | "openai-compatible"
     ) {
         return Err(format!(
-            "{provider} is not supported by the native interactive terminal; use the Go-backed aria-native exec command with this provider's full model ID"
+            "{provider} is not supported by the native interactive terminal; use the aria exec command with this provider's full model ID"
         ));
     }
     if local {

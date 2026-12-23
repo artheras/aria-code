@@ -70,7 +70,7 @@ pub(crate) fn explicit_selection(
         }
     }
     if interactive && !provider.is_empty() && provider != "ollama" {
-        return Err(format!("{provider} is not supported by the native interactive terminal; use the Go-backed aria-native exec command with this provider's full model ID"));
+        return Err(format!("{provider} is not supported by the native interactive terminal; use the aria exec command with this provider's full model ID"));
     }
     Ok((provider, model.to_owned()))
 }
