@@ -68,9 +68,13 @@ pub fn engine_with_preference(
     if prefer_rust {
         let worker = Path::new(python);
         if worker.file_stem().is_some_and(|s| s == "aria-code-worker") {
-            return worker
+            let sibling = worker.parent().and_then(native_rust_in);
+            let internal = worker
                 .parent()
-                .and_then(native_rust_in)
+                .map(|p| p.join("_internal"))
+                .and_then(|d| native_rust_in(&d));
+            return sibling
+                .or(internal)
                 .unwrap_or_else(|| python.to_os_string());
         }
         if let Some(found) = launcher_dir.and_then(native_rust_in) {
