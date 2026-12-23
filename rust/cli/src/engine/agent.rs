@@ -1177,8 +1177,13 @@ fn run_messages_agent_with_history(
         .new_agent();
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
+    let mut repeat_guard = super::turn_recovery::RepeatCallGuard::new(2);
+    let max_rounds_clamped = max_rounds.clamp(1, 16);
+    let mut budget =
+        super::turn_recovery::TurnBudget::new(max_rounds_clamped * 2, timeout.as_secs().max(15));
+    let loop_started = std::time::Instant::now();
 
-    for _ in 0..max_rounds.clamp(1, 16) {
+    for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
         compact::compact_messages_if_needed(&mut messages, 24_000, 8);
         let payload = json!({
@@ -1238,6 +1243,25 @@ fn run_messages_agent_with_history(
             }
             aria_core::execution::ensure_running(should_cancel())?;
             return Ok(guard.finalize_turn(workspace, content));
+        }
+
+        if calls
+            .iter()
+            .any(|(_, c)| repeat_guard.record(&c.name, &c.arguments.to_string()))
+        {
+            messages.push(json!({
+                "role": "user",
+                "content": super::turn_recovery::REPEATED_TOOL_CALL_DIRECTIVE
+            }));
+            continue;
+        }
+        if let super::turn_recovery::BudgetStatus::Exhausted(reason) =
+            budget.tick_step(loop_started.elapsed().as_secs())
+        {
+            return Ok(guard.finalize_turn(
+                workspace,
+                format!("Stopped early because {reason}. Please review the progress so far and continue if needed."),
+            ));
         }
 
         let mut assistant_blocks = Vec::new();
@@ -1310,8 +1334,13 @@ fn run_gemini_agent_with_history(
         .new_agent();
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
+    let mut repeat_guard = super::turn_recovery::RepeatCallGuard::new(2);
+    let max_rounds_clamped = max_rounds.clamp(1, 16);
+    let mut budget =
+        super::turn_recovery::TurnBudget::new(max_rounds_clamped * 2, timeout.as_secs().max(15));
+    let loop_started = std::time::Instant::now();
 
-    for _ in 0..max_rounds.clamp(1, 16) {
+    for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
         let payload = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
@@ -1366,6 +1395,25 @@ fn run_gemini_agent_with_history(
             }
             aria_core::execution::ensure_running(should_cancel())?;
             return Ok(guard.finalize_turn(workspace, content));
+        }
+
+        if calls
+            .iter()
+            .any(|c| repeat_guard.record(&c.name, &c.arguments.to_string()))
+        {
+            contents.push(json!({
+                "role": "user",
+                "parts": [{ "text": super::turn_recovery::REPEATED_TOOL_CALL_DIRECTIVE }]
+            }));
+            continue;
+        }
+        if let super::turn_recovery::BudgetStatus::Exhausted(reason) =
+            budget.tick_step(loop_started.elapsed().as_secs())
+        {
+            return Ok(guard.finalize_turn(
+                workspace,
+                format!("Stopped early because {reason}. Please review the progress so far and continue if needed."),
+            ));
         }
 
         let mut model_parts = Vec::new();
@@ -1622,8 +1670,13 @@ fn run_cloud_agent_at_endpoint(
         .new_agent();
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
+    let mut repeat_guard = super::turn_recovery::RepeatCallGuard::new(2);
+    let max_rounds_clamped = max_rounds.clamp(1, 16);
+    let mut budget =
+        super::turn_recovery::TurnBudget::new(max_rounds_clamped * 2, timeout.as_secs().max(15));
+    let loop_started = std::time::Instant::now();
 
-    for _ in 0..max_rounds.clamp(1, 16) {
+    for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
         compact::compact_messages_if_needed(&mut messages, 24_000, 8);
         let mut payload = json!({
@@ -1689,6 +1742,25 @@ fn run_cloud_agent_at_endpoint(
             }
             aria_core::execution::ensure_running(should_cancel())?;
             return Ok(guard.finalize_turn(workspace, content));
+        }
+
+        if calls
+            .iter()
+            .any(|(_, c)| repeat_guard.record(&c.name, &c.arguments.to_string()))
+        {
+            messages.push(json!({
+                "role": "user",
+                "content": super::turn_recovery::REPEATED_TOOL_CALL_DIRECTIVE
+            }));
+            continue;
+        }
+        if let super::turn_recovery::BudgetStatus::Exhausted(reason) =
+            budget.tick_step(loop_started.elapsed().as_secs())
+        {
+            return Ok(guard.finalize_turn(
+                workspace,
+                format!("Stopped early because {reason}. Please review the progress so far and continue if needed."),
+            ));
         }
 
         messages.push(json!({
