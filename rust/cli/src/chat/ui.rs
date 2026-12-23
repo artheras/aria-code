@@ -364,7 +364,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .contains("has no usable credentials for the default Google model")
         {
             lines.push(Line::from(vec![
-                Span::styled("∘ ", Style::new().fg(p.muted)),
+                Span::styled("│ ", Style::new().fg(p.muted)),
                 Span::styled(
                     app.tr(
                         "No model configured · run /model or start with --local",
@@ -645,24 +645,38 @@ pub fn draw(frame: &mut Frame, app: &App) {
     } else {
         app.tr(" Enter send ", " Enter 发送 ")
     };
-    // Like Claude Code's composer: a rule above and below, no box. The same
-    // inner width as before (two padding columns each side), so wrapping and
-    // the cursor stay where the editor computes them. The label is shown only
-    // while queueing, when it says something.
+    // Codex-inspired subtle tinted composer band (no hard horizontal rules).
+    // Preserves the exact inner width so wrapping and cursor math stay unchanged.
+    let band_bg = if app.theme == "light" {
+        ratatui::style::Color::Rgb(239, 240, 242)
+    } else {
+        ratatui::style::Color::Rgb(24, 27, 33)
+    };
     let mut input = Block::new()
         .borders(Borders::TOP | Borders::BOTTOM)
         .padding(Padding::horizontal(2))
-        .border_style(Style::new().fg(p.muted));
+        .style(Style::new().bg(band_bg))
+        .border_style(Style::new().fg(band_bg).bg(band_bg));
     if busy {
-        input = input.title(Line::styled(label, Style::new().fg(p.accent)));
+        input = input.title(Line::styled(label, Style::new().fg(p.accent).bg(band_bg)));
     }
     if label.width() + hint.width() + 6 <= usize::from(parts[2].width) {
-        input = input.title(Line::styled(hint, Style::new().fg(p.muted)).right_aligned());
+        input =
+            input.title(Line::styled(hint, Style::new().fg(p.muted).bg(band_bg)).right_aligned());
     }
     let mut inside = input.inner(parts[2]);
     frame.render_widget(input, parts[2]);
+    let prompt_fg = if app.theme == "light" {
+        ratatui::style::Color::Rgb(20, 22, 26)
+    } else {
+        ratatui::style::Color::Rgb(245, 246, 248)
+    };
     frame.render_widget(
-        Paragraph::new("❯").style(Style::new().fg(if app.ready { p.accent } else { p.muted })),
+        Paragraph::new("›").style(
+            Style::new()
+                .fg(if app.ready { prompt_fg } else { p.muted })
+                .bg(band_bg),
+        ),
         Rect::new(inside.x, inside.y, 1, inside.height.min(1)),
     );
     inside.x += 2;
@@ -863,12 +877,31 @@ pub fn draw(frame: &mut Frame, app: &App) {
     } else {
         String::new()
     };
-    let full_hints = format!("{branch_suffix} · {details_hint}");
-    let short_hint = format!(" · {}", app.tr("F1 help", "F1 帮助"));
-    if used_cols + UnicodeWidthStr::width(full_hints.as_str()) <= max_cols {
-        status_line.push(Span::styled(full_hints, Style::new().fg(p.muted)));
-    } else if used_cols + UnicodeWidthStr::width(short_hint.as_str()) <= max_cols {
-        status_line.push(Span::styled(short_hint, Style::new().fg(p.muted)));
+    if !branch_suffix.is_empty()
+        && used_cols + UnicodeWidthStr::width(branch_suffix.as_str()) <= max_cols
+    {
+        status_line.push(Span::styled(
+            branch_suffix.clone(),
+            Style::new().fg(p.muted),
+        ));
+    }
+    let left_cols: usize = status_line
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    let right_full = details_hint;
+    let right_short = app.tr("F1 help", "F1 帮助");
+    let right_text = if left_cols + 2 + UnicodeWidthStr::width(right_full) <= max_cols {
+        Some(right_full)
+    } else if left_cols + 2 + UnicodeWidthStr::width(right_short) <= max_cols {
+        Some(right_short)
+    } else {
+        None
+    };
+    if let Some(rt) = right_text {
+        let gap = max_cols.saturating_sub(left_cols + UnicodeWidthStr::width(rt));
+        status_line.push(Span::raw(" ".repeat(gap)));
+        status_line.push(Span::styled(rt, Style::new().fg(p.muted)));
     }
     frame.render_widget(Paragraph::new(Line::from(status_line)), parts[3]);
     if app.help {
@@ -1951,8 +1984,8 @@ mod tests {
             assert_eq!(empty_cursor.x, 4);
             assert_eq!(empty_cursor.y, height - 3);
             let buffer = terminal.backend().buffer();
-            // A rule above and below the composer, the prompt two columns in.
-            assert_eq!(buffer[(2, height - 3)].symbol(), "❯");
+            // Tinted composer band with the prompt two columns in.
+            assert_eq!(buffer[(2, height - 3)].symbol(), "›");
             assert_eq!(buffer[(0, height - 2)].symbol(), "─");
             app.editor.insert("你好👩‍💻");
             terminal.draw(|f| draw(f, &app)).unwrap();
@@ -2253,7 +2286,7 @@ mod tests {
             .expect("second row");
         let input = rows
             .iter()
-            .rposition(|r| r.trim_end().ends_with("❯ /"))
+            .rposition(|r| r.trim_end().ends_with("› /"))
             .expect("the composer with the typed slash");
         assert!(
             help < model && model < input,
