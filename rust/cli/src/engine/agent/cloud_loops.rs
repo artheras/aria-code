@@ -29,6 +29,97 @@ fn cloud_io_error(cancelled: bool, context: &str, error: impl std::fmt::Display)
     }
 }
 
+/// Compact older Gemini `contents` entries when estimated token usage exceeds
+/// `max_tokens`, always cutting at a plain `user` text turn so `functionCall` /
+/// `functionResponse` pairs are never orphaned.
+fn compact_gemini_contents_if_needed(
+    contents: &mut Vec<Value>,
+    max_tokens: usize,
+    keep_recent: usize,
+) -> bool {
+    let est_tokens: usize = contents.iter().map(|m| m.to_string().len() / 4).sum();
+    if est_tokens <= max_tokens || contents.len() <= keep_recent {
+        return false;
+    }
+    let min_keep_start = contents.len().saturating_sub(keep_recent);
+    let mut cut = min_keep_start;
+    while cut < contents.len() {
+        let entry = &contents[cut];
+        let is_user = entry["role"].as_str() == Some("user");
+        let is_fn_response = entry["parts"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().any(|p| p.get("functionResponse").is_some()));
+        if is_user && !is_fn_response {
+            break;
+        }
+        cut += 1;
+    }
+    if cut == 0 || cut >= contents.len() {
+        return false;
+    }
+    let dropped: Vec<Value> = contents.drain(0..cut).collect();
+    let mut notes = Vec::new();
+    for entry in &dropped {
+        let role = entry["role"].as_str().unwrap_or("user");
+        if let Some(parts) = entry["parts"].as_array() {
+            for p in parts {
+                if let Some(text) = p["text"].as_str() {
+                    let first = text.lines().next().unwrap_or("").trim();
+                    if !first.is_empty() {
+                        let clipped: String = first.chars().take(80).collect();
+                        notes.push(format!("- {role}: {clipped}"));
+                    }
+                }
+            }
+        }
+    }
+    let summary = format!(
+        "[Earlier conversation compacted: {} turn(s) summarized]\n{}",
+        dropped.len(),
+        notes
+            .iter()
+            .take(12)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    contents.insert(0, json!({ "role": "user", "parts": [{ "text": summary }] }));
+    true
+}
+
+#[cfg(test)]
+mod gemini_compact_tests {
+    use super::*;
+
+    #[test]
+    fn compacts_long_gemini_history_without_splitting_function_pairs() {
+        let big = "a".repeat(2000);
+        let mut contents = vec![
+            json!({"role": "user", "parts": [{"text": format!("old question {big}")}]}),
+            json!({"role": "model", "parts": [{"text": format!("old answer {big}")}]}),
+            json!({"role": "model", "parts": [{"functionCall": {"name": "read_file", "args": {"path": "a.rs"}}}]}),
+            json!({"role": "user", "parts": [{"functionResponse": {"name": "read_file", "response": {"result": "ok"}}}]}),
+            json!({"role": "user", "parts": [{"text": "recent question"}]}),
+            json!({"role": "model", "parts": [{"text": "recent answer"}]}),
+        ];
+        assert!(compact_gemini_contents_if_needed(&mut contents, 200, 4));
+        let summary = contents[0]["parts"][0]["text"].as_str().unwrap();
+        assert!(summary.contains("Earlier conversation compacted"));
+        // The functionResponse pair must never sit at index 1 without its matching functionCall.
+        assert!(
+            contents.iter().all(|c| {
+                c["parts"]
+                    .as_array()
+                    .is_none_or(|ps| ps.iter().all(|p| p.get("functionResponse").is_none()))
+            }) || contents.iter().any(|c| {
+                c["parts"]
+                    .as_array()
+                    .is_some_and(|ps| ps.iter().any(|p| p.get("functionCall").is_some()))
+            })
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_messages_agent_with_history(
     endpoint_url: &str,
@@ -229,6 +320,7 @@ pub(super) fn run_gemini_agent_with_history(
 
     for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
+        compact_gemini_contents_if_needed(&mut contents, 24_000, 8);
         let payload = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents,
