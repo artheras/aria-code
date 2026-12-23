@@ -13,8 +13,8 @@
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Context-Hygiene Proxy &amp; Session Handoff — Aria Code</title>
-  <meta name="description" content="Prevent context rot in terminal and IDE coding agents using aria-native proxy and cross-platform session handoff (aria-native handoff / MCP).">
-  <meta name="keywords" content="context rot proxy, AI context compression, AI session handoff, aria-native proxy, MCP handoff">
+  <meta name="description" content="Prevent context rot in terminal and IDE coding agents using aria proxy and cross-platform session handoff (aria handoff / MCP).">
+  <meta name="keywords" content="context rot proxy, AI context compression, AI session handoff, aria proxy, MCP handoff">
   <link rel="canonical" href="https://docs.arthera.xyz/context-hygiene.html">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Context-Hygiene Proxy &amp; Cross-Platform Handoff — Aria Code">
@@ -70,14 +70,14 @@
     <nav class="breadcrumb" aria-label="Breadcrumb"><a href="./">Docs</a><span aria-hidden="true">/</span><span aria-current="page">Context Hygiene</span></nav>
     <div class="eyebrow"><span class="eyebrow-dot"></span>Context Hygiene</div>
     <h1>Context-Hygiene Proxy &amp; Cross-Platform Handoff</h1>
-    <p>Long-running coding sessions accumulate stale file reads, repeated tool outputs, and conflicting instructions—causing <strong>context rot</strong>. Aria Code's Rust binary (<code>aria-native</code>) solves this for any OpenAI- or Anthropic-compatible client.</p>
+    <p>Long-running coding sessions accumulate stale file reads, repeated tool outputs, and conflicting instructions—causing <strong>context rot</strong>. Aria Code's Rust binary (<code>aria</code>) solves this for any OpenAI- or Anthropic-compatible client.</p>
     <h2>1. Transparent Proxy for Terminal &amp; IDE Agents</h2>
-    <pre><code>aria-native proxy --listen 127.0.0.1:8787 --max-tokens 60000 --keep-recent 6</code></pre>
+    <pre><code>aria proxy --listen 127.0.0.1:8787 --max-tokens 60000 --keep-recent 6</code></pre>
     <p>Point <code>ANTHROPIC_BASE_URL</code> or <code>OPENAI_BASE_URL</code> at the local proxy to deduplicate repeated file reads and compact stale turns before tokens hit the upstream model.</p>
     <h2>2. Clean Session Handoff Across Agents</h2>
-    <pre><code>aria-native handoff save --goal "Fix auth PKCE" --platform terminal --decision "Use S256" --next "Run cargo test"
-aria-native handoff load --json</code></pre>
-    <p>Or expose <code>save_context_handoff</code> and <code>get_clean_handoff</code> directly over MCP via <code>aria-native mcp-serve --allow-write</code>.</p>
+    <pre><code>aria handoff save --goal "Fix auth PKCE" --platform terminal --decision "Use S256" --next "Run cargo test"
+aria handoff load --json</code></pre>
+    <p>Or expose <code>save_context_handoff</code> and <code>get_clean_handoff</code> directly over MCP via <code>aria mcp-serve --allow-write</code>.</p>
     <p><a class="callout-link" href="https://github.com/artheras/aria-code/blob/main/docs/context-hygiene.md">Read the full Context Hygiene guide on GitHub &rarr;</a></p>
   </main>
     <aside class="docs-toc" aria-label="On this page"></aside>

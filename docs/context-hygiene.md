@@ -1,12 +1,12 @@
 # Cross-Platform Context Hygiene & Anti-Context-Rot Guide
 
-`aria-code` ships a standalone **Context Hygiene Engine** in `aria-native` so both `aria-code` users and users of **Claude Code, Cursor, Windsurf, Cline, Roo Code, Continue, Cherry Studio, or custom OpenAI/Anthropic clients** can stop AI models from degrading in long conversations ("context rot").
+`aria-code` ships a standalone **Context Hygiene Engine** in `aria` so both `aria-code` users and users of **Claude Code, Cursor, Windsurf, Cline, Roo Code, Continue, Cherry Studio, or custom OpenAI/Anthropic clients** can stop AI models from degrading in long conversations ("context rot").
 
 ---
 
-## 1. Local Transparent Proxy (`aria-native proxy`)
+## 1. Local Transparent Proxy (`aria proxy`)
 
-Point any OpenAI- or Anthropic-compatible client at `aria-native proxy`. Before forwarding requests upstream, the proxy:
+Point any OpenAI- or Anthropic-compatible client at `aria proxy`. Before forwarding requests upstream, the proxy:
 
 - **Evicts stale tool results**: Earlier `read_file` / `Read` outputs superseded by later edits or re-reads, and duplicate `run_command` / `Bash` / `search_code` / `Grep` logs, are collapsed into 1-line pointers while keeping the latest ground-truth output intact.
 - **Compacts bloated middle turns safely**: When estimated tokens exceed `--max-tokens` (default `24000`), older middle turns are summarized with a preserved `[Working Set]` (edited files and latest error snippets) without ever splitting `tool_calls`/`tool` or `tool_use`/`tool_result` pairs.
@@ -16,7 +16,7 @@ Point any OpenAI- or Anthropic-compatible client at `aria-native proxy`. Before 
 
 ```bash
 # For OpenAI-compatible clients (Cline, Roo Code, Continue, Cherry Studio, etc.)
-aria-native proxy \
+aria proxy \
   --listen 127.0.0.1:8787 \
   --upstream https://api.openai.com/v1 \
   --max-tokens 24000 \
@@ -25,7 +25,7 @@ aria-native proxy \
 
 ```bash
 # For Claude Code / Anthropic SDK clients
-aria-native proxy \
+aria proxy \
   --listen 127.0.0.1:8787 \
   --upstream https://api.anthropic.com/v1
 
@@ -41,9 +41,9 @@ curl http://127.0.0.1:8787/health
 
 ---
 
-## 2. Clean-Slate Cross-Platform Handoff via MCP (`aria-native mcp-serve`)
+## 2. Clean-Slate Cross-Platform Handoff via MCP (`aria mcp-serve`)
 
-When a long chat session accumulates too much noise—or when you want to move mid-task from **Cursor → Claude Code** or **Claude Code → `aria-code`**—use `aria-native mcp-serve` to anchor your working state into `.aria/handoffs/latest.json` and resume in a fresh turn-1 context window.
+When a long chat session accumulates too much noise—or when you want to move mid-task from **Cursor → Claude Code** or **Claude Code → `aria-code`**—use `aria mcp-serve` to anchor your working state into `.aria/handoffs/latest.json` and resume in a fresh turn-1 context window.
 
 ### Configure in Cursor / Claude Code / Antigravity
 
@@ -51,7 +51,7 @@ When a long chat session accumulates too much noise—or when you want to move m
 {
   "mcpServers": {
     "aria-context": {
-      "command": "aria-native",
+      "command": "aria",
       "args": ["mcp-serve", "--allow-write"]
     }
   }
@@ -68,7 +68,7 @@ When a long chat session accumulates too much noise—or when you want to move m
 
 ## 3. Multi-User HTTP MCP + OAuth 2.1 (PKCE) Gateway
 
-When exposing `aria-native mcp-serve --http 127.0.0.1:8790` to external web clients (e.g., ChatGPT / Claude Web connectors) with `ARIA_MCP_BEARER_TOKEN` set, the HTTP server also exposes OAuth 2.1 (`S256` PKCE) endpoints:
+When exposing `aria mcp-serve --http 127.0.0.1:8790` to external web clients (e.g., ChatGPT / Claude Web connectors) with `ARIA_MCP_BEARER_TOKEN` set, the HTTP server also exposes OAuth 2.1 (`S256` PKCE) endpoints:
 
 - `GET /.well-known/oauth-authorization-server`
 - `GET|POST /oauth/authorize` (`code_challenge_method=S256`)
@@ -76,16 +76,16 @@ When exposing `aria-native mcp-serve --http 127.0.0.1:8790` to external web clie
 
 ---
 
-## 4. Terminal CLI Handoff (`aria-native handoff`)
+## 4. Terminal CLI Handoff (`aria handoff`)
 
 For web chat clients without MCP (e.g., ChatGPT Web, Claude Web, Gemini Web), export or reload clean-slate handoffs directly from the terminal:
 
 ```bash
 # Save current goal, decisions, and live git state
-aria-native handoff save --goal "Finish OAuth PKCE" --platform claude-web --decision "Use S256"
+aria handoff save --goal "Finish OAuth PKCE" --platform claude-web --decision "Use S256"
 
 # Print high-signal Markdown prompt (pipe to clipboard)
-aria-native handoff load | pbcopy
+aria handoff load | pbcopy
 ```
 
 

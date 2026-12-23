@@ -73,7 +73,7 @@
     <p>Run <code>/review</code> interactively in the terminal or gate pull requests in CI with deterministic severity thresholds:</p>
     <pre><code>aria-code review --base main --fail-on P1
 # Zero-LLM deterministic Rust security &amp; hygiene review:
-aria-native review --base main --json --fail-on P1</code></pre>
+aria review --base main --json --fail-on P1</code></pre>
     <ul>
       <li><strong>P0 / P1 Blocking Findings</strong>: Security boundaries, data loss, race conditions, and broken invariants with exact file and line numbers.</li>
       <li><strong>P2 / P3 Improvements</strong>: Maintainability, missing edge-case tests, and clarity notes without noisy false-positive blockers.</li>

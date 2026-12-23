@@ -409,3 +409,71 @@ fn cancellation_after_last_tool_wins_over_round_exhaustion() {
         assert_eq!(fixture.finish().len(), 1);
     }
 }
+
+fn single_list_reply(provider: CloudProvider, id: &str) -> Value {
+    let args = json!({"path": "."});
+    match provider {
+        CloudProvider::Anthropic => json!({
+            "content": [{"type": "tool_use", "id": id, "name": "list_files", "input": args}]
+        }),
+        CloudProvider::Gemini => json!({
+            "candidates": [{"content": {"parts": [{"functionCall": {"name": "list_files", "args": args}}]}}]
+        }),
+        _ => json!({
+            "choices": [{"message": {"content": "", "tool_calls": [{
+                "id": id,
+                "type": "function",
+                "function": {"name": "list_files", "arguments": args.to_string()}
+            }]}}]
+        }),
+    }
+}
+
+#[test]
+fn repeat_call_guard_breaks_loop_without_orphan_tool_calls_on_all_cloud_protocols() {
+    for provider in PROVIDERS {
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new(
+            provider,
+            vec![
+                Some(single_list_reply(provider, "call-1")),
+                Some(single_list_reply(provider, "call-2")),
+                Some(single_list_reply(provider, "call-3")),
+                Some(final_reply(provider)),
+            ],
+            || {},
+        );
+        let token = CancellationToken::default();
+        let mut tool_calls = 0;
+        let result = run_cloud_agent_at_endpoint(
+            provider,
+            &fixture.endpoint,
+            "fixture-key",
+            "fixture",
+            dir.path(),
+            &[],
+            "Inspect files",
+            false,
+            5,
+            Duration::from_secs(5),
+            &|| token.is_cancelled(),
+            &mut |_, _| {},
+            &mut |_, _, _| tool_calls += 1,
+        );
+        assert_eq!(result.unwrap(), "done");
+        // With RepeatCallGuard::new(2), the third identical list_files call is intercepted.
+        assert_eq!(tool_calls, 2);
+        let records = fixture.finish();
+        assert_eq!(records.len(), 4);
+        let last_body = records[3].body.to_string();
+        assert!(
+            last_body.contains(super::super::turn_recovery::REPEATED_TOOL_CALL_DIRECTIVE),
+            "expected repeat directive for {provider:?}: {last_body}"
+        );
+        // The intercepted call id must never appear as an orphaned tool call in the next request.
+        assert!(
+            !last_body.contains("call-3"),
+            "found orphaned call-3 for {provider:?}: {last_body}"
+        );
+    }
+}

@@ -13,8 +13,8 @@
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Native Rust MCP Server &amp; SKILL.md Ecosystem — Aria Code</title>
-  <meta name="description" content="Run aria-native mcp-serve to expose sandboxed workspace search, symbol index, execution proofs, read-only SQL, and SKILL.md workflows over MCP stdio/HTTP.">
-  <meta name="keywords" content="Rust MCP server, aria-native mcp-serve, SKILL.md, Model Context Protocol, workspace tools MCP, execution proof MCP">
+  <meta name="description" content="Run aria mcp-serve to expose sandboxed workspace search, symbol index, execution proofs, read-only SQL, and SKILL.md workflows over MCP stdio/HTTP.">
+  <meta name="keywords" content="Rust MCP server, aria mcp-serve, SKILL.md, Model Context Protocol, workspace tools MCP, execution proof MCP">
   <link rel="canonical" href="https://docs.arthera.xyz/mcp-server.html">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Native Rust MCP Server &amp; SKILL.md — Aria Code">
@@ -70,10 +70,10 @@
     <nav class="breadcrumb" aria-label="Breadcrumb"><a href="./">Docs</a><span aria-hidden="true">/</span><span aria-current="page">MCP Server</span></nav>
     <div class="eyebrow"><span class="eyebrow-dot"></span>MCP Server</div>
     <h1>Native Rust MCP Server &amp; <code>SKILL.md</code> Ecosystem</h1>
-    <p><code>aria-native mcp-serve</code> exposes Aria Code's sandboxed workspace tools to any MCP-compatible terminal or IDE host—with zero Python startup overhead.</p>
-    <pre><code>aria-native -C /path/to/repo mcp-serve
+    <p><code>aria mcp-serve</code> exposes Aria Code's sandboxed workspace tools to any MCP-compatible terminal or IDE host—with zero Python startup overhead.</p>
+    <pre><code>aria -C /path/to/repo mcp-serve
 # Enable write tools / HTTP transport + OAuth PKCE:
-aria-native -C /path/to/repo mcp-serve --allow-write --http 127.0.0.1:8090</code></pre>
+aria -C /path/to/repo mcp-serve --allow-write --http 127.0.0.1:8090</code></pre>
     <ul>
       <li><strong>Workspace &amp; Git Tools</strong>: <code>read_file</code>, <code>list_files</code>, <code>glob</code>, <code>search_code</code>, <code>find_symbol</code>, <code>repo_map</code>, <code>git_status</code>, <code>git_diff</code>, <code>git_log</code>.</li>
       <li><strong>Verification &amp; Hygiene</strong>: <code>verify_workspace</code>, <code>verify_proof</code>, <code>save_context_handoff</code>, <code>get_clean_handoff</code>.</li>
