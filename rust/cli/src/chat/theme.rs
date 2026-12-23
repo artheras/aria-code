@@ -10,6 +10,7 @@ pub struct Palette {
     pub error: Color,
     pub warn: Color,
     pub code_bg: Color,
+    pub user_bg: Color,
     pub selection_fg: Color,
 }
 
@@ -57,6 +58,7 @@ impl Palette {
                 error: Color::Rgb(177, 38, 38),
                 warn: Color::Rgb(140, 84, 0),
                 code_bg: Color::Rgb(242, 242, 242),
+                user_bg: Color::Rgb(241, 242, 244),
                 selection_fg: Color::White,
             }
         } else {
@@ -68,6 +70,7 @@ impl Palette {
                 error: Color::Rgb(240, 115, 115),
                 warn: Color::Rgb(240, 186, 84),
                 code_bg: Color::Rgb(32, 32, 32),
+                user_bg: Color::Rgb(34, 37, 43),
                 selection_fg: Color::Black,
             }
         }

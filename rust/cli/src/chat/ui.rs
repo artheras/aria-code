@@ -69,6 +69,46 @@ fn format_error_summary(text: &str, expanded: bool, zh: bool) -> (Vec<String>, b
     (vec![first.to_owned(), cause.to_owned(), hint], true)
 }
 
+/// Render a sent user message as a sleek full-width soft-tinted band
+/// (Claude Code style), keeping multi-line wrapping hanging under `› `.
+fn user_band(text: &str, width: u16, p: Palette) -> Vec<Line<'static>> {
+    let raw: Vec<Line<'static>> = text
+        .lines()
+        .map(|s| Line::styled(s.to_owned(), Style::new()))
+        .collect();
+    let wrapped = hang::hang(
+        raw,
+        vec![
+            Span::styled("›", Style::new().fg(p.accent).add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
+        ],
+        width,
+    );
+    let target_w = usize::from(width);
+    wrapped
+        .into_iter()
+        .map(|line| {
+            let used: usize = line
+                .spans
+                .iter()
+                .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+                .sum();
+            let mut spans: Vec<Span<'static>> = line
+                .spans
+                .into_iter()
+                .map(|s| Span::styled(s.content, s.style.bg(p.user_bg)))
+                .collect();
+            if target_w > used {
+                spans.push(Span::styled(
+                    " ".repeat(target_w - used),
+                    Style::new().bg(p.user_bg),
+                ));
+            }
+            Line::from(spans).style(Style::new().bg(p.user_bg))
+        })
+        .collect()
+}
+
 fn operation_target<'a>(target: &'a str, workspace: &str) -> std::borrow::Cow<'a, str> {
     let path = std::path::Path::new(target);
     if path.is_absolute() && !workspace.is_empty() {
@@ -590,14 +630,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
                     width,
                 ));
             }
-            "user" => lines.extend(hang::hang(
-                plain(&entry.text, Style::new()),
-                vec![
-                    Span::styled("›", Style::new().fg(p.accent).add_modifier(Modifier::BOLD)),
-                    Span::raw(" "),
-                ],
-                width,
-            )),
+            "user" => lines.extend(user_band(&entry.text, width, p)),
             "error" => {
                 let (err_lines, folded) = format_error_summary(&entry.text, app.details, app.zh());
                 let last_idx = err_lines.len().saturating_sub(1);
@@ -748,11 +781,22 @@ pub fn draw(frame: &mut Frame, app: &App) {
     inside.x += 2;
     inside.width = inside.width.saturating_sub(2);
     let first = usize::from(cursor.0).saturating_sub(inside.height.saturating_sub(1) as usize);
+    let last_was_error = app
+        .entries
+        .iter()
+        .rev()
+        .find(|e| !e.detail && !e.text.trim().is_empty())
+        .is_some_and(|e| e.role == "error");
     if app.editor.is_empty() {
         let placeholder: &str = if busy {
             app.tr(
                 "Type your next message — Enter queues it…",
                 "可以先写下一条消息，Enter 排队…",
+            )
+        } else if last_was_error {
+            app.tr(
+                "Once fixed, resend your message · or /model to switch",
+                "修复后可重新发送，或输入 /model 切换模型",
             )
         } else {
             &example_prompt(app)
@@ -957,17 +1001,40 @@ pub fn draw(frame: &mut Frame, app: &App) {
         .sum();
     let right_full = details_hint;
     let right_short = app.tr("F1 help", "F1 帮助");
-    let right_text = if left_cols + 2 + UnicodeWidthStr::width(right_full) <= max_cols {
-        Some(right_full)
-    } else if left_cols + 2 + UnicodeWidthStr::width(right_short) <= max_cols {
-        Some(right_short)
+    let warn_count = app.service_notices.len();
+    let warn_badge = if warn_count > 0 {
+        if app.zh() {
+            format!("△ {warn_count} 提醒 · ")
+        } else if warn_count == 1 {
+            "△ 1 warning · ".to_owned()
+        } else {
+            format!("△ {warn_count} warnings · ")
+        }
     } else {
-        None
+        String::new()
     };
-    if let Some(rt) = right_text {
-        let gap = max_cols.saturating_sub(left_cols + UnicodeWidthStr::width(rt));
+    let right_full_len =
+        UnicodeWidthStr::width(warn_badge.as_str()) + UnicodeWidthStr::width(right_full);
+    let right_short_len =
+        UnicodeWidthStr::width(warn_badge.as_str()) + UnicodeWidthStr::width(right_short);
+    if left_cols + 2 + right_full_len <= max_cols {
+        let gap = max_cols.saturating_sub(left_cols + right_full_len);
         status_line.push(Span::raw(" ".repeat(gap)));
-        status_line.push(Span::styled(rt, Style::new().fg(p.muted)));
+        if !warn_badge.is_empty() {
+            status_line.push(Span::styled(warn_badge, Style::new().fg(p.warn)));
+        }
+        status_line.push(Span::styled(right_full, Style::new().fg(p.muted)));
+    } else if left_cols + 2 + right_short_len <= max_cols {
+        let gap = max_cols.saturating_sub(left_cols + right_short_len);
+        status_line.push(Span::raw(" ".repeat(gap)));
+        if !warn_badge.is_empty() {
+            status_line.push(Span::styled(warn_badge, Style::new().fg(p.warn)));
+        }
+        status_line.push(Span::styled(right_short, Style::new().fg(p.muted)));
+    } else if left_cols + 2 + UnicodeWidthStr::width(right_short) <= max_cols {
+        let gap = max_cols.saturating_sub(left_cols + UnicodeWidthStr::width(right_short));
+        status_line.push(Span::raw(" ".repeat(gap)));
+        status_line.push(Span::styled(right_short, Style::new().fg(p.muted)));
     }
     frame.render_widget(Paragraph::new(Line::from(status_line)), parts[3]);
     if app.help {
@@ -2435,5 +2502,51 @@ mod tests {
             .map(|(x, y)| buffer[(x, y)].symbol().to_string())
             .collect();
         assert!(!expanded.contains("Thought for 4s · Ctrl+O"));
+    }
+
+    #[test]
+    fn user_band_fills_full_width_with_theme_background() {
+        let p = super::super::theme::Palette::for_theme("dark");
+        let lines = user_band("你好", 40, p);
+        assert_eq!(lines.len(), 1);
+        let width: usize = lines[0]
+            .spans
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        assert_eq!(width, 40);
+        assert_eq!(lines[0].style.bg, Some(p.user_bg));
+        assert!(lines[0].spans.iter().all(|s| s.style.bg == Some(p.user_bg)));
+    }
+
+    #[test]
+    fn composer_shows_recovery_placeholder_after_error_and_status_shows_warning_count() {
+        use super::super::app::Entry;
+        let app = App {
+            ready: true,
+            status: "Ready".into(),
+            service_notices: vec!["notice 1".into(), "notice 2".into()],
+            entries: vec![Entry {
+                role: "error".into(),
+                text: "429 rate limited".into(),
+                detail: false,
+                action: None,
+            }]
+            .into(),
+            ..App::default()
+        };
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text: String = (0..20)
+            .map(|y| {
+                (0..100)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Once fixed, resend your message"));
+        assert!(text.contains("△ 2 warnings"));
     }
 }
