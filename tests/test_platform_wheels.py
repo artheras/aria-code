@@ -67,13 +67,13 @@ def release_archives(tmp: Path) -> Path:
             "aria-code-bin/aria-code-bin": native,
             "aria-code-bin/aria-code-worker": b"frozen python",
             "aria-code-bin/aria-runtime": runtime,
-            "aria-code-bin/_internal/aria-native": native,
+            "aria-code-bin/_internal/aria": native,
             "aria-code-bin/_internal/aria-quant": quant,
         })
     with zipfile.ZipFile(archives / "aria-code-windows-x64.zip", "w") as z:
         z.writestr("aria-code-bin/aria-code-bin.exe", b"MZ frontend")
         z.writestr("aria-code-bin/aria-runtime.exe", b"MZ engine")
-        z.writestr("aria-code-bin/_internal/aria-native.exe", b"MZ frontend")
+        z.writestr("aria-code-bin/_internal/aria.exe", b"MZ frontend")
         z.writestr("aria-code-bin/_internal/aria-quant.exe", b"MZ quant")
     # The MCP server archives are not wheels' business.
     tar_archive(archives / "aria-code-mcp-linux-x64.tar.gz", {"aria-code-mcp-bin/aria-code-mcp-bin": b"x"})
@@ -96,7 +96,7 @@ def test_platform_wheels_carry_all_three_binaries_with_honest_tags(tmp_path):
         with zipfile.ZipFile(wheel) as z:
             names = z.namelist()
             assert not any("worker" in n for n in names), "the frozen Python worker stays out of the wheel"
-            for binary in ("aria-native", "aria-quant"):
+            for binary in ("aria", "aria-quant"):
                 n = f"aria_code/_bin/{binary}{suffix}"
                 assert (z.getinfo(n).external_attr >> 16) & 0o111, "pip keeps the executable bit from the zip mode"
             meta = z.read("aria_code-1.2.3.dist-info/WHEEL").decode()
@@ -120,10 +120,10 @@ def test_nothing_is_written_when_a_platform_is_missing_or_wrong(tmp_path):
         platform_wheels.build(pure_wheel(tmp_path), archives, tmp_path / "out")
     assert not (tmp_path / "out").exists()
     tar_archive(archives / "aria-code-macos-x64.tar.gz", {"aria-code-bin/_internal/aria-quant": macho(11, 0)})
-    with pytest.raises(ValueError, match="no aria-native"):
+    with pytest.raises(ValueError, match="no aria"):
         platform_wheels.build(pure_wheel(tmp_path), archives, tmp_path / "out")
     native_files = {
-        "aria-code-bin/_internal/aria-native": macho(12, 0),
+        "aria-code-bin/_internal/aria": macho(12, 0),
     }
     tar_archive(archives / "aria-code-macos-x64.tar.gz", native_files)
     with pytest.raises(ValueError, match="no aria-quant"):

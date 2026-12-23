@@ -246,6 +246,11 @@ for i in "${!BIN_PATHS[@]}"; do
       --entitlements "$ENTITLEMENTS" "$d/aria-code-worker"
     codesign --verify --strict --verbose=2 "$d/aria-code-worker"
   fi
+  if [[ -f "$d/aria" ]]; then
+    codesign_retry --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
+      --entitlements "$ENTITLEMENTS" "$d/aria"
+    codesign --verify --strict --verbose=2 "$d/aria"
+  fi
   if [[ -f "$d/aria-native" ]]; then
     codesign_retry --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
       --entitlements "$ENTITLEMENTS" "$d/aria-native"

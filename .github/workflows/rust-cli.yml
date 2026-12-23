@@ -93,7 +93,7 @@ jobs:
     env:
       ARIA_OFFLINE: '1'
       PYTHONPATH: ${{ github.workspace }}/src
-      ARIA_NATIVE_BINARY: ${{ github.workspace }}/rust/target/release/aria-native${{ matrix.exe }}
+      ARIA_NATIVE_BINARY: ${{ github.workspace }}/rust/target/release/aria${{ matrix.exe }}
       ARIA_QUANT_BINARY: ${{ github.workspace }}/rust/target/release/aria-quant${{ matrix.exe }}
     defaults:
       run:
@@ -144,7 +144,7 @@ jobs:
         with:
           name: aria-native-prototype-${{ matrix.os }}
           path: |
-            rust/target/release/aria-native${{ matrix.exe }}
+            rust/target/release/aria${{ matrix.exe }}
             rust/target/release/aria-quant${{ matrix.exe }}
             rust/target/benchmark.json
             rust/target/quant-kernel-benchmark.json

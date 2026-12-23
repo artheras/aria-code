@@ -109,7 +109,7 @@ jobs:
         if: env.READY == 'true' && env.RUNTIME == 'native'
         run: |
           (cd rust && cargo build --release --locked)
-          echo "ARIA_NATIVE_BINARY=$GITHUB_WORKSPACE/rust/target/release/aria-native" >> "$GITHUB_ENV"
+          echo "ARIA_NATIVE_BINARY=$GITHUB_WORKSPACE/rust/target/release/aria" >> "$GITHUB_ENV"
           echo "ARIA_ENGINE=rust" >> "$GITHUB_ENV"
           # The native runtime reads its model from config, not --model alone.
           mkdir -p "$RUNNER_TEMP/aria-home"

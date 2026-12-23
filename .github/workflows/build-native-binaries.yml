@@ -295,7 +295,7 @@ jobs:
           go -C go/buildtools run . verify "$PWD/dist-native/dist/${{ env.BIN_NAME }}"
       - name: The frontend needs no newer glibc than 2.17
         run: |
-          python - "dist-native/dist/${{ env.BIN_NAME }}/_internal/aria-native" <<'CHECK'
+          python - "dist-native/dist/${{ env.BIN_NAME }}/_internal/aria" <<'CHECK'
           import importlib.util, sys
           spec = importlib.util.spec_from_file_location("platform_wheels", "scripts/release/platform_wheels.py")
           wheels = importlib.util.module_from_spec(spec); spec.loader.exec_module(wheels)
