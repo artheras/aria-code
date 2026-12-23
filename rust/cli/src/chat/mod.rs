@@ -2356,4 +2356,29 @@ mod tests {
         assert!(msg.contains("arthera-finance"));
         assert!(msg.contains("not installed"));
     }
+
+    #[test]
+    fn second_turn_in_persisted_native_session_still_routes_to_ollama_agent() {
+        let mut app = App {
+            ready: true,
+            provider: "ollama".into(),
+            model: "qwen2.5:7b".into(),
+            session: "native-19ab-1234-0".into(),
+            status: "思考中…".into(),
+            native_local_only: false,
+            ..App::default()
+        };
+        app.add("user", "你好", false);
+        app.add("assistant", "你好！", false);
+        app.add("user", "我想知道苹果公司最近的财报", false);
+        let req = json!({
+            "type": "turn.submit",
+            "turn_id": "turn-2",
+            "text": "我想知道苹果公司最近的财报",
+        });
+        assert_eq!(
+            classify_native_route(&app, &req),
+            Some(NativeRoute::OllamaAgent)
+        );
+    }
 }

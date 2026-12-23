@@ -356,10 +356,15 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
             .split_whitespace()
             .next()
             .is_some_and(|tok| tok[1..].contains('/'));
+    let is_native_session = app.native_local_only
+        || app.session == "native"
+        || app.session.starts_with("native-")
+        || app.status == "Native ready"
+        || app.status == "已完成"
+        || app.status == "Completed";
     if !app.model.is_empty() {
         if crate::engine::policy::is_conversation_only_message(text)
-            && (app.session == "native"
-                || app.entries.iter().filter(|e| e.role == "user").count() <= 1)
+            && (is_native_session || app.entries.iter().filter(|e| e.role == "user").count() <= 1)
         {
             if is_ollama {
                 return Some(NativeRoute::OllamaChat);
@@ -375,13 +380,7 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
                     return Some(NativeRoute::CustomCloudChat(cfg.clone()));
                 }
             }
-        } else if !is_slash_command
-            && (app.native_local_only
-                || app.session == "native"
-                || app.status == "Native ready"
-                || app.status == "已完成"
-                || app.status == "Completed")
-        {
+        } else if !is_slash_command && is_native_session {
             if is_ollama {
                 return Some(NativeRoute::OllamaAgent);
             }
