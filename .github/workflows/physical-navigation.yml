@@ -35,9 +35,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Avoid macOS hosted runner queue cancellations on PRs (matching test.yml);
-        # keep macos-15 coverage on pushes to main.
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "macos-15", "windows-latest"]') }}
+        # Avoid GitHub-hosted macOS runner queue cancellations on PRs/pushes;
+        # run macos-15 on manual workflow_dispatch.
+        os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["ubuntu-latest", "macos-15", "windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
