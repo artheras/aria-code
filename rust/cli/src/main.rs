@@ -2912,6 +2912,60 @@ fn run(options: Options) -> Result<i32, String> {
     }
 }
 
+fn has_native_subcommand(args: &[OsString]) -> bool {
+    let mut i = 0;
+    let mut cmd = None;
+    while i < args.len() {
+        let s = args[i].to_str().unwrap_or("");
+        if matches!(s, "-C" | "--cd" | "--python" | "--timeout-ms") {
+            i += 2;
+        } else if s.starts_with("--cd=")
+            || s.starts_with("--python=")
+            || s.starts_with("--timeout-ms=")
+        {
+            i += 1;
+        } else if s.starts_with('-') {
+            break;
+        } else {
+            cmd = Some(s);
+            break;
+        }
+    }
+    cmd.is_some_and(|cmd| {
+        matches!(
+            cmd,
+            "app"
+                | "chat"
+                | "stream"
+                | "bridge"
+                | "session-history"
+                | "session-export"
+                | "index"
+                | "mcp-serve"
+                | "mcp-tools"
+                | "executions"
+                | "doctor"
+                | "eval"
+                | "handoff"
+                | "proof"
+                | "verify"
+                | "delivery"
+                | "proxy"
+                | "pack"
+                | "export"
+                | "providers"
+                | "daemon"
+                | "backtest"
+                | "contract"
+                | "completions"
+                | "physical"
+                | "render"
+                | "config"
+                | "sessions"
+        )
+    })
+}
+
 fn main() {
     let mut args: Vec<OsString> = env::args_os().skip(1).collect();
     if args == [OsString::from("--entry-protocol")] {
@@ -2982,59 +3036,7 @@ fn main() {
         parse(vec!["physical".into(), "solve".into()])
     } else if args == [OsString::from("--host-session-restore-v1")] {
         parse(vec!["session-history".into()])
-    } else if {
-        let mut i = 0;
-        let mut cmd = None;
-        while i < args.len() {
-            let s = args[i].to_str().unwrap_or("");
-            if matches!(s, "-C" | "--cd" | "--python" | "--timeout-ms") {
-                i += 2;
-            } else if s.starts_with("--cd=")
-                || s.starts_with("--python=")
-                || s.starts_with("--timeout-ms=")
-            {
-                i += 1;
-            } else if s.starts_with('-') {
-                break;
-            } else {
-                cmd = Some(s);
-                break;
-            }
-        }
-        cmd.is_some_and(|cmd| {
-            matches!(
-                cmd,
-                "app"
-                    | "chat"
-                    | "stream"
-                    | "bridge"
-                    | "session-history"
-                    | "session-export"
-                    | "index"
-                    | "mcp-serve"
-                    | "mcp-tools"
-                    | "executions"
-                    | "doctor"
-                    | "eval"
-                    | "handoff"
-                    | "proof"
-                    | "verify"
-                    | "delivery"
-                    | "proxy"
-                    | "pack"
-                    | "export"
-                    | "providers"
-                    | "daemon"
-                    | "backtest"
-                    | "contract"
-                    | "completions"
-                    | "physical"
-                    | "render"
-                    | "config"
-                    | "sessions"
-            )
-        })
-    } {
+    } else if has_native_subcommand(&args) {
         parse(args)
     } else if formal {
         frontend::options(
