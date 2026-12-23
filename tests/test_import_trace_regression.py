@@ -89,3 +89,34 @@ def test_cli_reads_jsonl_and_writes_clean_output(tmp_path):
     assert len(lines) == 1
     parsed = json.loads(lines[0])
     assert parsed["status"] == "cancelled"
+
+
+def test_run_evals_loads_trace_regression_suite(tmp_path):
+    path = pathlib.Path(__file__).resolve().parent.parent / "evals" / "run_evals.py"
+    spec = importlib.util.spec_from_file_location("run_evals_mod", path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+
+    src = tmp_path / "trace-regression.jsonl"
+    src.write_text(
+        json.dumps(
+            {
+                "id": "trace-0001",
+                "source": "diagnostic_trace",
+                "kind": "tool.completed",
+                "tool": "edit_file",
+                "status": "failed",
+                "category": "tool_reliability",
+                "expected_behavior": "Recover cleanly.",
+                "redacted": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    cases = mod.load_suite_cases("trace-regression", src)
+    assert len(cases) == 1
+    assert cases[0]["id"] == "trace-0001"
+    assert "edit_file" in cases[0]["prompt"]
+    assert mod.load_suite_cases("trace-regression", tmp_path / "missing.jsonl") == []

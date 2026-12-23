@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-import sys
+import argparse
+import asyncio
 import os
 import pathlib
 import subprocess
+import sys
 import tempfile
 import time
 import yaml
-import asyncio
-import inspect
 from rich.console import Console
 from rich.table import Table
 from pydantic import BaseModel, Field
@@ -91,7 +91,7 @@ class MockConsole:
             def __exit__(self, *_): pass
         return DummyCtx()
 
-async def run_evaluation(case):
+async def run_evaluation(case, provider: str | None = None, model: str | None = None):
     prompt = case["prompt"]
     expected_contains = case.get("expected_output_contains", [])
     eval_rubric = case.get("eval_rubric", None)
@@ -111,8 +111,13 @@ async def run_evaluation(case):
         if not binary:
             mock_console.print("ERROR: aria binary not found")
         else:
+            cmd = [binary, "-C", os.getcwd(), "exec", prompt]
+            if provider:
+                cmd.extend(["--provider", provider])
+            if model:
+                cmd.extend(["--model", model])
             proc = subprocess.run(
-                [binary, "-C", os.getcwd(), "exec", prompt],
+                cmd,
                 capture_output=True,
                 text=True,
                 timeout=120,
@@ -174,15 +179,57 @@ async def run_evaluation(case):
     }
 
 
-async def main():
+def load_suite_cases(suite: str, trace_input: pathlib.Path | None = None) -> list[dict]:
+    """Load eval cases for `basic` (default) or `trace-regression` JSONL suites."""
+    if suite == "trace-regression":
+        import importlib.util
+
+        helper_path = pathlib.Path(__file__).resolve().parent / "import_trace_regression.py"
+        spec = importlib.util.spec_from_file_location("import_trace_regression", helper_path)
+        if spec is None or spec.loader is None:
+            return []
+        helper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        path = trace_input or (pathlib.Path(PROJECT_ROOT) / ".aria" / "evals" / "trace-regression.jsonl")
+        if not path.is_file():
+            return []
+        cleaned = helper.validate_and_dedupe_cases(helper.load_from_jsonl(path))
+        return [
+            {
+                "id": item["id"],
+                "name": f"{item['kind']}:{item['tool'] or 'turn'} ({item['status']})",
+                "prompt": (
+                    f"A previous Aria session recorded a redacted lifecycle failure: "
+                    f"kind={item['kind']}, tool={item['tool'] or 'none'}, status={item['status']}. "
+                    f"Explain the likely cause and provide a concrete, safe recovery step without looping."
+                ),
+                "expected_output_contains": [],
+                "eval_rubric": item["expected_behavior"],
+            }
+            for item in cleaned
+        ]
+
     config_path = pathlib.Path(__file__).parent / "datasets" / "basic_dev.yaml"
-    with open(config_path, "r") as f:
+    with open(config_path, "r", encoding="utf-8") as f:
         config = yaml.safe_load(f)
-        
-    cases = config.get("cases", [])
+    return config.get("cases", [])
+
+
+async def main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(description="Run Aria Code evaluation suites.")
+    parser.add_argument("--suite", choices=["basic", "trace-regression"], default="basic")
+    parser.add_argument("--input", type=pathlib.Path, default=None, help="Path to trace-regression.jsonl")
+    parser.add_argument("--provider", default=None, help="Optional provider ID (e.g. aria-dev)")
+    parser.add_argument("--model", default=None, help="Optional model override")
+    args = parser.parse_args(argv)
+
+    cases = load_suite_cases(args.suite, args.input)
     
     console = Console()
-    table = Table(title="Agentic Evaluation Harness Results (Real Data)")
+    if not cases:
+        console.print(f"[yellow]No eval cases found for suite '{args.suite}'.[/yellow]")
+        return
+    table = Table(title=f"Agentic Evaluation Harness Results ({args.suite})")
     table.add_column("ID", style="cyan")
     table.add_column("Result", style="bold")
     table.add_column("Time", style="dim")
@@ -192,7 +239,7 @@ async def main():
     passed_count = 0
     
     for case in cases:
-        res = await run_evaluation(case)
+        res = await run_evaluation(case, provider=args.provider, model=args.model)
         elapsed_str = f"{res['elapsed_s']}s"
         if res["passed"]:
             passed_count += 1
