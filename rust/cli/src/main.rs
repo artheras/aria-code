@@ -2915,8 +2915,12 @@ fn run(options: Options) -> Result<i32, String> {
 fn has_native_subcommand(args: &[OsString]) -> bool {
     let mut i = 0;
     let mut cmd = None;
+    let mut saw_python_flag = false;
     while i < args.len() {
         let s = args[i].to_str().unwrap_or("");
+        if s == "--python" || s.starts_with("--python=") {
+            saw_python_flag = true;
+        }
         if matches!(s, "-C" | "--cd" | "--python" | "--timeout-ms") {
             i += 2;
         } else if s.starts_with("--cd=")
@@ -2924,6 +2928,8 @@ fn has_native_subcommand(args: &[OsString]) -> bool {
             || s.starts_with("--timeout-ms=")
         {
             i += 1;
+        } else if saw_python_flag && matches!(s, "--version" | "-V" | "--help" | "-h") {
+            return true;
         } else if s.starts_with('-') {
             break;
         } else {
