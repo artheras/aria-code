@@ -69,7 +69,7 @@ pub fn parse_app_args(args: impl IntoIterator<Item = OsString>) -> Result<AppOpt
             "--url" => url = Some(next_val(flag, inline, &mut iter)?),
             "--local" => local = true,
             "--dangerously-skip-permissions" => allow_write = true,
-            "--reasoning-effort" => {
+            "--reasoning-effort" | "--effort" => {
                 let raw = next_val(flag, inline, &mut iter)?;
                 let normalized = cloud::normalize_reasoning_effort(&raw).ok_or_else(|| {
                     "reasoning-effort must be one of: low, medium, high, xhigh, max".to_string()
@@ -204,6 +204,8 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
             return Err("application start requires the host containment barrier newline".into());
         }
     }
+
+    cloud::apply_cli_reasoning_effort(opts.reasoning_effort.as_deref());
 
     let out_sync = Mutex::new(out);
     let (mut session_id, restored) = match opts.resume.as_deref() {
@@ -1046,5 +1048,20 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn parses_reasoning_effort_flag_and_effort_alias() {
+        for flag in ["--reasoning-effort", "--effort"] {
+            let inline = parse_app_args(vec![OsString::from(format!("{flag}=XHigh"))]).unwrap();
+            assert_eq!(inline.reasoning_effort.as_deref(), Some("xhigh"));
+            let separate =
+                parse_app_args(vec![OsString::from(flag), OsString::from("max")]).unwrap();
+            assert_eq!(separate.reasoning_effort.as_deref(), Some("max"));
+        }
+        let absent = parse_app_args(vec![]).unwrap();
+        assert_eq!(absent.reasoning_effort, None);
+        assert!(parse_app_args(vec![OsString::from("--reasoning-effort=ultra"),]).is_err());
+        assert!(parse_app_args(vec![OsString::from("--effort")]).is_err());
     }
 }
