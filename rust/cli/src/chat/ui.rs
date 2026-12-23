@@ -195,7 +195,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let text_rows = if area.height < 8 {
         1
     } else if use_card {
-        5 + u16::from(!app.update_notice.is_empty())
+        2 + u16::from(!app.update_notice.is_empty())
             + u16::from(!app.service_notices.is_empty())
             + u16::from(app.details)
             + u16::from(app.turn.is_some() && !app.phase.is_empty())
@@ -279,52 +279,35 @@ pub fn draw(frame: &mut Frame, app: &App) {
     };
     let mut header_area = parts[0];
     if use_card {
-        let card_height = 5u16.min(header_area.height);
-        let card_area = Rect::new(header_area.x, header_area.y, header_area.width, card_height);
-        let card_block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::new().fg(p.muted))
-            .padding(Padding::horizontal(1));
-        let card_inner = card_block.inner(card_area);
-        let card_lines = card_identity_lines(app, p, usize::from(card_inner.width));
-        frame.render_widget(Paragraph::new(card_lines).block(card_block), card_area);
-        let rest_y = card_area.y + card_height;
-        let rest_h = header_area.height.saturating_sub(card_height);
-        if rest_h > 0 {
-            let mut extra = Vec::new();
-            if !app.service_notices.is_empty() {
-                extra.push(Line::styled(
-                    fit(
-                        &app.service_notices.join(" · "),
-                        usize::from(header_area.width),
-                    ),
-                    Style::new().fg(p.warn),
-                ));
-            }
-            if !app.update_notice.is_empty() {
-                extra.push(Line::styled(
-                    app.update_notice.clone(),
-                    Style::new().fg(p.warn),
-                ));
-            }
-            if app.details {
-                extra.push(Line::styled(
-                    format!(
-                        "Aria Code v{} · Rust UI {} · {} {}",
-                        app.version,
-                        env!("CARGO_PKG_VERSION"),
-                        app.tr("session", "会话"),
-                        app.session
-                    ),
-                    Style::new().fg(p.muted),
-                ));
-            }
-            frame.render_widget(
-                Paragraph::new(extra),
-                Rect::new(header_area.x, rest_y, header_area.width, rest_h),
-            );
+        let mut extra = card_identity_lines(app, p, usize::from(header_area.width));
+        if !app.service_notices.is_empty() {
+            extra.push(Line::styled(
+                fit(
+                    &app.service_notices.join(" · "),
+                    usize::from(header_area.width),
+                ),
+                Style::new().fg(p.warn),
+            ));
         }
+        if !app.update_notice.is_empty() {
+            extra.push(Line::styled(
+                app.update_notice.clone(),
+                Style::new().fg(p.warn),
+            ));
+        }
+        if app.details {
+            extra.push(Line::styled(
+                format!(
+                    "Aria Code v{} · Rust UI {} · {} {}",
+                    app.version,
+                    env!("CARGO_PKG_VERSION"),
+                    app.tr("session", "会话"),
+                    app.session
+                ),
+                Style::new().fg(p.muted),
+            ));
+        }
+        frame.render_widget(Paragraph::new(extra), header_area);
     } else {
         if show_robot {
             let lines = if app.robot_design {
@@ -1188,11 +1171,11 @@ fn delivery_lines(text: &str, p: Palette) -> Vec<Line<'static>> {
     out
 }
 
-/// Clean rounded info-card identity lines matching the approved B welcome design:
+/// Minimal frameless header matching Codex & Claude Code:
 /// ● Aria Code v0.171.0
-/// model: ...        dir: ...
-/// branch: ...       mode: ...
+///   qwen2.5:7b · Ollama · ~/Desktop/aria-code · main
 fn card_identity_lines(app: &App, p: Palette, width: usize) -> Vec<Line<'static>> {
+    let mut parts = Vec::new();
     let mut model = display_model(&app.model);
     if !app.provider.is_empty() {
         let provider = display_provider(&app.provider);
@@ -1202,29 +1185,21 @@ fn card_identity_lines(app: &App, p: Palette, width: usize) -> Vec<Line<'static>
             format!("{model} · {provider}")
         };
     }
-    if model.is_empty() {
-        model = app.tr("unconfigured", "未配置").to_owned();
+    if !model.is_empty() {
+        parts.push(model);
     }
-    let dir = workspace_tail(&home_short(&app.workspace), 32);
-    let branch = if app.home_workspace {
-        app.tr("home folder", "主目录").to_owned()
-    } else if app.branch.is_empty() {
-        "-".to_owned()
-    } else {
-        app.branch.clone()
-    };
-    let mode = match app.permission.as_str() {
-        "workspace-write" => app.tr("approval", "需确认"),
-        "read-only" | "plan" => app.tr("read-only", "只读"),
-        "accept-edits" => app.tr("auto-edit", "自动改"),
-        "" => "approval",
-        other => other,
-    };
-    let col = (width / 2).max(24).min(38);
-    let left_top = fit(&format!("model: {model}"), col.saturating_sub(2));
-    let pad_top = " ".repeat(col.saturating_sub(left_top.width()));
-    let left_bot = fit(&format!("branch: {branch}"), col.saturating_sub(2));
-    let pad_bot = " ".repeat(col.saturating_sub(left_bot.width()));
+    let dir = workspace_tail(
+        &home_short(&app.workspace),
+        width.saturating_sub(24).max(16),
+    );
+    if !dir.is_empty() {
+        parts.push(dir);
+    }
+    if app.home_workspace {
+        parts.push(app.tr("home folder", "主目录").to_owned());
+    } else if !app.branch.is_empty() {
+        parts.push(app.branch.clone());
+    }
 
     let ink = if app.theme == "light" {
         ratatui::style::Color::Rgb(20, 22, 26)
@@ -1240,24 +1215,12 @@ fn card_identity_lines(app: &App, p: Palette, width: usize) -> Vec<Line<'static>
         Line::from(vec![
             Span::styled("● ", Style::new().fg(dot_color)),
             Span::styled("Aria Code", Style::new().fg(ink).bold()),
-            Span::styled(format!("  v{}", app.version), Style::new().fg(p.muted)),
+            Span::styled(format!(" v{}", app.version), Style::new().fg(p.muted)),
         ]),
-        Line::from(vec![
-            Span::styled(left_top, Style::new().fg(p.muted)),
-            Span::raw(pad_top),
-            Span::styled(
-                fit(&format!("dir: {dir}"), width.saturating_sub(col)),
-                Style::new().fg(p.muted),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled(left_bot, Style::new().fg(p.muted)),
-            Span::raw(pad_bot),
-            Span::styled(
-                fit(&format!("mode: {mode}"), width.saturating_sub(col)),
-                Style::new().fg(p.muted),
-            ),
-        ]),
+        Line::styled(
+            fit(&format!("  {}", parts.join(" · ")), width),
+            Style::new().fg(p.muted),
+        ),
     ]
 }
 
@@ -2207,10 +2170,9 @@ mod tests {
             };
             terminal.draw(|f| draw(f, &app)).unwrap();
             let buffer = terminal.backend().buffer();
-            // Rounded welcome info card displays optical focal dot and Aria Code across resizes.
-            assert_eq!(buffer[(0, 0)].symbol(), "╭");
-            assert_eq!(buffer[(2, 1)].symbol(), "●");
-            assert_eq!(buffer[(4, 1)].symbol(), "A");
+            // Minimal frameless header displays optical focal dot and Aria Code across resizes.
+            assert_eq!(buffer[(0, 0)].symbol(), "●");
+            assert_eq!(buffer[(2, 0)].symbol(), "A");
             assert!(display(&terminal).contains("Aria Code"));
         }
     }
