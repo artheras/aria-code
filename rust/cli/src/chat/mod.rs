@@ -16,10 +16,12 @@ mod transport;
 mod ui;
 
 use app::App;
+#[cfg(test)]
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
+        Event, KeyEventKind, MouseEventKind,
     },
     execute,
     terminal::{
@@ -29,10 +31,13 @@ use crossterm::{
 use keys::key_request;
 pub(crate) use keys::osc52;
 use model_routing::{
-    choose_local_ollama_model, model_check_note, model_switch_message, native_start_model,
-    ollama_base_url, split_model_selection, validate_native_model_provider,
+    choose_local_ollama_model, model_switch_message, native_start_model, ollama_base_url,
 };
-use native_routes::{classify_native_route, try_dispatch_native_turn, NativeRoute};
+#[cfg(test)]
+use model_routing::{model_check_note, split_model_selection, validate_native_model_provider};
+use native_routes::try_dispatch_native_turn;
+#[cfg(test)]
+use native_routes::{classify_native_route, NativeRoute};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use serde_json::{json, Value};
 use std::{

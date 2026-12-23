@@ -3,8 +3,9 @@ pub(super) use super::format::fit;
 #[cfg(test)]
 use super::format::home_short_in;
 use super::format::{
-    display_model, format_error_summary, home_short, operation_target, permission_phrase,
-    thinking_summary_line, tool_label, user_band, workspace_tail,
+    context_usage_pct, display_model, error_recovery_hint, format_error_summary, home_short,
+    operation_target, permission_phrase, thinking_summary_line, tool_label, user_band,
+    workspace_tail,
 };
 use super::{
     dialogs::{context_lines, draw_picker, risk_card},
@@ -426,6 +427,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
                     vec![Span::styled("✗", Style::new().fg(p.error)), Span::raw(" ")],
                     width,
                 ));
+                if let Some(hint) = error_recovery_hint(&entry.text, app.zh()) {
+                    lines.push(Line::styled(
+                        format!("  ↳ {hint}"),
+                        Style::new().fg(p.muted),
+                    ));
+                }
             }
             "delivery" => lines.extend(delivery_lines(&entry.text, p)),
             _ => lines.extend(plain(&entry.text, Style::new())),
@@ -780,6 +787,21 @@ pub fn draw(frame: &mut Frame, app: &App) {
             branch_suffix.clone(),
             Style::new().fg(p.muted),
         ));
+    }
+    if let Some(pct) = context_usage_pct(app) {
+        let ctx_text = if pct >= 70 {
+            format!(" · ctx {pct}% (/compact)")
+        } else {
+            format!(" · ctx {pct}%")
+        };
+        let cur_cols: usize = status_line
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        if cur_cols + UnicodeWidthStr::width(ctx_text.as_str()) + 2 <= max_cols {
+            let ctx_color = if pct >= 70 { p.warn } else { p.muted };
+            status_line.push(Span::styled(ctx_text, Style::new().fg(ctx_color)));
+        }
     }
     let left_cols: usize = status_line
         .iter()
@@ -2314,5 +2336,46 @@ mod tests {
             .join("\n");
         assert!(text.contains("Once fixed, resend your message"));
         assert!(text.contains("△ 2 warnings"));
+    }
+
+    #[test]
+    fn error_recovery_hint_matches_common_failure_modes() {
+        assert!(error_recovery_hint("HTTP 429 rate limit exceeded", false)
+            .unwrap()
+            .contains("/model"));
+        assert!(error_recovery_hint("401 unauthorized api key", true)
+            .unwrap()
+            .contains("aria-code setup"));
+        assert!(error_recovery_hint("connection refused to ollama", false)
+            .unwrap()
+            .contains("ollama serve"));
+        assert!(error_recovery_hint("request timed out", false)
+            .unwrap()
+            .contains("retry"));
+        assert!(error_recovery_hint("permission denied", true)
+            .unwrap()
+            .contains("Shift+Tab"));
+        assert!(error_recovery_hint("unrelated syntax typo", false).is_none());
+    }
+
+    #[test]
+    fn context_usage_pct_scales_with_transcript_size() {
+        use super::super::app::Entry;
+        let empty = App::default();
+        assert_eq!(context_usage_pct(&empty), None);
+
+        let app = App {
+            model: "qwen2.5-coder:1.5b".into(),
+            entries: vec![Entry {
+                role: "assistant".into(),
+                text: "a".repeat(8000),
+                detail: false,
+                action: None,
+            }]
+            .into(),
+            ..App::default()
+        };
+        let pct = context_usage_pct(&app).expect("non-empty transcript should report pct");
+        assert!((1..=99).contains(&pct));
     }
 }

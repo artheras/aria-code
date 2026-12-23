@@ -261,3 +261,74 @@ pub(super) fn permission_phrase(app: &App) -> String {
         format!("{mode} · {network}")
     }
 }
+
+/// Approximate context-window usage percent for the active transcript, reusing
+/// `engine::compact::estimate_tokens` so it stays aligned with compaction.
+pub(super) fn context_usage_pct(app: &App) -> Option<u8> {
+    let tokens: usize = app
+        .entries
+        .iter()
+        .filter(|e| !e.detail && !e.text.trim().is_empty())
+        .map(|e| crate::engine::compact::estimate_tokens(&e.text))
+        .sum();
+    if tokens < 200 {
+        return None;
+    }
+    let budget: usize = if app.model.contains("1.5b") || app.model.contains("7b") {
+        16_000
+    } else {
+        64_000
+    };
+    Some(((tokens.saturating_mul(100)) / budget).clamp(1, 99) as u8)
+}
+
+/// Actionable single-line recovery suggestion for common error categories.
+pub(super) fn error_recovery_hint(text: &str, zh: bool) -> Option<&'static str> {
+    let low = text.to_ascii_lowercase();
+    if low.contains("429")
+        || low.contains("rate limit")
+        || low.contains("usage limit")
+        || low.contains("quota")
+    {
+        return Some(if zh {
+            "建议：稍后重试，或运行 /model 切换至本地 Ollama 模型"
+        } else {
+            "Next: wait and retry, or run /model to switch to local Ollama"
+        });
+    }
+    if low.contains("api key")
+        || low.contains("unauthorized")
+        || low.contains("401")
+        || low.contains("no usable credentials")
+    {
+        return Some(if zh {
+            "建议：运行 /model 选择本地模型，或在终端执行 aria-code setup 配置密钥"
+        } else {
+            "Next: run /model for a local model, or aria-code setup to configure keys"
+        });
+    }
+    if low.contains("connection refused")
+        || (low.contains("ollama") && (low.contains("unreachable") || low.contains("not running")))
+    {
+        return Some(if zh {
+            "建议：先启动本地 Ollama（ollama serve），再确认已拉取目标模型"
+        } else {
+            "Next: start Ollama (ollama serve) and verify the model tag is installed"
+        });
+    }
+    if low.contains("timed out") || low.contains("timeout") {
+        return Some(if zh {
+            "建议：可重试当前请求，或运行 /model 切换到更快的模型"
+        } else {
+            "Next: retry the turn, or run /model to switch to a faster model"
+        });
+    }
+    if low.contains("permission denied") || low.contains("read-only") || low.contains("sandbox") {
+        return Some(if zh {
+            "建议：按 Shift+Tab 切换写入权限，或输入 /permissions 查看策略"
+        } else {
+            "Next: press Shift+Tab to toggle write mode, or run /permissions"
+        });
+    }
+    None
+}
