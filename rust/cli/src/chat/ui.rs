@@ -400,11 +400,17 @@ pub fn draw(frame: &mut Frame, app: &App) {
                         lines.push(thinking_summary_line(secs, app.zh(), p));
                     }
                 }
-                lines.extend(hang::hang(
-                    markdown::render(&entry.text, p, width.saturating_sub(hang::INDENT)),
-                    mark::prefix_colored(None, p.assistant),
-                    width,
-                ));
+                let rendered = markdown::render(&entry.text, p, width.saturating_sub(hang::INDENT));
+                let starts_with_bullet = rendered
+                    .first()
+                    .and_then(|l| l.spans.first())
+                    .is_some_and(|s| s.content.trim_start().starts_with('•'));
+                let prefix = if starts_with_bullet {
+                    vec![Span::raw("  ")]
+                } else {
+                    mark::prefix_colored(None, p.assistant)
+                };
+                lines.extend(hang::hang(rendered, prefix, width));
             }
             "user" => lines.extend(user_band(&entry.text, width, p)),
             "error" => {
@@ -542,7 +548,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let mut input = Block::new()
         .borders(Borders::TOP | Borders::BOTTOM)
         .padding(Padding::horizontal(2))
-        .border_style(Style::new().fg(p.muted));
+        .border_style(Style::new().fg(p.border));
     if busy {
         input = input.title(Line::styled(label, Style::new().fg(p.accent)));
     }
@@ -693,7 +699,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
             Paragraph::new(lines).block(
                 Block::bordered()
                     .border_type(BorderType::Rounded)
-                    .border_style(Style::new().fg(p.muted))
+                    .border_style(Style::new().fg(p.border))
                     .title(Line::styled(
                         if for_files {
                             app.tr(" Files ", " 文件 ")
@@ -799,7 +805,13 @@ pub fn draw(frame: &mut Frame, app: &App) {
             .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
             .sum();
         if cur_cols + UnicodeWidthStr::width(ctx_text.as_str()) + 2 <= max_cols {
-            let ctx_color = if pct >= 70 { p.warn } else { p.muted };
+            let ctx_color = if pct >= 90 {
+                p.error
+            } else if pct >= 70 {
+                p.warn
+            } else {
+                p.muted
+            };
             status_line.push(Span::styled(ctx_text, Style::new().fg(ctx_color)));
         }
     }

@@ -5,6 +5,8 @@ use ratatui::style::Color;
 pub struct Palette {
     pub accent: Color,
     pub muted: Color,
+    pub border: Color,
+    pub info: Color,
     pub assistant: Color,
     pub success: Color,
     pub error: Color,
@@ -51,21 +53,25 @@ impl Palette {
     pub fn for_theme(theme: &str) -> Self {
         if theme == "light" {
             Self {
-                accent: Color::Rgb(31, 36, 45),
-                muted: Color::Rgb(95, 95, 95),
-                assistant: Color::Rgb(15, 112, 139),
-                success: Color::Rgb(25, 112, 63),
+                accent: Color::Rgb(24, 28, 36),
+                muted: Color::Rgb(79, 86, 96),
+                border: Color::Rgb(216, 220, 227),
+                info: Color::Rgb(37, 78, 143),
+                assistant: Color::Rgb(51, 65, 85),
+                success: Color::Rgb(22, 108, 60),
                 error: Color::Rgb(177, 38, 38),
-                warn: Color::Rgb(140, 84, 0),
-                code_bg: Color::Rgb(242, 242, 242),
+                warn: Color::Rgb(138, 82, 0),
+                code_bg: Color::Rgb(243, 244, 246),
                 user_bg: Color::Rgb(239, 241, 245),
                 selection_fg: Color::White,
             }
         } else {
             Self {
-                accent: Color::Rgb(206, 214, 226),
-                muted: Color::Rgb(160, 160, 160),
-                assistant: Color::Rgb(91, 192, 216),
+                accent: Color::Rgb(218, 224, 234),
+                muted: Color::Rgb(180, 186, 196),
+                border: Color::Rgb(58, 63, 75),
+                info: Color::Rgb(138, 180, 248),
+                assistant: Color::Rgb(148, 163, 184),
                 success: Color::Rgb(125, 190, 120),
                 error: Color::Rgb(240, 115, 115),
                 warn: Color::Rgb(240, 186, 84),
@@ -103,7 +109,15 @@ mod tests {
             ("dark", Color::Rgb(14, 14, 14)),
         ] {
             let p = Palette::for_theme(theme);
-            for foreground in [p.accent, p.muted, p.assistant, p.success, p.error, p.warn] {
+            for foreground in [
+                p.accent,
+                p.muted,
+                p.info,
+                p.assistant,
+                p.success,
+                p.error,
+                p.warn,
+            ] {
                 let (a, b) = (luminance(foreground), luminance(background));
                 assert!(
                     (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5,

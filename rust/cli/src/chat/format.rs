@@ -65,14 +65,33 @@ pub(super) fn format_error_summary(text: &str, expanded: bool, zh: bool) -> (Vec
 /// Render a sent user message as a sleek full-width soft-tinted band
 /// (Claude Code style), keeping multi-line wrapping hanging under `› `.
 pub(super) fn user_band(text: &str, width: u16, p: Palette) -> Vec<Line<'static>> {
+    let is_steer = text.starts_with("[steer] ");
     let raw: Vec<Line<'static>> = text
         .lines()
-        .map(|s| Line::styled(s.to_owned(), Style::new()))
+        .enumerate()
+        .map(|(i, s)| {
+            if i == 0 && is_steer {
+                let rest = s.strip_prefix("[steer] ").unwrap_or(s);
+                Line::from(vec![
+                    Span::styled(
+                        "[steer] ",
+                        Style::new().fg(p.info).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(rest.to_owned(), Style::new()),
+                ])
+            } else {
+                Line::styled(s.to_owned(), Style::new())
+            }
+        })
         .collect();
+    let glyph_color = if is_steer { p.info } else { p.accent };
     let wrapped = hang::hang(
         raw,
         vec![
-            Span::styled("›", Style::new().fg(p.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "›",
+                Style::new().fg(glyph_color).add_modifier(Modifier::BOLD),
+            ),
             Span::raw(" "),
         ],
         width,
