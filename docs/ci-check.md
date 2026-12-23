@@ -25,7 +25,7 @@ For a local native build on Linux or macOS, run the npm dispatcher smoke test
 against the binary. It uses mock GitHub CLI responses and does not publish a package:
 
 ```sh
-node npm/tests/ci-check.test.js rust/target/debug/aria-native
+node npm/tests/ci-check.test.js rust/target/debug/aria
 ```
 
 ### Attach historical CI evidence to an existing delivery report
@@ -70,7 +70,7 @@ To compare native and Python outcomes using the same local
 fixtures, add the absolute Python executable to the npm smoke test:
 
 ```sh
-node npm/tests/ci-check.test.js rust/target/debug/aria-native "$(command -v python3)"
+node npm/tests/ci-check.test.js rust/target/debug/aria "$(command -v python3)"
 ```
 
 For a delivery for a specific commit, pass the full expected SHA separately from

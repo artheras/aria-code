@@ -243,9 +243,7 @@ impl ToolLoopGuard {
             answer = self.evidence.annotate_answer(&answer);
         }
         if self.proof.has_evidence() {
-            let _ = self
-                .proof
-                .finalize_and_save(workspace, "native", "aria-native");
+            let _ = self.proof.finalize_and_save(workspace, "native", "aria");
         }
         let notes = self.hooks.run_stop(workspace, &answer);
         if !notes.is_empty() {

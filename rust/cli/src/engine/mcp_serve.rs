@@ -1067,9 +1067,7 @@ mod tests {
             &json!({"path": "main.rs"}),
             &json!({"ok": true}),
         );
-        collector
-            .finalize_and_save(ws, "native", "aria-native")
-            .unwrap();
+        collector.finalize_and_save(ws, "native", "aria").unwrap();
 
         let req = json!({
             "jsonrpc": "2.0",

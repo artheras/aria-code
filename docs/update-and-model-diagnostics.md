@@ -149,9 +149,9 @@ When the bundled Go runtime backs the native `exec` command, pass the prompt
 before local flags for compatibility with older parsers:
 
 ```sh
-aria-native exec --jsonl "Reply with OK" -- --local --model ollama/qwen2.5-coder:7b --url http://127.0.0.1:11434
-aria-native exec --jsonl "Reply with OK" -- --local --model lmstudio/MODEL_ID --url http://127.0.0.1:1234/v1
-aria-native exec --jsonl "Reply with OK" -- --local --model llamacpp/MODEL_ID --url http://127.0.0.1:8080/v1
+aria exec --jsonl "Reply with OK" -- --local --model ollama/qwen2.5-coder:7b --url http://127.0.0.1:11434
+aria exec --jsonl "Reply with OK" -- --local --model lmstudio/MODEL_ID --url http://127.0.0.1:1234/v1
+aria exec --jsonl "Reply with OK" -- --local --model llamacpp/MODEL_ID --url http://127.0.0.1:8080/v1
 ```
 
 In this Go runtime, `--local` restricts **model traffic** to the selected

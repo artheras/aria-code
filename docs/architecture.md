@@ -104,17 +104,17 @@ developer machine with the private repository checked out beside it.
 To prevent behavioral drift between the native Rust CLI (`rust/cli/src/engine/`)
 and the Go runtime (`go/runtime/`):
 
-- **Rust (`aria-native`)** is the single source of truth for:
+- **Rust (`aria`)** is the single source of truth for:
   - Terminal UI (`rust/cli/src/chat/`), workspace `doctor` diagnostics,
     `mcp-serve` (including `verify_proof`, `save_context_handoff`, `get_clean_handoff`),
-    `aria-native proxy` (OpenAI + Anthropic context-hygiene gateway),
-    `aria-native index` (`imports`, `symbols`, `changes`, `find-symbol` — which
-    `go/runtime/code_intel.go` delegates to when `aria-native` is available),
+    `aria proxy` (OpenAI + Anthropic context-hygiene gateway),
+    `aria index` (`imports`, `symbols`, `changes`, `find-symbol` — which
+    `go/runtime/code_intel.go` delegates to when `aria` is available),
     workspace git read-only tools (`git_status`, `git_diff`, `git_log` — which `go/runtime/git_tools.go`
-    delegates to when `aria-native` is available),
-    workspace `glob` (`go/runtime/search.go` delegates to `aria-native tool glob`
+    delegates to when `aria` is available),
+    workspace `glob` (`go/runtime/search.go` delegates to `aria tool glob`
     when available), workspace `search_code`, `list_files`, and `read_file` (`go/runtime/search.go`
-    and `go/runtime/files.go` delegate to `aria-native tool search_code|list_files|read_file`
+    and `go/runtime/files.go` delegate to `aria tool search_code|list_files|read_file`
     when available), and the
     built-in `/eval` coding regression harness (`rust/cli/src/engine/eval.rs`).
 - **Go (`aria-runtime`)** is the single source of truth for:

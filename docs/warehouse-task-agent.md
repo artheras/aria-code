@@ -77,7 +77,7 @@ standalone native MCP server with no Python dependency:
 
 ```sh
 ./rust/target/debug/aria-physical mcp
-# Equivalent: ./rust/target/debug/aria-native physical mcp
+# Equivalent: ./rust/target/debug/aria physical mcp
 ```
 
 It supports MCP stdio initialize, tool discovery, tool calls, ping and notifications.

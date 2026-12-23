@@ -10,7 +10,7 @@
 
 ## Tier 2: `arthera-doc-studio` (Standalone MCP + Docker Repo)
 
-- **Repository**: `https://github.com/artheras/arthera-doc-studio` (cloned alongside `aria-code` as `../arthera-doc-studio` for automatic MCP discovery by `aria-native`)
+- **Repository**: `https://github.com/artheras/arthera-doc-studio` (cloned alongside `aria-code` as `../arthera-doc-studio` for automatic MCP discovery by `aria`)
 - **When to use**: Board-ready decks, executive DOCX reports/template filling, institutional XLSX models requiring LibreOffice Calc recalculation audit, and **Claude-style Vision-in-the-loop QA** (`Generate → LibreOffice PDF → pdftoppm PNG → Inspect → Fix`).
 - **Tools**:
   - `doc_studio_capabilities`

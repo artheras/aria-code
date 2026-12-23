@@ -57,7 +57,7 @@ python -m aria_code.evals.scorecard report scorecard/ --cost aria=0.02 --cost gp
      --model google/gemini-3.8-flash --repeat 3 --trajectories trajectories --report evals-core.json
    ```
 
-   `--runtime native` 通过 `aria-native exec` 驱动 Go 运行时（`$ARIA_NATIVE_BINARY`、
+   `--runtime native` 通过 `aria exec` 驱动 Go 运行时（`$ARIA_NATIVE_BINARY`、
    `$ARIA_GO_RUNTIME_BINARY`），并打开 `ARIA_EVENTS_FULL`：轨迹里是完整的工具参数与结果
    （密钥形态的值已遮蔽，结果超过 2 万字符截断）。Evals 工作流的 `runtime` 输入选 `native` 同理。
 4. **构建数据集。**

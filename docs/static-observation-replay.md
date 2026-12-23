@@ -5,7 +5,7 @@ Run the built executable:
 ```sh
 aria-physical replay-static
 # The native CLI exposes the same command:
-aria-native physical replay-static
+aria physical replay-static
 ```
 
 This command prints one deterministic JSON report for a fixed, synthetic bench

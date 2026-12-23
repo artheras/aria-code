@@ -12,7 +12,7 @@ The BFS planner does not call a model. Existing Nebius model workflows remain se
 ```sh
 cd rust
 cargo build --locked -p aria-native -p aria-physical
-./target/debug/aria-native physical serve --listen 127.0.0.1:8765
+./target/debug/aria physical serve --listen 127.0.0.1:8765
 # Standalone binary: ./target/debug/aria-physical serve
 ```
 
@@ -25,7 +25,7 @@ It is not an authenticated production endpoint. Restarting the process loses sta
 The same Rust core is available as a persistent JSONL service, without Python:
 
 ```sh
-./target/debug/aria-native physical jsonl
+./target/debug/aria physical jsonl
 ```
 
 One JSON object per line, one response per line:
@@ -70,7 +70,7 @@ hardware mode or arbitrary command execution. Malformed/extra fields fail closed
 cargo test --workspace --locked
 cd ..
 ARIA_PHYSICAL_BINARY="$PWD/rust/target/debug/aria-physical" \
-ARIA_NATIVE_BINARY="$PWD/rust/target/debug/aria-native" \
+ARIA_NATIVE_BINARY="$PWD/rust/target/debug/aria" \
 python3 tests/test_native_physical.py
 ```
 
