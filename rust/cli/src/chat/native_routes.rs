@@ -22,6 +22,7 @@ use std::{
 pub(super) enum NativeRoute {
     Help,
     Clear,
+    Status,
     Health,
     ModelList(Option<String>),
     ModelCheck(Option<String>, bool, bool),
@@ -85,6 +86,9 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
     }
     if text == "/clear" || text == "/new" {
         return Some(NativeRoute::Clear);
+    }
+    if text == "/status" {
+        return Some(NativeRoute::Status);
     }
     if text == "/health" && (is_ollama || app.provider.is_empty()) {
         return Some(NativeRoute::Health);
@@ -464,6 +468,22 @@ pub(super) fn try_dispatch_native_turn(
         let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
         return true;
     }
+    if matches!(route, NativeRoute::Status) {
+        let local_url = ollama_base_url();
+        let ws = Path::new(&app.workspace);
+        let msg = crate::engine::cloud::format_endpoint_status_report(
+            &app.model,
+            &app.provider,
+            &local_url,
+            &app.permission,
+            ws,
+            app.zh(),
+        );
+        let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
+        let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
+        let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+        return true;
+    }
     if matches!(route, NativeRoute::Clear) {
         app.entries.clear();
         app.scroll = 0;
@@ -648,7 +668,7 @@ pub(super) fn try_dispatch_native_turn(
     thread::spawn(move || {
         let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
         match route {
-            NativeRoute::Clear | NativeRoute::Resume(_) => {}
+            NativeRoute::Clear | NativeRoute::Status | NativeRoute::Resume(_) => {}
             NativeRoute::Help => {
                 let text = if zh {
                     "**Aria Code 原生命令：**\n\

@@ -669,6 +669,7 @@ fn native_commands_json() -> Value {
         {"name": "/resume", "description": "Resume a saved session (/resume [id])"},
         {"name": "/steer", "description": "Steer an active turn live (/steer <instruction>)"},
         {"name": "/health", "description": "Check configured services"},
+        {"name": "/status", "description": "Show active model, endpoint URL, protocol, and custom providers"},
         {"name": "/sessions", "description": "List saved sessions"},
         {"name": "/review", "description": "Review uncommitted git changes"},
         {"name": "/scan", "description": "Scan workspace structure and languages"},

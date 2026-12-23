@@ -424,6 +424,204 @@ pub fn stream_cloud_chat_cancelable(
     Ok(full)
 }
 
+/// User-defined third-party, local, or future Aria model provider declared in
+/// `~/.aria-code/config.json` or `<workspace>/.aria/config.json` under `model_providers`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub protocol: String,
+    pub api_key_env: Option<String>,
+    pub default_model: Option<String>,
+}
+
+impl CustomProviderConfig {
+    pub fn api_key_is_set(&self) -> Option<bool> {
+        self.api_key_env
+            .as_deref()
+            .filter(|k| !k.trim().is_empty())
+            .map(|k| env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+    }
+}
+
+pub fn load_custom_providers_from_file(
+    path: &std::path::Path,
+) -> std::collections::BTreeMap<String, CustomProviderConfig> {
+    let mut out = std::collections::BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return out;
+    };
+    let Some(map) = root.get("model_providers").and_then(|v| v.as_object()) else {
+        return out;
+    };
+    for (id, entry) in map {
+        let trimmed_id = id.trim();
+        let Some(base_url) = entry
+            .get("base_url")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if trimmed_id.is_empty() {
+            continue;
+        }
+        let name = entry
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(trimmed_id)
+            .to_owned();
+        let protocol = entry
+            .get("protocol")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "openai" | "anthropic" | "gemini" | "ollama"))
+            .unwrap_or_else(|| "openai".to_owned());
+        let api_key_env = entry
+            .get("api_key_env")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let default_model = entry
+            .get("default_model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        out.insert(
+            trimmed_id.to_owned(),
+            CustomProviderConfig {
+                id: trimmed_id.to_owned(),
+                name,
+                base_url: base_url.to_owned(),
+                protocol,
+                api_key_env,
+                default_model,
+            },
+        );
+    }
+    out
+}
+
+/// Loads `model_providers` from `~/.aria-code/config.json` with workspace
+/// `<workspace>/.aria/config.json` overriding matching provider IDs.
+pub fn load_custom_providers(
+    workspace: &std::path::Path,
+) -> std::collections::BTreeMap<String, CustomProviderConfig> {
+    let mut merged = std::collections::BTreeMap::new();
+    if let Ok(root) = crate::state::root() {
+        merged.extend(load_custom_providers_from_file(&root.join("config.json")));
+    }
+    merged.extend(load_custom_providers_from_file(
+        &workspace.join(".aria").join("config.json"),
+    ));
+    merged
+}
+
+/// Formats a concise `/status` summary showing the active model, effective
+/// endpoint URL, wire protocol, key presence (never values), and custom providers.
+pub fn format_endpoint_status_report(
+    model: &str,
+    provider: &str,
+    local_ollama_url: &str,
+    permission: &str,
+    workspace: &std::path::Path,
+    zh: bool,
+) -> String {
+    let custom = load_custom_providers(workspace);
+    let provider_key = provider.trim().to_ascii_lowercase();
+
+    let (protocol, base_url, key_status) = if let Some(cfg) = custom.get(&provider_key) {
+        let key_desc = match cfg.api_key_is_set() {
+            Some(true) => format!("set ({})", cfg.api_key_env.as_deref().unwrap_or("")),
+            Some(false) => format!("missing ({})", cfg.api_key_env.as_deref().unwrap_or("")),
+            None => "not required".to_owned(),
+        };
+        (cfg.protocol.clone(), cfg.base_url.clone(), key_desc)
+    } else if provider_key == "ollama" || provider_key.is_empty() {
+        (
+            "ollama".to_owned(),
+            local_ollama_url.to_owned(),
+            "local (no key needed)".to_owned(),
+        )
+    } else if provider_key == "lmstudio" {
+        (
+            "openai-compatible".to_owned(),
+            local_ollama_url.to_owned(),
+            "local (no key needed)".to_owned(),
+        )
+    } else if let Some(cp) = CloudProvider::from_id(&provider_key) {
+        let proto = match cp {
+            CloudProvider::Anthropic => "anthropic-messages",
+            CloudProvider::Gemini => "gemini",
+            _ => "openai-compatible",
+        };
+        let key_desc = if cp.resolve_api_key().is_some() {
+            "set".to_owned()
+        } else {
+            format!("missing ({})", cp.api_key_env().join(" / "))
+        };
+        (proto.to_owned(), cp.resolve_base_url(), key_desc)
+    } else {
+        (
+            "unknown".to_owned(),
+            "not configured".to_owned(),
+            "unknown".to_owned(),
+        )
+    };
+
+    let mut lines = vec![if zh {
+        "### 当前连接状态 (`/status`)".to_owned()
+    } else {
+        "### Active Runtime Status (`/status`)".to_owned()
+    }];
+    lines.push(format!(
+        "- Model: `{}`",
+        if model.is_empty() { "unset" } else { model }
+    ));
+    lines.push(format!(
+        "- Provider: `{}` ({protocol})",
+        if provider.is_empty() {
+            "auto"
+        } else {
+            provider
+        }
+    ));
+    lines.push(format!("- Base URL: `{base_url}`"));
+    lines.push(format!("- API Key: `{key_status}`"));
+    lines.push(format!("- Permission: `{permission}`"));
+    lines.push(format!("- Workspace: `{}`", workspace.display()));
+
+    if !custom.is_empty() {
+        lines.push(String::new());
+        lines.push(if zh {
+            "**自定义 `model_providers`（可在 `config.json` 中配置第三方或 Aria 模型）**".to_owned()
+        } else {
+            "**Custom `model_providers` (configured via `config.json`)**".to_owned()
+        });
+        for cfg in custom.values() {
+            let model_hint = cfg
+                .default_model
+                .as_deref()
+                .map(|m| format!(" · default `{m}`"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "- `{}` ({}) — `{}` [{}]{model_hint}",
+                cfg.id, cfg.name, cfg.base_url, cfg.protocol
+            ));
+        }
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,5 +777,47 @@ mod tests {
         let picked = detect_zero_config_free_provider_inner(&format!("http://{addr}"), false);
         server.join().unwrap();
         assert_eq!(picked, Some(("ollama".to_string(), "qwen3:8b".to_string())));
+    }
+
+    #[test]
+    fn custom_providers_load_and_status_report_omits_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_dir = dir.path().join(".aria");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        std::fs::write(
+            cfg_dir.join("config.json"),
+            r#"{
+              "model_providers": {
+                "aria-dev": {
+                  "name": "Aria Model Staging",
+                  "base_url": "https://staging.arthera.xyz/v1",
+                  "protocol": "openai",
+                  "api_key_env": "ARIA_DEV_TEST_KEY_UNSET",
+                  "default_model": "aria-coder-7b"
+                },
+                "invalid": { "name": "Missing URL" }
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let providers = load_custom_providers_from_file(&cfg_dir.join("config.json"));
+        assert_eq!(providers.len(), 1);
+        let aria = &providers["aria-dev"];
+        assert_eq!(aria.base_url, "https://staging.arthera.xyz/v1");
+        assert_eq!(aria.protocol, "openai");
+        assert_eq!(aria.default_model.as_deref(), Some("aria-coder-7b"));
+
+        let report = format_endpoint_status_report(
+            "aria-coder-7b",
+            "aria-dev",
+            "http://127.0.0.1:11434",
+            "read-only",
+            dir.path(),
+            false,
+        );
+        assert!(report.contains("https://staging.arthera.xyz/v1"));
+        assert!(report.contains("missing (ARIA_DEV_TEST_KEY_UNSET)"));
+        assert!(report.contains("Aria Model Staging"));
     }
 }
