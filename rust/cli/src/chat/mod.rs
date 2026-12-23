@@ -600,7 +600,10 @@ pub fn run(
                         && session.is_none()
                     {
                         app.help = true;
-                        let _ = native_tx
+                        let turn_tx = native_tx
+                            .for_turn(request["turn_id"].as_str())
+                            .unwrap_or_else(|_| native_tx.clone());
+                        let _ = turn_tx
                             .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
                         deadline = None;
                     } else if !lmstudio_worker
@@ -623,8 +626,15 @@ pub fn run(
                         app.closed = true;
                         break;
                     } else {
-                        let _ = native_tx
-                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                        if kind == "turn.submit" {
+                            if let Ok(turn_tx) = native_tx.for_turn(request["turn_id"].as_str()) {
+                                let _ = turn_tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "turn.completed",
+                                    "status": "ok"
+                                }));
+                            }
+                        }
                     }
                 }
             }
@@ -1466,7 +1476,10 @@ mod tests {
         assert_eq!(req["text"], "/write-mode off");
         assert_eq!(app.permission, "read-only");
         assert_eq!(app.editor.text(), "draft text");
+        assert_eq!(app.turn.as_deref(), req["turn_id"].as_str());
 
+        // Simulate turn.completed clearing the active turn before toggling again.
+        app.turn = None;
         let req2 = press(&mut app, KeyCode::BackTab).expect("should toggle back on");
         assert_eq!(req2["text"], "/write-mode on");
         assert_eq!(app.permission, "workspace-write");

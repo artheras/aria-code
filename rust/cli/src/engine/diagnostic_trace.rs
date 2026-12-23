@@ -251,6 +251,35 @@ impl DiagnosticTraceStore {
             ]
         })
     }
+
+    /// Export redacted regression-eval cases in JSONL format compatible with
+    /// `artheras/evals` (only failed/error lifecycle metadata, never raw secrets).
+    pub fn export_eval_cases_jsonl(&self) -> String {
+        let mut lines = Vec::new();
+        for (idx, ev) in self.trace.iter().enumerate() {
+            let is_failure = matches!(
+                ev.status.as_str(),
+                "failed" | "error" | "timeout" | "cancelled"
+            ) || ev.kind == "turn.failed";
+            if !is_failure {
+                continue;
+            }
+            let case = json!({
+                "id": format!("trace-{:04}", idx + 1),
+                "source": "diagnostic_trace",
+                "kind": ev.kind,
+                "tool": ev.tool,
+                "status": ev.status,
+                "category": if ev.kind.starts_with("tool.") { "tool_reliability" } else { "turn_completion" },
+                "expected_behavior": "Complete cleanly or report an actionable recovery step without looping.",
+                "redacted": true
+            });
+            if let Ok(encoded) = serde_json::to_string(&case) {
+                lines.push(encoded);
+            }
+        }
+        lines.join("\n")
+    }
 }
 
 fn persist_json_atomic(path: &Path, trace: &[DiagnosticEvent]) -> std::io::Result<()> {
@@ -308,5 +337,11 @@ mod tests {
         assert_eq!(restored.trace[TRACE_CAPACITY - 1].status, "failed");
 
         assert!(safe_diagnostic_event(secret, &json!({}), &tools).is_none());
+
+        let eval_jsonl = restored.export_eval_cases_jsonl();
+        assert!(!eval_jsonl.is_empty());
+        assert!(!eval_jsonl.contains(secret));
+        assert!(eval_jsonl.contains("\"category\":\"turn_completion\""));
+        assert!(eval_jsonl.contains("\"redacted\":true"));
     }
 }

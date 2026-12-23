@@ -978,14 +978,43 @@ pub fn run_native_agent_with_history_streaming_steerable(
     let url = format!("{}/api/chat", base_url.trim_end_matches('/'));
     let mut guard = ToolLoopGuard::new(workspace);
     guard.local_model_only = local_model_only;
-    let schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
+    let raw_schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
+    let schemas = if super::turn_recovery::should_use_lite_tool_profile(model) {
+        if let Some(arr) = raw_schemas.as_array() {
+            let filtered: Vec<Value> = arr
+                .iter()
+                .filter(|item| {
+                    item.get("function")
+                        .and_then(|f| f.get("name"))
+                        .and_then(Value::as_str)
+                        .or_else(|| item.get("name").and_then(Value::as_str))
+                        .is_some_and(|n| super::turn_recovery::LITE_CORE_TOOLS.contains(&n))
+                })
+                .cloned()
+                .collect();
+            if filtered.is_empty() {
+                raw_schemas
+            } else {
+                Value::Array(filtered)
+            }
+        } else {
+            raw_schemas
+        }
+    } else {
+        raw_schemas
+    };
     let system_prompt = build_system_prompt_for_turn(workspace, prompt);
     let mut messages = build_agent_messages(system_prompt, history, prompt);
     let agent = super::ollama::http_agent(base_url, timeout);
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
+    let mut repeat_guard = super::turn_recovery::RepeatCallGuard::new(2);
+    let max_rounds_clamped = max_rounds.clamp(1, 16);
+    let mut budget =
+        super::turn_recovery::TurnBudget::new(max_rounds_clamped * 2, timeout.as_secs().max(15));
+    let loop_started = std::time::Instant::now();
 
-    for _ in 0..max_rounds.clamp(1, 16) {
+    for _ in 0..max_rounds_clamped {
         if should_cancel() {
             return Err("cancelled".into());
         }
@@ -1066,6 +1095,24 @@ pub fn run_native_agent_with_history_streaming_steerable(
         }));
         if should_cancel() {
             return Err("cancelled".into());
+        }
+        if calls
+            .iter()
+            .any(|c| repeat_guard.record(&c.name, &c.arguments.to_string()))
+        {
+            messages.push(json!({
+                "role": "user",
+                "content": super::turn_recovery::REPEATED_TOOL_CALL_DIRECTIVE
+            }));
+            continue;
+        }
+        if let super::turn_recovery::BudgetStatus::Exhausted(reason) =
+            budget.tick_step(loop_started.elapsed().as_secs())
+        {
+            return Ok(guard.finalize_turn(
+                workspace,
+                format!("Stopped early because {reason}. Please review the progress so far and continue if needed."),
+            ));
         }
         let results = guard.execute_batch_cancelable(
             workspace,

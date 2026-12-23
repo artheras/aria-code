@@ -195,6 +195,7 @@ fn key_request_inner(app: &mut App, key: KeyEvent) -> Option<Value> {
             if app.ready && app.turn.is_none() {
                 app.next_turn += 1;
                 let id = format!("turn-{}", app.next_turn);
+                app.turn = Some(id.clone());
                 let next_mode =
                     if matches!(app.permission.as_str(), "workspace-write" | "accept-edits") {
                         "read-only"
