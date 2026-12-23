@@ -756,7 +756,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let mode = permission_phrase(app);
     if !mode.is_empty() {
         status_line.push(Span::styled("▸ ", Style::new().fg(p.muted)));
-        status_line.push(Span::styled(mode, Style::new().fg(p.accent)));
+        status_line.push(Span::styled(mode, Style::new().fg(p.muted)));
         status_line.push(Span::raw(" · "));
     }
     let status_style = if app.turn.is_some() {
@@ -2022,9 +2022,10 @@ mod tests {
             };
             terminal.draw(|f| draw(f, &app)).unwrap();
             let buffer = terminal.backend().buffer();
-            // Nine columns, three rows. The name starts two columns past the mascot.
-            assert_eq!(buffer[(2, 1)].symbol(), "▀");
-            assert_eq!(buffer[(6, 1)].symbol(), "▀");
+            // Nine columns, three rows. The name starts two columns past the optical mark.
+            assert_eq!(buffer[(4, 0)].symbol(), "∘");
+            assert_eq!(buffer[(4, 1)].symbol(), "●");
+            assert_eq!(buffer[(4, 2)].symbol(), "∘");
             assert_eq!(buffer[(11, 0)].symbol(), "A");
             assert!(display(&terminal).contains("Aria Code"));
         }

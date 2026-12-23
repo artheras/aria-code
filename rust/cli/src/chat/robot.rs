@@ -151,78 +151,73 @@ impl Robot {
         Self(rows)
     }
 
-    /// Three rows by nine columns (matching Claude Code's footprint): solid
-    /// theme-teal body with stepped cap, 1px side ears, vertical bean eyes
-    /// (black on light, white on dark), and two steady feet on the bottom row.
+    /// Returns true when the active terminal supports crisp inline PNG graphics
+    /// (Kitty, Ghostty, WezTerm, or iTerm2) for the full 2B 32-QAM optical mark.
+    #[allow(dead_code)]
+    pub fn supports_inline_image() -> bool {
+        let term = std::env::var("TERM").unwrap_or_default();
+        let prog = std::env::var("TERM_PROGRAM").unwrap_or_default();
+        std::env::var_os("KITTY_WINDOW_ID").is_some()
+            || std::env::var_os("GHOSTTY_RESOURCES_DIR").is_some()
+            || term.contains("kitty")
+            || matches!(prog.as_str(), "iTerm.app" | "WezTerm" | "ghostty")
+    }
+
+    /// Three rows by nine columns (matching the compact welcome footprint):
+    /// frameless minimal optical aperture for universal B fallback alongside
+    /// modern inline 2B graphics. Zero box borders, zero clutter.
     fn compact_cream(theme: &str) -> Self {
         Self::compact_pose(theme, MascotPose::Idle)
     }
 
-    /// Render a pose of the compact 3x9 mascot for idle blinking, thinking
-    /// eye-scanning, approval alert, or turn-completed happy feedback.
+    /// Render a pose of the compact frameless optical dot (idle, breathing
+    /// blink, subtle focal shift, happy brightness, or amber approval alert).
     pub fn compact_pose(theme: &str, pose: MascotPose) -> Self {
-        let body = if theme == "light" {
-            Color::Rgb(15, 112, 139)
+        let light = theme == "light";
+        let halo = if light {
+            Color::Rgb(156, 162, 174)
         } else {
-            Color::Rgb(91, 192, 216)
+            Color::Rgb(86, 92, 106)
         };
-        let eye = match (pose, theme == "light") {
-            (MascotPose::Alert, true) => Color::Rgb(245, 158, 11),
+        let core = match (pose, light) {
+            (MascotPose::Alert, true) => Color::Rgb(217, 119, 6),
             (MascotPose::Alert, false) => Color::Rgb(249, 180, 103),
-            (_, true) => Color::Rgb(17, 19, 23),
-            (_, false) => Color::Rgb(255, 255, 255),
+            (MascotPose::Blink, true) => Color::Rgb(120, 126, 138),
+            (MascotPose::Blink, false) => Color::Rgb(132, 138, 150),
+            (_, true) => Color::Rgb(20, 22, 26),
+            (_, false) => Color::Rgb(245, 246, 248),
         };
-        // 0 empty, 1 teal body, 2 bean eye.
-        let mut pixels: [[u8; 9]; 6] = [
-            [0, 1, 1, 1, 1, 1, 1, 1, 0],
-            [0, 1, 1, 1, 1, 1, 1, 1, 0],
-            [1, 1, 1, 1, 1, 1, 1, 1, 1],
-            [0, 1, 1, 1, 1, 1, 1, 1, 0],
-            [0, 1, 1, 0, 0, 0, 1, 1, 0],
-            [0, 0, 0, 0, 0, 0, 0, 0, 0],
-        ];
-        match pose {
-            MascotPose::Idle | MascotPose::Alert => {
-                pixels[2][2] = 2;
-                pixels[2][6] = 2;
-            }
-            MascotPose::Blink => {}
-            MascotPose::Happy => {
-                pixels[1][2] = 2;
-                pixels[1][6] = 2;
-            }
-            MascotPose::LookLeft => {
-                pixels[2][1] = 2;
-                pixels[2][5] = 2;
-            }
-            MascotPose::LookRight => {
-                pixels[2][3] = 2;
-                pixels[2][7] = 2;
+        let dot_glyph = match pose {
+            MascotPose::Blink => "•",
+            _ => "●",
+        };
+        let dot_col = match pose {
+            MascotPose::LookLeft => 3,
+            MascotPose::LookRight => 5,
+            _ => 4,
+        };
+        let top = Line::from(vec![
+            Span::raw("    "),
+            Span::styled("∘", Style::new().fg(halo)),
+            Span::raw("    "),
+        ]);
+        let mut mid_spans = Vec::with_capacity(9);
+        for c in 0..9usize {
+            if c == dot_col {
+                mid_spans.push(Span::styled(dot_glyph, Style::new().fg(core)));
+            } else if c == dot_col.saturating_sub(2) || c == dot_col + 2 {
+                mid_spans.push(Span::styled("∘", Style::new().fg(halo)));
+            } else {
+                mid_spans.push(Span::raw(" "));
             }
         }
-        let paint = |code: u8| match code {
-            1 => Some(body),
-            2 => Some(eye),
-            _ => None,
-        };
-        let mut rows = Vec::new();
-        for pair in pixels.chunks(2) {
-            let spans: Vec<Span> = pair[0]
-                .iter()
-                .zip(pair[1])
-                .map(|(&upper, lower)| match (paint(upper), paint(lower)) {
-                    (None, None) => Span::raw(" "),
-                    (Some(color), None) => Span::styled("▀", Style::new().fg(color)),
-                    (None, Some(color)) => Span::styled("▄", Style::new().fg(color)),
-                    (Some(top), Some(bottom)) if top == bottom => {
-                        Span::styled(" ", Style::new().bg(top))
-                    }
-                    (Some(top), Some(bottom)) => Span::styled("▀", Style::new().fg(top).bg(bottom)),
-                })
-                .collect();
-            rows.push(Line::from(spans));
-        }
-        Self(rows)
+        let mid = Line::from(mid_spans);
+        let bot = Line::from(vec![
+            Span::raw("    "),
+            Span::styled("∘", Style::new().fg(halo)),
+            Span::raw("    "),
+        ]);
+        Self(vec![top, mid, bot])
     }
 }
 
@@ -266,30 +261,23 @@ mod tests {
         }
     }
     #[test]
-    fn compact_robot_has_solid_teal_body_bean_eyes_and_two_feet() {
+    fn compact_optical_mark_keeps_three_by_nine_footprint() {
         for theme in ["light", "dark"] {
-            let (body, eye) = if theme == "light" {
-                (Color::Rgb(15, 112, 139), Color::Rgb(17, 19, 23))
-            } else {
-                (Color::Rgb(91, 192, 216), Color::Rgb(255, 255, 255))
-            };
-            let robot = Robot::from_event(&serde_json::json!({
+            let mark = Robot::from_event(&serde_json::json!({
                 "design": "cream-block-v2", "theme": theme
             }));
-            assert_eq!(robot.0.len(), 3);
-            assert!(robot.0.iter().all(|row| row.width() == 9));
-            let face = &robot.0[1].spans;
-            assert_eq!(face[0].style.fg, Some(body));
-            assert_eq!(face[2].style.fg, Some(eye));
-            assert_eq!(face[2].style.bg, Some(body));
-            assert_eq!(face[6].style.fg, Some(eye));
-            assert_eq!(face[6].style.bg, Some(body));
-            let feet = robot.0[2]
-                .spans
+            assert_eq!(mark.0.len(), 3);
+            assert!(mark.0.iter().all(|row| row.width() == 9));
+            let rendered: String = mark
+                .0
                 .iter()
-                .filter(|span| span.style.fg == Some(body) && span.style.bg.is_none())
-                .count();
-            assert_eq!(feet, 4);
+                .flat_map(|row| row.spans.iter().map(|s| s.content.as_ref()))
+                .collect();
+            assert!(rendered.contains('●'), "missing focal dot in {rendered:?}");
+            assert!(
+                !rendered.contains('╭') && !rendered.contains('│'),
+                "unexpected border in {rendered:?}"
+            );
         }
     }
     #[test]
