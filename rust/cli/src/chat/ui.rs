@@ -180,14 +180,25 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let (input_rows, cursor) = app.editor.layout(area.width.saturating_sub(6));
     let robot = &app.robot;
     let robot_width = robot.0.first().map(|line| line.width()).unwrap_or(0) as u16;
-    let show_robot = !robot.0.is_empty() && area.width >= robot_width + 36 && area.height >= 10;
+    let roomy = area.height >= 10 && area.width >= 48;
+    let only_startup_hint = app.entries.iter().all(|e| {
+        e.text
+            .contains("has no usable credentials for the default Google model")
+    });
+    let use_card = roomy && app.turn.is_none() && only_startup_hint;
+    let show_robot =
+        !use_card && !robot.0.is_empty() && area.width >= robot_width + 36 && area.height >= 10;
     let left_padding = if show_robot { robot_width + 2 } else { 0 };
     let input_height = (input_rows.len().min(6) as u16)
         .saturating_add(2)
         .min(area.height / 2);
-    let roomy = area.height >= 10 && area.width >= 48;
     let text_rows = if area.height < 8 {
         1
+    } else if use_card {
+        5 + u16::from(!app.update_notice.is_empty())
+            + u16::from(!app.service_notices.is_empty())
+            + u16::from(app.details)
+            + u16::from(app.turn.is_some() && !app.phase.is_empty())
     } else {
         u16::from(roomy).saturating_mul(2).saturating_add(1)
             + u16::from(!app.update_notice.is_empty())
@@ -267,25 +278,74 @@ pub fn draw(frame: &mut Frame, app: &App) {
         Text::from(session_line(app, p, usize::from(area.width)))
     };
     let mut header_area = parts[0];
-    if show_robot {
-        let lines = if app.robot_design {
-            super::robot::Robot::compact_pose(&app.theme, app.mascot_pose()).0
-        } else {
-            robot.0.clone()
-        };
-        frame.render_widget(
-            Paragraph::new(lines),
-            Rect::new(
-                header_area.x,
-                header_area.y,
-                robot_width,
-                robot.0.len() as u16,
-            ),
-        );
-        header_area.x += left_padding;
-        header_area.width -= left_padding;
+    if use_card {
+        let card_height = 5u16.min(header_area.height);
+        let card_area = Rect::new(header_area.x, header_area.y, header_area.width, card_height);
+        let card_block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(p.muted))
+            .padding(Padding::horizontal(1));
+        let card_inner = card_block.inner(card_area);
+        let card_lines = card_identity_lines(app, p, usize::from(card_inner.width));
+        frame.render_widget(Paragraph::new(card_lines).block(card_block), card_area);
+        let rest_y = card_area.y + card_height;
+        let rest_h = header_area.height.saturating_sub(card_height);
+        if rest_h > 0 {
+            let mut extra = Vec::new();
+            if !app.service_notices.is_empty() {
+                extra.push(Line::styled(
+                    fit(
+                        &app.service_notices.join(" · "),
+                        usize::from(header_area.width),
+                    ),
+                    Style::new().fg(p.warn),
+                ));
+            }
+            if !app.update_notice.is_empty() {
+                extra.push(Line::styled(
+                    app.update_notice.clone(),
+                    Style::new().fg(p.warn),
+                ));
+            }
+            if app.details {
+                extra.push(Line::styled(
+                    format!(
+                        "Aria Code v{} · Rust UI {} · {} {}",
+                        app.version,
+                        env!("CARGO_PKG_VERSION"),
+                        app.tr("session", "会话"),
+                        app.session
+                    ),
+                    Style::new().fg(p.muted),
+                ));
+            }
+            frame.render_widget(
+                Paragraph::new(extra),
+                Rect::new(header_area.x, rest_y, header_area.width, rest_h),
+            );
+        }
+    } else {
+        if show_robot {
+            let lines = if app.robot_design {
+                super::robot::Robot::compact_pose(&app.theme, app.mascot_pose()).0
+            } else {
+                robot.0.clone()
+            };
+            frame.render_widget(
+                Paragraph::new(lines),
+                Rect::new(
+                    header_area.x,
+                    header_area.y,
+                    robot_width,
+                    robot.0.len() as u16,
+                ),
+            );
+            header_area.x += left_padding;
+            header_area.width -= left_padding;
+        }
+        frame.render_widget(Paragraph::new(header), header_area);
     }
-    frame.render_widget(Paragraph::new(header), header_area);
     let mut lines = Vec::new();
     if parts[0].height > 1 {
         lines.push(Line::default());
@@ -296,6 +356,23 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let (group_start, grouped) = inspection_groups(app);
     for (index, entry) in app.entries.iter().enumerate() {
         if entry.text.trim().is_empty() || (entry.detail && !app.details) {
+            continue;
+        }
+        // Collapse verbose default credential paragraph into one calm line on startup.
+        if entry
+            .text
+            .contains("has no usable credentials for the default Google model")
+        {
+            lines.push(Line::from(vec![
+                Span::styled("∘ ", Style::new().fg(p.muted)),
+                Span::styled(
+                    app.tr(
+                        "No model configured · run /model or start with --local",
+                        "未配置模型 · 运行 /model 或使用 --local 启动",
+                    ),
+                    Style::new().fg(p.muted),
+                ),
+            ]));
             continue;
         }
         if grouped.contains(&index) {
@@ -1078,6 +1155,79 @@ fn delivery_lines(text: &str, p: Palette) -> Vec<Line<'static>> {
     out
 }
 
+/// Clean rounded info-card identity lines matching the approved B welcome design:
+/// ● Aria Code v0.171.0
+/// model: ...        dir: ...
+/// branch: ...       mode: ...
+fn card_identity_lines(app: &App, p: Palette, width: usize) -> Vec<Line<'static>> {
+    let mut model = display_model(&app.model);
+    if !app.provider.is_empty() {
+        let provider = display_provider(&app.provider);
+        model = if model.is_empty() {
+            provider
+        } else {
+            format!("{model} · {provider}")
+        };
+    }
+    if model.is_empty() {
+        model = app.tr("unconfigured", "未配置").to_owned();
+    }
+    let dir = workspace_tail(&home_short(&app.workspace), 32);
+    let branch = if app.home_workspace {
+        app.tr("home folder", "主目录").to_owned()
+    } else if app.branch.is_empty() {
+        "-".to_owned()
+    } else {
+        app.branch.clone()
+    };
+    let mode = match app.permission.as_str() {
+        "workspace-write" => app.tr("approval", "需确认"),
+        "read-only" | "plan" => app.tr("read-only", "只读"),
+        "accept-edits" => app.tr("auto-edit", "自动改"),
+        "" => "approval",
+        other => other,
+    };
+    let col = (width / 2).max(24).min(38);
+    let left_top = fit(&format!("model: {model}"), col.saturating_sub(2));
+    let pad_top = " ".repeat(col.saturating_sub(left_top.width()));
+    let left_bot = fit(&format!("branch: {branch}"), col.saturating_sub(2));
+    let pad_bot = " ".repeat(col.saturating_sub(left_bot.width()));
+
+    let ink = if app.theme == "light" {
+        ratatui::style::Color::Rgb(20, 22, 26)
+    } else {
+        ratatui::style::Color::Rgb(245, 246, 248)
+    };
+    let dot_color = match app.mascot_pose() {
+        super::robot::MascotPose::Alert => p.warn,
+        _ => ink,
+    };
+
+    vec![
+        Line::from(vec![
+            Span::styled("● ", Style::new().fg(dot_color)),
+            Span::styled("Aria Code", Style::new().fg(ink).bold()),
+            Span::styled(format!("  v{}", app.version), Style::new().fg(p.muted)),
+        ]),
+        Line::from(vec![
+            Span::styled(left_top, Style::new().fg(p.muted)),
+            Span::raw(pad_top),
+            Span::styled(
+                fit(&format!("dir: {dir}"), width.saturating_sub(col)),
+                Style::new().fg(p.muted),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(left_bot, Style::new().fg(p.muted)),
+            Span::raw(pad_bot),
+            Span::styled(
+                fit(&format!("mode: {mode}"), width.saturating_sub(col)),
+                Style::new().fg(p.muted),
+            ),
+        ]),
+    ]
+}
+
 /// Name, model, and directory: the three lines beside Claude Code's mascot.
 fn identity_lines(app: &App, p: Palette, width: usize) -> Vec<Line<'static>> {
     let mut model = display_model(&app.model);
@@ -1389,12 +1539,14 @@ mod tests {
         terminal.draw(|f| draw(f, &app)).unwrap();
         let shown = display(&terminal);
         assert!(shown.contains("Gemini 3.8 Flash · Google"), "{shown}");
-        assert!(shown.contains("/srv/game · feat/boss"), "{shown}");
+        assert!(shown.contains("/srv/game"), "{shown}");
+        assert!(shown.contains("feat/boss"), "{shown}");
+        assert!(shown.contains("● Aria Code"), "{shown}");
         assert!(!shown.contains("Workspace"), "{shown}");
         // The whole home folder as workspace is called out instead of the branch.
         app.home_workspace = true;
         terminal.draw(|f| draw(f, &app)).unwrap();
-        assert!(display(&terminal).contains("· home folder"));
+        assert!(display(&terminal).contains("home folder"));
     }
 
     #[test]
@@ -2022,11 +2174,10 @@ mod tests {
             };
             terminal.draw(|f| draw(f, &app)).unwrap();
             let buffer = terminal.backend().buffer();
-            // Nine columns, three rows. The name starts two columns past the optical mark.
-            assert_eq!(buffer[(4, 0)].symbol(), "∘");
-            assert_eq!(buffer[(4, 1)].symbol(), "●");
-            assert_eq!(buffer[(4, 2)].symbol(), "∘");
-            assert_eq!(buffer[(11, 0)].symbol(), "A");
+            // Rounded welcome info card displays optical focal dot and Aria Code across resizes.
+            assert_eq!(buffer[(0, 0)].symbol(), "╭");
+            assert_eq!(buffer[(2, 1)].symbol(), "●");
+            assert_eq!(buffer[(4, 1)].symbol(), "A");
             assert!(display(&terminal).contains("Aria Code"));
         }
     }
