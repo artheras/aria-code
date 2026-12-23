@@ -199,11 +199,170 @@ fn normalize_llm_markdown(source: &str) -> String {
                     s = format!("- {rest}");
                 }
             }
-            out_lines.push(s);
+            out_lines.push(normalize_latex_line(&s));
         }
     }
 
     out_lines.join("\n")
+}
+
+/// Replace `\cmd{arg}` occurrences with a formatter closure without pulling in regex.
+fn replace_latex_unary(input: &str, cmd: &str, fmt: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find(cmd) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + cmd.len()..];
+        if let Some(open) = after.strip_prefix('{') {
+            let mut depth = 1usize;
+            let mut end = None;
+            for (idx, ch) in open.char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(idx);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(close) = end {
+                out.push_str(&fmt(&open[..close]));
+                rest = &open[close + 1..];
+                continue;
+            }
+        }
+        out.push_str(cmd);
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Replace `\frac{a}{b}` with readable `a / b` (parenthesizing complex terms).
+fn replace_latex_frac(input: &str) -> String {
+    fn take_braced(s: &str) -> Option<(&str, &str)> {
+        let open = s.strip_prefix('{')?;
+        let mut depth = 1usize;
+        for (idx, ch) in open.char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((&open[..idx], &open[idx + 1..]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    let wrap = |t: &str| {
+        let t = t.trim();
+        if t.contains(' ') || t.contains('+') || t.contains('-') {
+            format!("({t})")
+        } else {
+            t.to_owned()
+        }
+    };
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("\\frac") {
+        out.push_str(&rest[..pos]);
+        let after = rest[pos + 5..].trim_start();
+        if let Some((num, rem1)) = take_braced(after) {
+            if let Some((den, rem2)) = take_braced(rem1.trim_start()) {
+                out.push_str(&format!("{} / {}", wrap(num), wrap(den)));
+                rest = rem2;
+                continue;
+            }
+        }
+        out.push_str("\\frac");
+        rest = &rest[pos + 5..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Render common LaTeX math expressions into crisp, readable terminal Unicode.
+fn normalize_latex_line(line: &str) -> String {
+    if !line.contains('\\') && !line.contains("$$") {
+        return line.to_owned();
+    }
+    let trimmed = line.trim();
+    let (is_display, mut s) = if let Some(inner) = trimmed
+        .strip_prefix("\\[")
+        .and_then(|t| t.strip_suffix("\\]"))
+    {
+        (true, inner.trim().to_owned())
+    } else if let Some(inner) = trimmed
+        .strip_prefix("$$")
+        .and_then(|t| t.strip_suffix("$$"))
+    {
+        (true, inner.trim().to_owned())
+    } else {
+        (false, line.to_owned())
+    };
+    s = s.replace("\\(", "").replace("\\)", "");
+    s = replace_latex_frac(&s);
+    for cmd in [
+        "\\text",
+        "\\mathrm",
+        "\\textbf",
+        "\\mathit",
+        "\\operatorname",
+        "\\mathbf",
+    ] {
+        s = replace_latex_unary(&s, cmd, |inner| inner.to_owned());
+    }
+    s = replace_latex_unary(&s, "\\sqrt", |inner| format!("√({inner})"));
+    for (tex, uni) in [
+        ("\\times", "×"),
+        ("\\div", "÷"),
+        ("\\cdot", "·"),
+        ("\\pm", "±"),
+        ("\\approx", "≈"),
+        ("\\neq", "≠"),
+        ("\\leq", "≤"),
+        ("\\geq", "≥"),
+        ("\\le", "≤"),
+        ("\\ge", "≥"),
+        ("\\sum", "∑"),
+        ("\\prod", "∏"),
+        ("\\int", "∫"),
+        ("\\infty", "∞"),
+        ("\\Rightarrow", "⇒"),
+        ("\\rightarrow", "→"),
+        ("\\leftarrow", "←"),
+        ("\\to", "→"),
+        ("\\notin", "∉"),
+        ("\\in", "∈"),
+        ("\\subset", "⊂"),
+        ("\\forall", "∀"),
+        ("\\exists", "∃"),
+        ("\\alpha", "α"),
+        ("\\beta", "β"),
+        ("\\gamma", "γ"),
+        ("\\delta", "δ"),
+        ("\\epsilon", "ε"),
+        ("\\theta", "θ"),
+        ("\\lambda", "λ"),
+        ("\\mu", "μ"),
+        ("\\pi", "π"),
+        ("\\sigma", "σ"),
+        ("\\omega", "ω"),
+    ] {
+        s = s.replace(tex, uni);
+    }
+    if is_display {
+        format!("> {s}")
+    } else {
+        s
+    }
 }
 
 pub fn render(source: &str, palette: Palette, width: u16) -> Vec<Line<'static>> {
@@ -264,15 +423,18 @@ pub fn render(source: &str, palette: Palette, width: u16) -> Vec<Line<'static>> 
                 };
                 in_diff =
                     language.eq_ignore_ascii_case("diff") || language.eq_ignore_ascii_case("patch");
-                out.push(Line::styled(
-                    if language.is_empty() {
-                        "── code".into()
-                    } else {
-                        format!("── {language}")
-                    },
-                    Style::new().fg(palette.muted),
-                ));
-                styles.push(style.fg(palette.assistant).bg(palette.code_bg));
+                out.push(Line::from(vec![
+                    Span::styled("── ", Style::new().fg(palette.border)),
+                    Span::styled(
+                        if language.is_empty() {
+                            "code".to_owned()
+                        } else {
+                            language
+                        },
+                        Style::new().fg(palette.muted),
+                    ),
+                ]));
+                styles.push(style.fg(palette.accent).bg(palette.code_bg));
                 code = true;
             }
             Event::Start(Tag::List(start)) => {
@@ -334,7 +496,12 @@ pub fn render(source: &str, palette: Palette, width: u16) -> Vec<Line<'static>> 
                                 style.fg(palette.muted)
                             }
                         } else {
-                            style
+                            let trimmed = clean.trim_start();
+                            if trimmed.starts_with('#') || trimmed.starts_with("//") {
+                                style.fg(palette.muted)
+                            } else {
+                                style
+                            }
                         };
                         spans.push(Span::styled(clean.to_owned(), line_style));
                         if line.ends_with('\n') {
@@ -373,7 +540,7 @@ pub fn render(source: &str, palette: Palette, width: u16) -> Vec<Line<'static>> 
                 flush(&mut out, &mut spans);
                 out.push(Line::styled(
                     "─".repeat(usize::from(width.min(40))),
-                    Style::new().fg(palette.muted),
+                    Style::new().fg(palette.border),
                 ));
             }
             Event::End(TagEnd::CodeBlock) => {
@@ -556,5 +723,40 @@ mod tests {
             .iter()
             .flat_map(|l| &l.spans)
             .any(|s| s.content == "@@ -1,2 +1,2 @@" && s.style.fg == Some(p.accent)));
+    }
+
+    #[test]
+    fn renders_latex_formulas_as_readable_terminal_unicode() {
+        let p = Palette::for_theme("dark");
+        let raw = r#"公式如下：
+\[ \text{PV} = \text{访问次数} \]
+比率：\(\frac{a}{b} \times 100 \approx 50\)"#;
+        let rendered = text(&render(raw, p, 80));
+        assert!(rendered.contains("│ PV = 访问次数"), "got:\n{rendered}");
+        assert!(
+            !rendered.contains("\\text"),
+            "raw latex leaked:\n{rendered}"
+        );
+        assert!(rendered.contains("a / b × 100 ≈ 50"), "got:\n{rendered}");
+    }
+
+    #[test]
+    fn dims_comments_in_fenced_code_blocks() {
+        let p = Palette::for_theme("dark");
+        let lines = render("```bash\n# count lines\nwc -l access.log\n```", p, 80);
+        let comment = lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "# count lines")
+            .expect("comment span");
+        assert_eq!(comment.style.fg, Some(p.muted));
+        assert_eq!(comment.style.bg, Some(p.code_bg));
+        let cmd = lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.content == "wc -l access.log")
+            .expect("cmd span");
+        assert_eq!(cmd.style.fg, Some(p.accent));
+        assert_eq!(cmd.style.bg, Some(p.code_bg));
     }
 }
