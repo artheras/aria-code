@@ -295,20 +295,165 @@ pub fn normalize_reasoning_effort(raw: &str) -> Option<&'static str> {
     }
 }
 
-pub fn resolved_reasoning_effort(provider: CloudProvider, model: &str) -> Option<&'static str> {
-    if !matches!(
-        provider,
-        CloudProvider::OpenAI | CloudProvider::Arthera | CloudProvider::OpenRouter
-    ) {
-        return None;
-    }
-    let _ = model;
+/// Reasoning effort configured for this invocation, regardless of provider:
+/// `--reasoning-effort` / `--effort` first, then `ARIA_REASONING_EFFORT`.
+pub fn configured_reasoning_effort() -> Option<&'static str> {
     if let Some(effort) = cli_reasoning_effort() {
         return Some(effort);
     }
     std::env::var("ARIA_REASONING_EFFORT")
         .ok()
         .and_then(|v| normalize_reasoning_effort(&v))
+}
+
+/// Accepted `--reasoning-summary` values.
+pub const REASONING_SUMMARY_VALUES: &str = "auto, concise, detailed, none";
+
+/// Normalize a reasoning summary preference. `off` is accepted as an alias
+/// for `none`.
+pub fn normalize_reasoning_summary(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some("auto"),
+        "concise" => Some("concise"),
+        "detailed" => Some("detailed"),
+        "none" | "off" => Some("none"),
+        _ => None,
+    }
+}
+
+/// Reasoning summary configured for this invocation:
+/// `--reasoning-summary` first, then `ARIA_REASONING_SUMMARY`, else unset.
+pub fn resolved_reasoning_summary() -> Option<&'static str> {
+    if let Some(summary) = CLI_REASONING_SUMMARY
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .to_owned()
+    {
+        return Some(summary);
+    }
+    std::env::var("ARIA_REASONING_SUMMARY")
+        .ok()
+        .and_then(|v| normalize_reasoning_summary(&v))
+}
+
+/// Per-invocation override set from `--reasoning-summary`. It takes
+/// precedence over `ARIA_REASONING_SUMMARY` for the whole process.
+static CLI_REASONING_SUMMARY: std::sync::RwLock<Option<&'static str>> =
+    std::sync::RwLock::new(None);
+
+/// Record the reasoning summary requested on the command line. `None`
+/// (flag not passed) leaves the environment variable in charge. Invalid
+/// values are ignored; callers validate while parsing.
+pub fn apply_cli_reasoning_summary(summary: Option<&str>) -> Option<&'static str> {
+    let normalized = normalize_reasoning_summary(summary?)?;
+    *CLI_REASONING_SUMMARY
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(normalized);
+    Some(normalized)
+}
+
+/// Map a reasoning effort onto Gemini `thinkingConfig.thinkingLevel`.
+/// Gemini exposes `minimal`, `low`, `medium` and `high`, so the two
+/// strongest aria-code levels both map to `high`.
+pub fn gemini_thinking_level(effort: &str) -> Option<&'static str> {
+    match effort {
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" | "xhigh" | "max" => Some("high"),
+        _ => None,
+    }
+}
+
+/// Apply the configured reasoning effort and summary to a provider request
+/// body. Providers without a reasoning control in their request schema
+/// (DeepSeek, xAI, GitHub Models) are left unchanged.
+pub fn apply_reasoning_controls(provider: CloudProvider, payload: &mut serde_json::Value) {
+    apply_reasoning_controls_with(
+        provider,
+        payload,
+        configured_reasoning_effort(),
+        resolved_reasoning_summary(),
+    );
+}
+
+/// Pure form of [`apply_reasoning_controls`] with explicit settings.
+///
+/// - OpenAI-compatible effort providers: top-level `reasoning_effort`
+///   (unchanged from before). Reasoning summaries are only exposed by the
+///   Responses API, which the native client does not call, so a summary
+///   preference is not serialized for these providers.
+/// - Anthropic Messages: `thinking: {"type": "adaptive"}` plus
+///   `output_config: {"effort": <effort>}` (Anthropic accepts `low`,
+///   `medium`, `high`, `xhigh`, `max`). A summary preference sets
+///   `thinking.display` to `summarized`, or `omitted` for `none`.
+/// - Gemini generateContent: `generationConfig.thinkingConfig` with
+///   `thinkingLevel` and, when a summary preference is set,
+///   `includeThoughts` (`false` for `none`).
+pub fn apply_reasoning_controls_with(
+    provider: CloudProvider,
+    payload: &mut serde_json::Value,
+    effort: Option<&str>,
+    summary: Option<&str>,
+) {
+    use serde_json::json;
+    let Some(obj) = payload.as_object_mut() else {
+        return;
+    };
+    match provider {
+        CloudProvider::OpenAI | CloudProvider::Arthera | CloudProvider::OpenRouter => {
+            if let Some(effort) = effort {
+                obj.insert("reasoning_effort".into(), json!(effort));
+            }
+        }
+        CloudProvider::Anthropic => {
+            if effort.is_none() && summary.is_none() {
+                return;
+            }
+            let mut thinking = serde_json::Map::new();
+            thinking.insert("type".into(), json!("adaptive"));
+            match summary {
+                Some("none") => {
+                    thinking.insert("display".into(), json!("omitted"));
+                }
+                Some(_) => {
+                    thinking.insert("display".into(), json!("summarized"));
+                }
+                None => {}
+            }
+            obj.insert("thinking".into(), serde_json::Value::Object(thinking));
+            if let Some(effort) = effort {
+                obj.insert("output_config".into(), json!({ "effort": effort }));
+            }
+        }
+        CloudProvider::Gemini => {
+            if effort.is_none() && summary.is_none() {
+                return;
+            }
+            let generation = obj.entry("generationConfig").or_insert_with(|| json!({}));
+            if !generation.is_object() {
+                *generation = json!({});
+            }
+            let Some(generation) = generation.as_object_mut() else {
+                return;
+            };
+            let thinking = generation
+                .entry("thinkingConfig")
+                .or_insert_with(|| json!({}));
+            if !thinking.is_object() {
+                *thinking = json!({});
+            }
+            let Some(thinking) = thinking.as_object_mut() else {
+                return;
+            };
+            if let Some(level) = effort.and_then(gemini_thinking_level) {
+                thinking.insert("thinkingLevel".into(), json!(level));
+            }
+            if let Some(summary) = summary {
+                thinking.insert("includeThoughts".into(), json!(summary != "none"));
+            }
+        }
+        CloudProvider::DeepSeek | CloudProvider::Xai | CloudProvider::GitHub => {}
+    }
 }
 
 /// Per-invocation override set from `--reasoning-effort` (or `--effort`).
@@ -401,9 +546,7 @@ pub fn stream_cloud_chat_at_endpoint_cancelable(
                     { "role": "user", "content": user_message }
                 ]
             });
-            if let Some(effort) = resolved_reasoning_effort(provider, model_id) {
-                payload["reasoning_effort"] = json!(effort);
-            }
+            apply_reasoning_controls(provider, &mut payload);
             agent
                 .post(url)
                 .header("Authorization", &format!("Bearer {api_key}"))
@@ -411,7 +554,7 @@ pub fn stream_cloud_chat_at_endpoint_cancelable(
                 .send(payload.to_string())
         }
         CloudProvider::Anthropic => {
-            let payload = json!({
+            let mut payload = json!({
                 "model": model_id,
                 "max_tokens": 4096,
                 "stream": true,
@@ -420,6 +563,7 @@ pub fn stream_cloud_chat_at_endpoint_cancelable(
                     { "role": "user", "content": user_message }
                 ]
             });
+            apply_reasoning_controls(provider, &mut payload);
             agent
                 .post(url)
                 .header("x-api-key", api_key)
@@ -428,7 +572,7 @@ pub fn stream_cloud_chat_at_endpoint_cancelable(
                 .send(payload.to_string())
         }
         CloudProvider::Gemini => {
-            let payload = json!({
+            let mut payload = json!({
                 "system_instruction": {
                     "parts": [{ "text": system_prompt }]
                 },
@@ -437,6 +581,7 @@ pub fn stream_cloud_chat_at_endpoint_cancelable(
                     "parts": [{ "text": user_message }]
                 }]
             });
+            apply_reasoning_controls(provider, &mut payload);
             agent
                 .post(url)
                 .content_type("application/json")
@@ -859,52 +1004,245 @@ mod tests {
         // Default: nothing configured.
         unsafe { std::env::remove_var("ARIA_REASONING_EFFORT") };
         assert_eq!(apply_cli_reasoning_effort(None), None);
-        assert_eq!(
-            resolved_reasoning_effort(CloudProvider::OpenAI, "gpt"),
-            None
-        );
+        assert_eq!(configured_reasoning_effort(), None);
 
         // Env var applies when no CLI flag was passed.
         unsafe { std::env::set_var("ARIA_REASONING_EFFORT", "medium") };
-        assert_eq!(
-            resolved_reasoning_effort(CloudProvider::OpenAI, "gpt"),
-            Some("medium")
-        );
+        assert_eq!(configured_reasoning_effort(), Some("medium"));
 
         // CLI flag wins over the env var, normalized.
         assert_eq!(apply_cli_reasoning_effort(Some("HIGH")), Some("high"));
-        for provider in [
-            CloudProvider::OpenAI,
-            CloudProvider::Arthera,
-            CloudProvider::OpenRouter,
-        ] {
-            assert_eq!(resolved_reasoning_effort(provider, "gpt"), Some("high"));
-        }
-        // Providers that do not take reasoning_effort stay untouched.
-        assert_eq!(
-            resolved_reasoning_effort(CloudProvider::Anthropic, "claude"),
-            None
-        );
+        assert_eq!(configured_reasoning_effort(), Some("high"));
+        // The configured effort is provider-independent; per-provider mapping
+        // happens in `apply_reasoning_controls_with`.
+        assert_eq!(configured_reasoning_effort(), Some("high"));
 
         // CLI flag alone, without env.
         unsafe { std::env::remove_var("ARIA_REASONING_EFFORT") };
-        assert_eq!(
-            resolved_reasoning_effort(CloudProvider::OpenRouter, "m"),
-            Some("high")
-        );
+        assert_eq!(configured_reasoning_effort(), Some("high"));
 
         // Invalid CLI values are ignored and do not clobber the override.
         assert_eq!(apply_cli_reasoning_effort(Some("ultra")), None);
-        assert_eq!(
-            resolved_reasoning_effort(CloudProvider::OpenAI, "gpt"),
-            Some("high")
-        );
+        assert_eq!(configured_reasoning_effort(), Some("high"));
 
         clear_cli_reasoning_effort();
         match previous_env {
             Some(value) => unsafe { std::env::set_var("ARIA_REASONING_EFFORT", value) },
             None => unsafe { std::env::remove_var("ARIA_REASONING_EFFORT") },
         }
+    }
+
+    #[test]
+    fn normalize_reasoning_summary_accepts_known_levels() {
+        for level in ["auto", "concise", "detailed", "none"] {
+            assert_eq!(
+                normalize_reasoning_summary(&format!("  {} ", level.to_uppercase())),
+                Some(level)
+            );
+        }
+        assert_eq!(normalize_reasoning_summary("off"), Some("none"));
+        assert_eq!(normalize_reasoning_summary("verbose"), None);
+        assert_eq!(normalize_reasoning_summary(""), None);
+    }
+
+    fn clear_cli_reasoning_summary() {
+        *CLI_REASONING_SUMMARY
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    #[test]
+    fn cli_reasoning_summary_overrides_env_which_overrides_default() {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous_env = std::env::var("ARIA_REASONING_SUMMARY").ok();
+        clear_cli_reasoning_summary();
+
+        // Default: nothing configured.
+        unsafe { std::env::remove_var("ARIA_REASONING_SUMMARY") };
+        assert_eq!(apply_cli_reasoning_summary(None), None);
+        assert_eq!(resolved_reasoning_summary(), None);
+
+        // Env var applies when no CLI flag was passed.
+        unsafe { std::env::set_var("ARIA_REASONING_SUMMARY", "Detailed") };
+        assert_eq!(resolved_reasoning_summary(), Some("detailed"));
+
+        // CLI flag wins over the env var, normalized.
+        assert_eq!(
+            apply_cli_reasoning_summary(Some("CONCISE")),
+            Some("concise")
+        );
+        assert_eq!(resolved_reasoning_summary(), Some("concise"));
+
+        // CLI flag alone, without env.
+        unsafe { std::env::remove_var("ARIA_REASONING_SUMMARY") };
+        assert_eq!(resolved_reasoning_summary(), Some("concise"));
+
+        // Invalid values are ignored and do not clobber the override.
+        assert_eq!(apply_cli_reasoning_summary(Some("verbose")), None);
+        assert_eq!(resolved_reasoning_summary(), Some("concise"));
+
+        // An invalid env value falls back to the default.
+        clear_cli_reasoning_summary();
+        unsafe { std::env::set_var("ARIA_REASONING_SUMMARY", "verbose") };
+        assert_eq!(resolved_reasoning_summary(), None);
+
+        clear_cli_reasoning_summary();
+        match previous_env {
+            Some(value) => unsafe { std::env::set_var("ARIA_REASONING_SUMMARY", value) },
+            None => unsafe { std::env::remove_var("ARIA_REASONING_SUMMARY") },
+        }
+    }
+
+    #[test]
+    fn openai_compatible_payloads_keep_reasoning_effort_only() {
+        for provider in [
+            CloudProvider::OpenAI,
+            CloudProvider::Arthera,
+            CloudProvider::OpenRouter,
+        ] {
+            let mut payload = json!({"model": "m", "messages": []});
+            apply_reasoning_controls_with(provider, &mut payload, Some("xhigh"), Some("detailed"));
+            assert_eq!(
+                payload,
+                json!({"model": "m", "messages": [], "reasoning_effort": "xhigh"})
+            );
+
+            // Summary alone leaves the chat-completions body untouched.
+            let mut payload = json!({"model": "m"});
+            apply_reasoning_controls_with(provider, &mut payload, None, Some("auto"));
+            assert_eq!(payload, json!({"model": "m"}));
+        }
+    }
+
+    #[test]
+    fn providers_without_reasoning_controls_are_unchanged() {
+        for provider in [
+            CloudProvider::DeepSeek,
+            CloudProvider::Xai,
+            CloudProvider::GitHub,
+        ] {
+            let mut payload = json!({"model": "m"});
+            apply_reasoning_controls_with(provider, &mut payload, Some("high"), Some("auto"));
+            assert_eq!(payload, json!({"model": "m"}));
+        }
+    }
+
+    #[test]
+    fn anthropic_payload_maps_effort_and_summary() {
+        let base = json!({"model": "claude", "max_tokens": 4096});
+
+        // Nothing configured: request is unchanged.
+        let mut payload = base.clone();
+        apply_reasoning_controls_with(CloudProvider::Anthropic, &mut payload, None, None);
+        assert_eq!(payload, base);
+
+        // Every accepted effort passes through to output_config.effort.
+        for effort in ["low", "medium", "high", "xhigh", "max"] {
+            let mut payload = base.clone();
+            apply_reasoning_controls_with(
+                CloudProvider::Anthropic,
+                &mut payload,
+                Some(effort),
+                None,
+            );
+            assert_eq!(
+                payload,
+                json!({
+                    "model": "claude",
+                    "max_tokens": 4096,
+                    "thinking": {"type": "adaptive"},
+                    "output_config": {"effort": effort},
+                })
+            );
+        }
+
+        // Summary preference controls thinking.display.
+        for (summary, display) in [
+            ("auto", "summarized"),
+            ("concise", "summarized"),
+            ("detailed", "summarized"),
+            ("none", "omitted"),
+        ] {
+            let mut payload = base.clone();
+            apply_reasoning_controls_with(
+                CloudProvider::Anthropic,
+                &mut payload,
+                Some("medium"),
+                Some(summary),
+            );
+            assert_eq!(
+                payload["thinking"],
+                json!({"type": "adaptive", "display": display})
+            );
+            assert_eq!(payload["output_config"], json!({"effort": "medium"}));
+        }
+
+        // Summary without effort enables adaptive thinking without output_config.
+        let mut payload = base.clone();
+        apply_reasoning_controls_with(CloudProvider::Anthropic, &mut payload, None, Some("auto"));
+        assert_eq!(
+            payload,
+            json!({
+                "model": "claude",
+                "max_tokens": 4096,
+                "thinking": {"type": "adaptive", "display": "summarized"},
+            })
+        );
+    }
+
+    #[test]
+    fn gemini_payload_maps_thinking_level_and_thoughts() {
+        assert_eq!(gemini_thinking_level("low"), Some("low"));
+        assert_eq!(gemini_thinking_level("medium"), Some("medium"));
+        assert_eq!(gemini_thinking_level("high"), Some("high"));
+        assert_eq!(gemini_thinking_level("xhigh"), Some("high"));
+        assert_eq!(gemini_thinking_level("max"), Some("high"));
+
+        let base = json!({"contents": []});
+        let mut payload = base.clone();
+        apply_reasoning_controls_with(CloudProvider::Gemini, &mut payload, None, None);
+        assert_eq!(payload, base);
+
+        let mut payload = base.clone();
+        apply_reasoning_controls_with(CloudProvider::Gemini, &mut payload, Some("max"), None);
+        assert_eq!(
+            payload,
+            json!({"contents": [], "generationConfig": {"thinkingConfig": {"thinkingLevel": "high"}}})
+        );
+
+        let mut payload = base.clone();
+        apply_reasoning_controls_with(
+            CloudProvider::Gemini,
+            &mut payload,
+            Some("low"),
+            Some("concise"),
+        );
+        assert_eq!(
+            payload["generationConfig"]["thinkingConfig"],
+            json!({"thinkingLevel": "low", "includeThoughts": true})
+        );
+
+        // Summary `none` asks Gemini not to return thoughts.
+        let mut payload = base.clone();
+        apply_reasoning_controls_with(CloudProvider::Gemini, &mut payload, None, Some("none"));
+        assert_eq!(
+            payload,
+            json!({"contents": [], "generationConfig": {"thinkingConfig": {"includeThoughts": false}}})
+        );
+
+        // Existing generationConfig keys are preserved.
+        let mut payload = json!({"generationConfig": {"temperature": 0.2, "thinkingConfig": {"thinkingBudget": 5}}});
+        apply_reasoning_controls_with(CloudProvider::Gemini, &mut payload, Some("medium"), None);
+        assert_eq!(payload["generationConfig"]["temperature"], json!(0.2));
+        assert_eq!(
+            payload["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            json!(5)
+        );
+        assert_eq!(
+            payload["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            json!("medium")
+        );
     }
 
     #[test]
