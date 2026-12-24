@@ -29,12 +29,20 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
                 return Err("--provider requires --local in native execution".into())
             }
             "--thinking" | "--local" | "--dangerously-skip-permissions" if inline.is_none() => (),
-            "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir" => {
+            "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir"
+            | "--reasoning-effort" | "--effort" => {
                 let value = inline
                     .or_else(|| args.next().and_then(|v| v.to_str()))
                     .ok_or_else(|| format!("{name} requires a value"))?;
                 if value.is_empty() || value.starts_with('-') {
                     return Err(format!("{name} requires a non-empty value"));
+                }
+                if matches!(name, "--reasoning-effort" | "--effort")
+                    && crate::engine::cloud::normalize_reasoning_effort(value).is_none()
+                {
+                    return Err(
+                        "reasoning-effort must be one of: low, medium, high, xhigh, max".into(),
+                    );
                 }
             }
             _ => {
@@ -81,7 +89,7 @@ pub fn parse_exec_argv(
                         .map_or((other, None), |(k, v)| (k, Some(v)));
                     match name {
                         "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir"
-                        | "--read-dir" => {
+                        | "--read-dir" | "--reasoning-effort" | "--effort" => {
                             let value = if let Some(value) = inline {
                                 OsString::from(value)
                             } else {
@@ -124,7 +132,7 @@ pub fn parse_exec_argv(
                     .map_or((other, None), |(k, v)| (k, Some(v)));
                 match name {
                     "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir"
-                    | "--read-dir" => {
+                    | "--read-dir" | "--reasoning-effort" | "--effort" => {
                         let value = if let Some(value) = inline {
                             OsString::from(value)
                         } else {

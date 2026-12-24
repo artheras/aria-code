@@ -3272,6 +3272,32 @@ mod tests {
     }
 
     #[test]
+    fn native_exec_forwards_reasoning_effort_to_the_stream_runtime() {
+        for flag in ["--reasoning-effort", "--effort"] {
+            let opts = options(&["exec", "hello", flag, "high"]).unwrap();
+            let Mode::Exec { args, .. } = opts.mode else {
+                panic!("expected exec mode");
+            };
+            assert_eq!(args, [flag, "high"]);
+            let opts = options(&["exec", &format!("{flag}=low"), "hello"]).unwrap();
+            let Mode::Exec { args, .. } = opts.mode else {
+                panic!("expected exec mode");
+            };
+            assert_eq!(args, [flag, "low"]);
+            // The forwarded flag is understood by the native stream parser.
+            let mut stream_args = vec![
+                OsString::from("--format=jsonl"),
+                OsString::from("--prompt=hello"),
+            ];
+            stream_args.extend(args);
+            let parsed = engine::stream_mode::parse_stream_args(stream_args).unwrap();
+            assert_eq!(parsed.reasoning_effort.as_deref(), Some("low"));
+        }
+        assert!(options(&["exec", "hello", "--reasoning-effort", "ultra"]).is_err());
+        assert!(options(&["exec", "hello", "--effort"]).is_err());
+    }
+
+    #[test]
     fn native_exec_accepts_an_explicit_provider_only_in_local_mode() {
         assert!(options(&["exec", "hello", "--provider=ollama"]).is_err());
         for args in [

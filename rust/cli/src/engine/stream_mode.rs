@@ -72,7 +72,7 @@ pub fn parse_stream_args(
             "--url" => url = Some(next_val(flag, inline, &mut iter)?),
             "--local" => local = true,
             "--dangerously-skip-permissions" => allow_write = true,
-            "--reasoning-effort" => {
+            "--reasoning-effort" | "--effort" => {
                 let raw = next_val(flag, inline, &mut iter)?;
                 let normalized = cloud::normalize_reasoning_effort(&raw).ok_or_else(|| {
                     "reasoning-effort must be one of: low, medium, high, xhigh, max".to_string()
@@ -294,6 +294,8 @@ pub fn run_stream_with_writer<W: Write>(
             let _ = emit_event(*w, &event);
         }
     };
+
+    cloud::apply_cli_reasoning_effort(opts.reasoning_effort.as_deref());
 
     let answer_res = agent::with_allowed_tools_scope(&opts.allow_tools, || {
         if !opts.local {
@@ -644,5 +646,39 @@ mod tests {
         );
         assert!(event.get("command_status").is_none());
         assert_eq!(completed_turn_event(&checks)["status"], "ok");
+    }
+
+    #[test]
+    fn parses_reasoning_effort_flag_and_effort_alias() {
+        for flag in ["--reasoning-effort", "--effort"] {
+            let inline = parse_stream_args(vec![
+                OsString::from("--format=jsonl"),
+                OsString::from("--prompt=hi"),
+                OsString::from(format!("{flag}=XHigh")),
+            ])
+            .unwrap();
+            assert_eq!(inline.reasoning_effort.as_deref(), Some("xhigh"));
+            let separate = parse_stream_args(vec![
+                OsString::from("--format=jsonl"),
+                OsString::from("--prompt=hi"),
+                OsString::from(flag),
+                OsString::from("max"),
+            ])
+            .unwrap();
+            assert_eq!(separate.reasoning_effort.as_deref(), Some("max"));
+        }
+        let absent = parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+        ])
+        .unwrap();
+        assert_eq!(absent.reasoning_effort, None);
+        assert!(parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+            OsString::from("--reasoning-effort=ultra"),
+        ])
+        .is_err());
+        assert!(parse_stream_args(vec![OsString::from("--effort")]).is_err());
     }
 }

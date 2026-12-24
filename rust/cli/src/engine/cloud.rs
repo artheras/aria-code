@@ -303,9 +303,36 @@ pub fn resolved_reasoning_effort(provider: CloudProvider, model: &str) -> Option
         return None;
     }
     let _ = model;
+    if let Some(effort) = cli_reasoning_effort() {
+        return Some(effort);
+    }
     std::env::var("ARIA_REASONING_EFFORT")
         .ok()
         .and_then(|v| normalize_reasoning_effort(&v))
+}
+
+/// Per-invocation override set from `--reasoning-effort` (or `--effort`).
+/// It takes precedence over `ARIA_REASONING_EFFORT` for the whole process,
+/// including worker threads spawned by `app` mode.
+static CLI_REASONING_EFFORT: std::sync::RwLock<Option<&'static str>> = std::sync::RwLock::new(None);
+
+fn cli_reasoning_effort() -> Option<&'static str> {
+    CLI_REASONING_EFFORT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .to_owned()
+}
+
+/// Record the reasoning effort requested on the command line for this
+/// invocation. `None` (flag not passed) leaves the environment variable in
+/// charge. Invalid values are ignored; callers validate while parsing.
+/// Returns the normalized effort when one was applied.
+pub fn apply_cli_reasoning_effort(effort: Option<&str>) -> Option<&'static str> {
+    let normalized = normalize_reasoning_effort(effort?)?;
+    *CLI_REASONING_EFFORT
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(normalized);
+    Some(normalized)
 }
 
 /// Stream a cloud LLM completion natively via SSE without spawning Python.
@@ -812,6 +839,72 @@ mod tests {
             );
         }
         assert_eq!(normalize_reasoning_effort("ultra"), None);
+    }
+
+    fn clear_cli_reasoning_effort() {
+        *CLI_REASONING_EFFORT
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    #[test]
+    fn cli_reasoning_effort_overrides_env_which_overrides_default() {
+        // Process-wide state: keep this test's mutations from interleaving
+        // with other tests that resolve reasoning effort.
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous_env = std::env::var("ARIA_REASONING_EFFORT").ok();
+        clear_cli_reasoning_effort();
+
+        // Default: nothing configured.
+        unsafe { std::env::remove_var("ARIA_REASONING_EFFORT") };
+        assert_eq!(apply_cli_reasoning_effort(None), None);
+        assert_eq!(
+            resolved_reasoning_effort(CloudProvider::OpenAI, "gpt"),
+            None
+        );
+
+        // Env var applies when no CLI flag was passed.
+        unsafe { std::env::set_var("ARIA_REASONING_EFFORT", "medium") };
+        assert_eq!(
+            resolved_reasoning_effort(CloudProvider::OpenAI, "gpt"),
+            Some("medium")
+        );
+
+        // CLI flag wins over the env var, normalized.
+        assert_eq!(apply_cli_reasoning_effort(Some("HIGH")), Some("high"));
+        for provider in [
+            CloudProvider::OpenAI,
+            CloudProvider::Arthera,
+            CloudProvider::OpenRouter,
+        ] {
+            assert_eq!(resolved_reasoning_effort(provider, "gpt"), Some("high"));
+        }
+        // Providers that do not take reasoning_effort stay untouched.
+        assert_eq!(
+            resolved_reasoning_effort(CloudProvider::Anthropic, "claude"),
+            None
+        );
+
+        // CLI flag alone, without env.
+        unsafe { std::env::remove_var("ARIA_REASONING_EFFORT") };
+        assert_eq!(
+            resolved_reasoning_effort(CloudProvider::OpenRouter, "m"),
+            Some("high")
+        );
+
+        // Invalid CLI values are ignored and do not clobber the override.
+        assert_eq!(apply_cli_reasoning_effort(Some("ultra")), None);
+        assert_eq!(
+            resolved_reasoning_effort(CloudProvider::OpenAI, "gpt"),
+            Some("high")
+        );
+
+        clear_cli_reasoning_effort();
+        match previous_env {
+            Some(value) => unsafe { std::env::set_var("ARIA_REASONING_EFFORT", value) },
+            None => unsafe { std::env::remove_var("ARIA_REASONING_EFFORT") },
+        }
     }
 
     #[test]
