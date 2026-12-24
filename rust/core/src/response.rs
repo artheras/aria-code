@@ -319,8 +319,10 @@ pub fn parse_gemini_turn(raw: &str) -> Result<(String, Vec<ToolCall>), String> {
     let mut text_parts = Vec::new();
     let mut calls = Vec::new();
     for part in parts {
+        // Thought summaries (`"thought": true`) are not answer text.
+        let is_thought = part.get("thought").and_then(Value::as_bool) == Some(true);
         if let Some(t) = part.get("text").and_then(Value::as_str) {
-            if !t.is_empty() {
+            if !t.is_empty() && !is_thought {
                 text_parts.push(t.to_owned());
             }
         }
@@ -419,8 +421,40 @@ pub fn parse_gemini_sse_data(data: &str) -> Option<(String, bool)> {
         .get("parts")?
         .as_array()?
         .iter()
+        .filter(|part| part.get("thought").and_then(Value::as_bool) != Some(true))
         .filter_map(|part| part.get("text").and_then(Value::as_str))
         .collect::<String>();
     let done = candidate.get("finishReason").is_some_and(|r| !r.is_null());
     Some((text, done))
+}
+
+#[cfg(test)]
+mod thought_summary_tests {
+    use super::*;
+
+    #[test]
+    fn gemini_turn_skips_thought_summary_parts() {
+        let raw = json!({"candidates": [{"content": {"parts": [
+            {"text": "internal summary", "thought": true},
+            {"text": "visible answer"},
+            {"functionCall": {"name": "read_file", "args": {"path": "a.rs"}}}
+        ]}}]})
+        .to_string();
+        let (content, calls) = parse_gemini_turn(&raw).unwrap();
+        assert_eq!(content, "visible answer");
+        assert_eq!(calls.len(), 1);
+    }
+
+    #[test]
+    fn gemini_sse_skips_thought_summary_parts() {
+        let data = json!({"candidates": [{"content": {"parts": [
+            {"text": "internal summary", "thought": true},
+            {"text": "visible"}
+        ]}}]})
+        .to_string();
+        assert_eq!(
+            parse_gemini_sse_data(&data),
+            Some(("visible".into(), false))
+        );
+    }
 }

@@ -25,6 +25,7 @@ pub struct StreamOptions {
     pub local: bool,
     pub allow_write: bool,
     pub reasoning_effort: Option<String>,
+    pub reasoning_summary: Option<String>,
     pub allow_tools: Vec<String>,
     pub read_dirs: Vec<String>,
     pub write_dirs: Vec<String>,
@@ -41,6 +42,7 @@ pub fn parse_stream_args(
     let mut local = false;
     let mut allow_write = false;
     let mut reasoning_effort: Option<String> = None;
+    let mut reasoning_summary: Option<String> = None;
     let mut allow_tools = Vec::new();
     let mut read_dirs = Vec::new();
     let mut write_dirs = Vec::new();
@@ -79,6 +81,16 @@ pub fn parse_stream_args(
                 })?;
                 reasoning_effort = Some(normalized.to_string());
             }
+            "--reasoning-summary" => {
+                let raw = next_val(flag, inline, &mut iter)?;
+                let normalized = cloud::normalize_reasoning_summary(&raw).ok_or_else(|| {
+                    format!(
+                        "reasoning-summary must be one of: {}",
+                        cloud::REASONING_SUMMARY_VALUES
+                    )
+                })?;
+                reasoning_summary = Some(normalized.to_string());
+            }
             "--quiet" | "--no-banner" | "--thinking" | "--resume-last" => {}
             "--allow-tools" => {
                 let raw = next_val(flag, inline, &mut iter)?;
@@ -111,6 +123,7 @@ pub fn parse_stream_args(
         local,
         allow_write,
         reasoning_effort,
+        reasoning_summary,
         allow_tools,
         read_dirs,
         write_dirs,
@@ -296,6 +309,7 @@ pub fn run_stream_with_writer<W: Write>(
     };
 
     cloud::apply_cli_reasoning_effort(opts.reasoning_effort.as_deref());
+    cloud::apply_cli_reasoning_summary(opts.reasoning_summary.as_deref());
 
     let answer_res = agent::with_allowed_tools_scope(&opts.allow_tools, || {
         if !opts.local {
@@ -680,5 +694,42 @@ mod tests {
         ])
         .is_err());
         assert!(parse_stream_args(vec![OsString::from("--effort")]).is_err());
+    }
+
+    #[test]
+    fn parses_reasoning_summary_flag() {
+        let inline = parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+            OsString::from("--reasoning-summary=Detailed"),
+        ])
+        .unwrap();
+        assert_eq!(inline.reasoning_summary.as_deref(), Some("detailed"));
+        let separate = parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+            OsString::from("--reasoning-summary"),
+            OsString::from("off"),
+        ])
+        .unwrap();
+        assert_eq!(separate.reasoning_summary.as_deref(), Some("none"));
+        let absent = parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+        ])
+        .unwrap();
+        assert_eq!(absent.reasoning_summary, None);
+        assert!(parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+            OsString::from("--reasoning-summary=verbose")
+        ])
+        .is_err());
+        assert!(parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+            OsString::from("--reasoning-summary")
+        ])
+        .is_err());
     }
 }

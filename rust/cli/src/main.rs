@@ -3272,6 +3272,28 @@ mod tests {
     }
 
     #[test]
+    fn native_exec_forwards_reasoning_summary_to_the_stream_runtime() {
+        let opts = options(&["exec", "hello", "--reasoning-summary", "concise"]).unwrap();
+        let Mode::Exec { args, .. } = opts.mode else {
+            panic!("expected exec mode");
+        };
+        assert_eq!(args, ["--reasoning-summary", "concise"]);
+        let opts = options(&["exec", "--reasoning-summary=DETAILED", "hello"]).unwrap();
+        let Mode::Exec { args, .. } = opts.mode else {
+            panic!("expected exec mode");
+        };
+        let mut stream_args = vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hello"),
+        ];
+        stream_args.extend(args);
+        let parsed = engine::stream_mode::parse_stream_args(stream_args).unwrap();
+        assert_eq!(parsed.reasoning_summary.as_deref(), Some("detailed"));
+        assert!(options(&["exec", "hello", "--reasoning-summary", "verbose"]).is_err());
+        assert!(options(&["exec", "hello", "--reasoning-summary"]).is_err());
+    }
+
+    #[test]
     fn native_exec_forwards_reasoning_effort_to_the_stream_runtime() {
         for flag in ["--reasoning-effort", "--effort"] {
             let opts = options(&["exec", "hello", flag, "high"]).unwrap();

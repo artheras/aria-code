@@ -29,6 +29,40 @@ fn cloud_io_error(cancelled: bool, context: &str, error: impl std::fmt::Display)
     }
 }
 
+/// Thinking blocks (`thinking` / `redacted_thinking`) from an Anthropic
+/// Messages response, in their original order.
+fn anthropic_thinking_blocks(raw: &str) -> Vec<Value> {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|val| val.get("content").and_then(Value::as_array).cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|block| {
+            matches!(
+                block.get("type").and_then(Value::as_str),
+                Some("thinking" | "redacted_thinking")
+            )
+        })
+        .collect()
+}
+
+/// The model's response parts from a Gemini response when any part carries
+/// a `thoughtSignature` or is a thought summary; `None` otherwise.
+fn gemini_signed_model_parts(raw: &str) -> Option<Vec<Value>> {
+    let val = serde_json::from_str::<Value>(raw).ok()?;
+    let parts = val
+        .get("candidates")?
+        .get(0)?
+        .get("content")?
+        .get("parts")?
+        .as_array()?;
+    let signed = parts.iter().any(|part| {
+        part.get("thoughtSignature").is_some()
+            || part.get("thought").and_then(Value::as_bool) == Some(true)
+    });
+    signed.then(|| parts.clone())
+}
+
 /// Compact older Gemini `contents` entries when estimated token usage exceeds
 /// `max_tokens`, always cutting at a plain `user` text turn so `functionCall` /
 /// `functionResponse` pairs are never orphaned.
@@ -135,13 +169,14 @@ pub(super) fn run_messages_agent_with_history(
                 &json!({"ok": true, "summary": "Compacted older conversation context"}),
             );
         }
-        let payload = json!({
+        let mut payload = json!({
             "model": model_id,
             "max_tokens": 4096,
             "system": system_prompt,
             "messages": messages,
             "tools": schemas,
         });
+        super::super::cloud::apply_reasoning_controls(CloudProvider::Anthropic, &mut payload);
         let mut resp = agent
             .post(endpoint_url)
             .header("x-api-key", api_key)
@@ -213,7 +248,9 @@ pub(super) fn run_messages_agent_with_history(
             ));
         }
 
-        let mut assistant_blocks = Vec::new();
+        // Extended thinking requires the assistant's thinking blocks to be
+        // passed back unchanged ahead of the tool_use blocks.
+        let mut assistant_blocks = anthropic_thinking_blocks(&raw);
         if !content.is_empty() {
             assistant_blocks.push(json!({ "type": "text", "text": content }));
         }
@@ -300,11 +337,12 @@ pub(super) fn run_gemini_agent_with_history(
                 &json!({"ok": true, "summary": "Compacted older conversation context"}),
             );
         }
-        let payload = json!({
+        let mut payload = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents,
             "tools": tools_decl,
         });
+        super::super::cloud::apply_reasoning_controls(CloudProvider::Gemini, &mut payload);
         let mut resp = agent
             .post(endpoint_url)
             .content_type("application/json")
@@ -374,14 +412,18 @@ pub(super) fn run_gemini_agent_with_history(
             ));
         }
 
-        let mut model_parts = Vec::new();
-        if !content.is_empty() {
-            model_parts.push(json!({ "text": content }));
-        }
-        for c in &calls {
-            model_parts.push(json!({
-                "functionCall": { "name": c.name, "args": c.arguments }
-            }));
+        // Keep the model's parts verbatim when they carry thought
+        // signatures or thought summaries, which must be returned as-is.
+        let mut model_parts = gemini_signed_model_parts(&raw).unwrap_or_default();
+        if model_parts.is_empty() {
+            if !content.is_empty() {
+                model_parts.push(json!({ "text": content }));
+            }
+            for c in &calls {
+                model_parts.push(json!({
+                    "functionCall": { "name": c.name, "args": c.arguments }
+                }));
+            }
         }
         contents.push(json!({ "role": "model", "parts": model_parts }));
 
@@ -685,9 +727,7 @@ pub(super) fn run_cloud_agent_at_endpoint(
             "messages": messages,
             "tools": schemas,
         });
-        if let Some(effort) = super::super::cloud::resolved_reasoning_effort(provider, model_id) {
-            payload["reasoning_effort"] = json!(effort);
-        }
+        super::super::cloud::apply_reasoning_controls(provider, &mut payload);
         let mut resp = agent
             .post(endpoint_url)
             .header("Authorization", &format!("Bearer {api_key}"))
@@ -820,5 +860,51 @@ mod gemini_compact_tests {
                     .is_some_and(|ps| ps.iter().any(|p| p.get("functionCall").is_some()))
             })
         );
+    }
+}
+
+#[cfg(test)]
+mod reasoning_echo_tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_thinking_blocks_are_kept_in_order() {
+        let raw = json!({"content": [
+            {"type": "thinking", "thinking": "plan", "signature": "sig"},
+            {"type": "text", "text": "ok"},
+            {"type": "redacted_thinking", "data": "xyz"},
+            {"type": "tool_use", "id": "t1", "name": "read_file", "input": {}}
+        ]})
+        .to_string();
+        assert_eq!(
+            anthropic_thinking_blocks(&raw),
+            vec![
+                json!({"type": "thinking", "thinking": "plan", "signature": "sig"}),
+                json!({"type": "redacted_thinking", "data": "xyz"}),
+            ]
+        );
+        assert!(anthropic_thinking_blocks("not json").is_empty());
+        assert!(
+            anthropic_thinking_blocks(r#"{"content":[{"type":"text","text":"hi"}]}"#).is_empty()
+        );
+    }
+
+    #[test]
+    fn gemini_signed_parts_are_returned_verbatim() {
+        let signed = json!({"candidates": [{"content": {"parts": [
+            {"text": "summary", "thought": true},
+            {"functionCall": {"name": "read_file", "args": {"path": "a.rs"}}, "thoughtSignature": "abc"}
+        ]}}]})
+        .to_string();
+        let parts = gemini_signed_model_parts(&signed).expect("signed parts");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[1]["thoughtSignature"], json!("abc"));
+
+        let unsigned = json!({"candidates": [{"content": {"parts": [
+            {"functionCall": {"name": "read_file", "args": {}}}
+        ]}}]})
+        .to_string();
+        assert_eq!(gemini_signed_model_parts(&unsigned), None);
+        assert_eq!(gemini_signed_model_parts("not json"), None);
     }
 }

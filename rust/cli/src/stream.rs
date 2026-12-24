@@ -29,8 +29,15 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
                 return Err("--provider requires --local in native execution".into())
             }
             "--thinking" | "--local" | "--dangerously-skip-permissions" if inline.is_none() => (),
-            "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir" | "--read-dir"
-            | "--reasoning-effort" | "--effort" => {
+            "--model"
+            | "--provider"
+            | "--url"
+            | "--allow-tools"
+            | "--add-dir"
+            | "--read-dir"
+            | "--reasoning-effort"
+            | "--effort"
+            | "--reasoning-summary" => {
                 let value = inline
                     .or_else(|| args.next().and_then(|v| v.to_str()))
                     .ok_or_else(|| format!("{name} requires a value"))?;
@@ -43,6 +50,14 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
                     return Err(
                         "reasoning-effort must be one of: low, medium, high, xhigh, max".into(),
                     );
+                }
+                if name == "--reasoning-summary"
+                    && crate::engine::cloud::normalize_reasoning_summary(value).is_none()
+                {
+                    return Err(format!(
+                        "reasoning-summary must be one of: {}",
+                        crate::engine::cloud::REASONING_SUMMARY_VALUES
+                    ));
                 }
             }
             _ => {
@@ -88,8 +103,15 @@ pub fn parse_exec_argv(
                         .split_once('=')
                         .map_or((other, None), |(k, v)| (k, Some(v)));
                     match name {
-                        "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir"
-                        | "--read-dir" | "--reasoning-effort" | "--effort" => {
+                        "--model"
+                        | "--provider"
+                        | "--url"
+                        | "--allow-tools"
+                        | "--add-dir"
+                        | "--read-dir"
+                        | "--reasoning-effort"
+                        | "--effort"
+                        | "--reasoning-summary" => {
                             let value = if let Some(value) = inline {
                                 OsString::from(value)
                             } else {
@@ -131,8 +153,15 @@ pub fn parse_exec_argv(
                     .split_once('=')
                     .map_or((other, None), |(k, v)| (k, Some(v)));
                 match name {
-                    "--model" | "--provider" | "--url" | "--allow-tools" | "--add-dir"
-                    | "--read-dir" | "--reasoning-effort" | "--effort" => {
+                    "--model"
+                    | "--provider"
+                    | "--url"
+                    | "--allow-tools"
+                    | "--add-dir"
+                    | "--read-dir"
+                    | "--reasoning-effort"
+                    | "--effort"
+                    | "--reasoning-summary" => {
                         let value = if let Some(value) = inline {
                             OsString::from(value)
                         } else {
