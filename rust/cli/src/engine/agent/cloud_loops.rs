@@ -87,39 +87,6 @@ fn compact_gemini_contents_if_needed(
     true
 }
 
-#[cfg(test)]
-mod gemini_compact_tests {
-    use super::*;
-
-    #[test]
-    fn compacts_long_gemini_history_without_splitting_function_pairs() {
-        let big = "a".repeat(2000);
-        let mut contents = vec![
-            json!({"role": "user", "parts": [{"text": format!("old question {big}")}]}),
-            json!({"role": "model", "parts": [{"text": format!("old answer {big}")}]}),
-            json!({"role": "model", "parts": [{"functionCall": {"name": "read_file", "args": {"path": "a.rs"}}}]}),
-            json!({"role": "user", "parts": [{"functionResponse": {"name": "read_file", "response": {"result": "ok"}}}]}),
-            json!({"role": "user", "parts": [{"text": "recent question"}]}),
-            json!({"role": "model", "parts": [{"text": "recent answer"}]}),
-        ];
-        assert!(compact_gemini_contents_if_needed(&mut contents, 200, 4));
-        let summary = contents[0]["parts"][0]["text"].as_str().unwrap();
-        assert!(summary.contains("Earlier conversation compacted"));
-        // The functionResponse pair must never sit at index 1 without its matching functionCall.
-        assert!(
-            contents.iter().all(|c| {
-                c["parts"]
-                    .as_array()
-                    .is_none_or(|ps| ps.iter().all(|p| p.get("functionResponse").is_none()))
-            }) || contents.iter().any(|c| {
-                c["parts"]
-                    .as_array()
-                    .is_some_and(|ps| ps.iter().any(|p| p.get("functionCall").is_some()))
-            })
-        );
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_messages_agent_with_history(
     endpoint_url: &str,
@@ -821,4 +788,37 @@ pub(super) fn run_cloud_agent_at_endpoint(
     }
     aria_core::execution::ensure_running(should_cancel())?;
     Err("Cloud agent exceeded max_rounds without final answer".into())
+}
+
+#[cfg(test)]
+mod gemini_compact_tests {
+    use super::*;
+
+    #[test]
+    fn compacts_long_gemini_history_without_splitting_function_pairs() {
+        let big = "a".repeat(2000);
+        let mut contents = vec![
+            json!({"role": "user", "parts": [{"text": format!("old question {big}")}]}),
+            json!({"role": "model", "parts": [{"text": format!("old answer {big}")}]}),
+            json!({"role": "model", "parts": [{"functionCall": {"name": "read_file", "args": {"path": "a.rs"}}}]}),
+            json!({"role": "user", "parts": [{"functionResponse": {"name": "read_file", "response": {"result": "ok"}}}]}),
+            json!({"role": "user", "parts": [{"text": "recent question"}]}),
+            json!({"role": "model", "parts": [{"text": "recent answer"}]}),
+        ];
+        assert!(compact_gemini_contents_if_needed(&mut contents, 200, 4));
+        let summary = contents[0]["parts"][0]["text"].as_str().unwrap();
+        assert!(summary.contains("Earlier conversation compacted"));
+        // The functionResponse pair must never sit at index 1 without its matching functionCall.
+        assert!(
+            contents.iter().all(|c| {
+                c["parts"]
+                    .as_array()
+                    .is_none_or(|ps| ps.iter().all(|p| p.get("functionResponse").is_none()))
+            }) || contents.iter().any(|c| {
+                c["parts"]
+                    .as_array()
+                    .is_some_and(|ps| ps.iter().any(|p| p.get("functionCall").is_some()))
+            })
+        );
+    }
 }
