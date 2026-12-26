@@ -45,6 +45,7 @@ pub(super) enum NativeRoute {
     Hooks(String),
     Sandbox,
     Compact,
+    Context,
     Roi,
     Memory(String),
     Todo(String),
@@ -220,6 +221,9 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
     if text == "/compact" {
         return Some(NativeRoute::Compact);
     }
+    if text == "/context" {
+        return Some(NativeRoute::Context);
+    }
     if text == "/roi" || text == "/cost" || text == "/usage" {
         return Some(NativeRoute::Roi);
     }
@@ -348,7 +352,7 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
             .to_ascii_lowercase();
         let mode = match arg.as_str() {
             "on" | "1" | "true" | "enable" => Some(true),
-            "off" | "0" | "false" | "disable" => Some(false),
+            "off" | "0" | "false" | "disable" | "ask" => Some(false),
             _ => None,
         };
         return Some(NativeRoute::WriteMode(mode));
@@ -429,6 +433,206 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
     None
 }
 
+fn make_tui_approval_context(
+    ws_path: &Path,
+    allow_write: bool,
+    permission_label: &str,
+    tx: &NativeEvents,
+    cancel: &aria_core::execution::CancellationToken,
+    session_grants: &crate::engine::approval::SessionGrants,
+    pending_approvals: &super::PendingApprovals,
+) -> crate::engine::approval::ApprovalContext {
+    let mode = if allow_write {
+        crate::engine::approval::ApprovalPolicyMode::AllowAll
+    } else if permission_label == "read-only" {
+        crate::engine::approval::ApprovalPolicyMode::Deny
+    } else {
+        crate::engine::approval::ApprovalPolicyMode::Ask
+    };
+    let policy = crate::engine::approval::EffectiveApprovalPolicy {
+        mode,
+        source: crate::engine::approval::ApprovalPolicySource::Default,
+        tty: true,
+        allow_tools: vec![],
+    };
+    let tx_cl = tx.clone();
+    let cancel_cl = cancel.clone();
+    let pending_cl = Arc::clone(pending_approvals);
+    let _ws_owned = ws_path.to_path_buf();
+    let prompt_fn: crate::engine::approval::ApprovalPromptFn = Arc::new(move |req| {
+        let req_id = format!(
+            "native-approval-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let (resp_tx, resp_rx) = std::sync::mpsc::channel::<i64>();
+        if let Ok(mut map) = pending_cl.lock() {
+            map.insert(req_id.clone(), resp_tx);
+        }
+        let choices = if req.allow_session_scope {
+            json!([
+                ["Allow once", ""],
+                ["Allow for this session", req.target],
+                ["Deny", ""]
+            ])
+        } else {
+            json!([["Allow once", ""], ["Deny", ""]])
+        };
+        let _ = tx_cl.send(json!({
+            "protocol": 1,
+            "type": "approval.requested",
+            "request_id": req_id,
+            "title": req.title,
+            "context": req.context,
+            "risk": req.risk,
+            "choices": choices,
+            "selected": 0
+        }));
+        loop {
+            if cancel_cl.is_cancelled() {
+                if let Ok(mut map) = pending_cl.lock() {
+                    map.remove(&req_id);
+                }
+                return crate::engine::approval::ApprovalOutcome::Deny;
+            }
+            match resp_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(0) => return crate::engine::approval::ApprovalOutcome::AllowOnce,
+                Ok(1) if req.allow_session_scope => {
+                    return crate::engine::approval::ApprovalOutcome::AllowSession;
+                }
+                Ok(_) => return crate::engine::approval::ApprovalOutcome::Deny,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return crate::engine::approval::ApprovalOutcome::Deny;
+                }
+            }
+        }
+    });
+    crate::engine::approval::ApprovalContext {
+        policy,
+        session_grants: session_grants.clone(),
+        prompt: Some(prompt_fn),
+    }
+}
+
+fn prompt_workspace_config_trust_if_needed(
+    ws_path: &Path,
+    tx: &NativeEvents,
+    cancel: &aria_core::execution::CancellationToken,
+    pending_approvals: &super::PendingApprovals,
+) {
+    for kind in [
+        crate::engine::trust::WorkspaceConfigKind::Hooks,
+        crate::engine::trust::WorkspaceConfigKind::Mcp,
+    ] {
+        let state = crate::engine::trust::check_workspace_config_trust(ws_path, kind);
+        if !matches!(
+            state,
+            crate::engine::trust::TrustState::Untrusted { .. }
+                | crate::engine::trust::TrustState::Changed { .. }
+        ) {
+            continue;
+        }
+        let req_id = format!(
+            "native-trust-{}-{}",
+            kind.key(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let (resp_tx, resp_rx) = std::sync::mpsc::channel::<i64>();
+        if let Ok(mut map) = pending_approvals.lock() {
+            map.insert(req_id.clone(), resp_tx);
+        }
+        let summary = crate::engine::trust::summarize_workspace_config(ws_path, kind);
+        let _ = tx.send(json!({
+            "protocol": 1,
+            "type": "approval.requested",
+            "request_id": req_id,
+            "title": format!("Trust workspace {}?", kind.label()),
+            "context": format!(
+                "{summary}\n\nState: {}. Untrusted workspace configs do not execute until trusted.",
+                state.as_str()
+            ),
+            "choices": [
+                ["Trust for this workspace", "Record current content hash"],
+                ["Skip for now", "Do not execute workspace config"]
+            ],
+            "selected": 1
+        }));
+        loop {
+            if cancel.is_cancelled() {
+                if let Ok(mut map) = pending_approvals.lock() {
+                    map.remove(&req_id);
+                }
+                break;
+            }
+            match resp_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(0) => {
+                    let _ = crate::engine::trust::trust_workspace_config(ws_path, kind);
+                    break;
+                }
+                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            }
+        }
+    }
+}
+
+fn emit_compact_receipt_if_enabled(ws_path: &Path, tx: &NativeEvents, before_ts: u64) {
+    if !crate::engine::receipt::receipts_enabled_in_config(ws_path) {
+        return;
+    }
+    let Ok((_, doc)) = crate::engine::receipt::load_receipt(ws_path, Some("latest")) else {
+        return;
+    };
+    let ts = doc["timestamp_ms"].as_u64().unwrap_or(0);
+    if ts < before_ts {
+        return;
+    }
+    let turn_id = doc["turn_id"].as_str().unwrap_or("latest");
+    let files = doc["files_changed"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let cmds = doc["commands_run"].as_array().map(|a| a.len()).unwrap_or(0);
+    let refusals = doc["contract_refusals"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let blocked = doc["blocked_calls"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let compacted = doc["compacted"].as_bool().unwrap_or(false);
+    let mut parts = Vec::new();
+    if files > 0 {
+        parts.push(format!("{files} file(s)"));
+    }
+    if cmds > 0 {
+        parts.push(format!("{cmds} cmd"));
+    }
+    if refusals > 0 {
+        parts.push(format!("{refusals} contract refused"));
+    }
+    if blocked > 0 {
+        parts.push(format!("{blocked} blocked"));
+    }
+    if compacted {
+        parts.push("compacted".to_owned());
+    }
+    if !parts.is_empty() {
+        let _ = tx.send(json!({
+            "protocol": 1,
+            "type": "answer.delta",
+            "text": format!("\n\n[Receipt {turn_id}] {}", parts.join(" · "))
+        }));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_dispatch_native_turn(
     app: &mut App,
@@ -436,6 +640,8 @@ pub(super) fn try_dispatch_native_turn(
     tx: &NativeEvents,
     cancel: &mut aria_core::execution::CancellationToken,
     steer: &Arc<std::sync::Mutex<std::collections::VecDeque<String>>>,
+    session_grants: &crate::engine::approval::SessionGrants,
+    pending_approvals: &super::PendingApprovals,
     picker_models: &mut Vec<(String, String)>,
     allow_write_state: &mut bool,
     timeout: Duration,
@@ -482,28 +688,49 @@ pub(super) fn try_dispatch_native_turn(
         return true;
     }
     if let NativeRoute::WriteMode(requested) = route {
+        let raw_arg = request["text"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .strip_prefix("/write-mode")
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let explicit_read_only = matches!(raw_arg.as_str(), "off" | "0" | "false" | "disable");
         let next = requested.unwrap_or(!*allow_write_state);
         *allow_write_state = next;
         app.permission = if next {
-            "workspace-write".into()
-        } else {
+            "write mode: on (no prompts)".into()
+        } else if explicit_read_only {
             "read-only".into()
+        } else {
+            "ask".into()
         };
         app.status = if next {
-            app.tr("Write mode ON", "写入模式已开启").into()
-        } else {
+            app.tr(
+                "write mode: on (no prompts)",
+                "写入模式：已开启（跳过确认）",
+            )
+            .into()
+        } else if explicit_read_only {
             app.tr("Read-only mode", "只读保护模式").into()
+        } else {
+            app.tr("Ask mode (per action)", "逐次审批模式").into()
         };
         let msg = if app.zh() {
             if next {
-                "已开启写入模式（Write Mode ON）：原生 coding agent 现在可以修改文件并执行工作区命令。"
+                "已开启写入模式（write mode: on (no prompts)）：除危险 git 命令与 .aria/settings.json ask 规则外将跳过弹窗确认。"
+            } else if explicit_read_only {
+                "已切换为只读模式（Write Mode OFF）：拒绝所有写入与非只读命令。"
             } else {
-                "已关闭写入模式（Write Mode OFF）：原生 coding agent 处于只读保护状态。"
+                "已切换为逐次审批模式（ask）：每次文件写入和命令执行前都会展示 diff 或命令并等待你确认。"
             }
         } else if next {
-            "Write mode ON: native coding agent can now edit files and run workspace commands."
+            "write mode: on (no prompts) — file edits and commands run without prompting (destructive git and .aria/settings.json ask rules still prompt)."
+        } else if explicit_read_only {
+            "Write mode OFF: read-only safe mode (writes and non-readonly commands are denied)."
         } else {
-            "Write mode OFF: native coding agent is in read-only safe mode."
+            "Approval mode set to ask: every file write and non-readonly command prompts with a diff or command preview."
         };
         let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
         let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
@@ -526,6 +753,7 @@ pub(super) fn try_dispatch_native_turn(
         return true;
     }
     if matches!(route, NativeRoute::Clear) {
+        session_grants.clear();
         app.entries.clear();
         app.scroll = 0;
         let msg = if app.zh() {
@@ -569,7 +797,29 @@ pub(super) fn try_dispatch_native_turn(
         let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
         return true;
     }
+    if matches!(route, NativeRoute::Context) {
+        let ws = Path::new(&app.workspace);
+        let history_snapshot = collect_agent_history(app, "/context");
+        let msgs: Vec<Value> = history_snapshot
+            .iter()
+            .map(|(role, content)| json!({ "role": role, "content": content }))
+            .collect();
+        let (anchor, restored) = crate::engine::compact::build_session_anchor(ws, &msgs, &[]);
+        let text = if anchor.is_empty() {
+            "No active [Session Anchor] items yet (no open /plan steps, open /todo items, .aria/handoffs/latest.json, or user constraint lines).".to_owned()
+        } else {
+            format!(
+                "Current compaction anchor (restored sections: {}):\n\n{anchor}",
+                restored.join(", ")
+            )
+        };
+        let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
+        let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+        let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+        return true;
+    }
     if matches!(route, NativeRoute::Compact) {
+        let ws = Path::new(&app.workspace);
         let history_snapshot = collect_agent_history(app, "/compact");
         let mut msgs: Vec<Value> = history_snapshot
             .iter()
@@ -577,9 +827,9 @@ pub(super) fn try_dispatch_native_turn(
             .collect();
         let before_tokens = crate::engine::compact::estimate_messages_tokens(&msgs);
         let before_count = msgs.len();
-        let compacted = crate::engine::compact::compact_messages_if_needed(&mut msgs, 1, 4);
+        let report = crate::engine::compact::compact_messages_with_anchor(ws, &mut msgs, 1, 4, &[]);
         let after_tokens = crate::engine::compact::estimate_messages_tokens(&msgs);
-        if compacted {
+        if report.is_some() {
             app.entries.clear();
             for m in &msgs {
                 let role = m["role"].as_str().unwrap_or("assistant").to_owned();
@@ -593,9 +843,17 @@ pub(super) fn try_dispatch_native_turn(
             }
             app.scroll = 0;
         }
-        let text = if compacted {
+        let text = if let Some(rep) = report {
+            let restored = if rep.restored_sections.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nRestored in [Session Anchor]: {}",
+                    rep.restored_sections.join(", ")
+                )
+            };
             format!(
-                "Context compacted & persisted: {before_count} -> {} messages (~{before_tokens} -> ~{after_tokens} tokens). Auto-compaction also runs automatically at 24,000 tokens.",
+                "Context compacted & persisted: {before_count} -> {} messages (~{before_tokens} -> ~{after_tokens} tokens).{restored}\nAuto-compaction also runs automatically at 24,000 tokens.",
                 msgs.len()
             )
         } else {
@@ -736,6 +994,9 @@ pub(super) fn try_dispatch_native_turn(
         }
     }
 
+    let permission_label = app.permission.clone();
+    let session_grants = session_grants.clone();
+    let pending_approvals = Arc::clone(pending_approvals);
     thread::spawn(move || {
         let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
         match route {
@@ -749,7 +1010,7 @@ pub(super) fn try_dispatch_native_turn(
                      - `/model [模型名]` — 列出或切换模型（`/model qwen2.5-coder:7b`、`/model ollama/qwen2.5-coder:7b` 或 `/model ollama qwen2.5-coder:7b`）\n\
                      - `/health` | `/doctor` — 检查服务与环境健康状态\n\
                      - `/config` | `/permissions [init]` — 查看运行配置与 `.aria/settings.json` 权限规则\n\
-                     - `/hooks [init]` | `/sandbox` — 管理生命周期 Hook 与 OS 沙箱\n\
+                     - `/hooks [init|trust]` | `/sandbox` — 管理生命周期 Hook、仓库配置信任门与 OS 沙箱\n\
                      - `/mcp [connect|connect --uvx|probe]` | `/ecosystem [probe]` — 连接或探测外部垂直 MCP 生态服务\n\
                      - `/skills` | `/init [--force]` — 查看工作区技能或初始化 `ARIA.md`\n\
                      - `/scan` | `/map` | `/diff` | `/log` | `/review` | `/verify` | `/eval [smoke|list]` — 代码检查、验证与评测\n\
@@ -757,7 +1018,7 @@ pub(super) fn try_dispatch_native_turn(
                      - `/memory` | `/todo` | `/note` — 项目记忆、待办清单与 `ARIA.md` 笔记\n\
                      - `/workflow [list|show|run]` | `/export [md|json]` | `/artifacts [stats|prune]` — 工作流、导出与产物管理\n\
                      - `/plan [list|add|rm|clear]` | `/apply-plan [--from N]` — 持久化执行计划与策略门控\n\
-                     - `/undo` | `/rewind` | `/worktree` | `/write-mode on|off` | `/compact` | `/sessions` — 工作区与会话管理"
+                     - `/undo` | `/rewind` | `/worktree` | `/write-mode ask|on|off` | `/compact` | `/context` | `/sessions` — 工作区与会话管理"
                 } else {
                     "**Aria Code Native Commands:**\n\
                      - `/help` — Show this command reference\n\
@@ -765,7 +1026,7 @@ pub(super) fn try_dispatch_native_turn(
                      - `/model [name]` — List or switch models (`/model qwen2.5-coder:7b`, `/model ollama/qwen2.5-coder:7b`, or `/model ollama qwen2.5-coder:7b`)\n\
                      - `/health` | `/doctor` — Check services and workspace diagnostics\n\
                      - `/config` | `/permissions [init]` — Inspect config and `.aria/settings.json` rules\n\
-                     - `/hooks [init]` | `/sandbox` — Manage lifecycle hooks and OS sandbox\n\
+                     - `/hooks [init|trust]` | `/sandbox` — Manage lifecycle hooks, repo config trust gate, and OS sandbox\n\
                      - `/mcp [connect|connect --uvx|probe]` | `/ecosystem [probe]` — Connect or probe vertical MCP ecosystem\n\
                      - `/skills` | `/init [--force]` — List workspace skills or initialize `ARIA.md`\n\
                      - `/scan` | `/map` | `/diff` | `/log` | `/review` | `/verify` | `/eval [smoke|list]` — Inspection, verification, and evals\n\
@@ -773,7 +1034,7 @@ pub(super) fn try_dispatch_native_turn(
                      - `/memory` | `/todo` | `/note` — Manage project memory, tasks, and `ARIA.md` notes\n\
                      - `/workflow [list|show|run]` | `/export [md|json]` | `/artifacts [stats|prune]` — Workflows, transcript export, and artifacts\n\
                      - `/plan [list|add|rm|clear]` | `/apply-plan [--from N]` — Persistent plan management and gated execution\n\
-                     - `/undo` | `/rewind` | `/worktree` | `/write-mode on|off` | `/compact` | `/sessions` — Workspace and session controls"
+                     - `/undo` | `/rewind` | `/worktree` | `/write-mode ask|on|off` | `/compact` | `/context` | `/sessions` — Workspace and session controls"
                 };
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
@@ -1650,17 +1911,40 @@ pub(super) fn try_dispatch_native_turn(
                         ),
                         Err(e) => (format!("[hooks init error: {e}]"), "failed"),
                     }
+                } else if arg.eq_ignore_ascii_case("trust") {
+                    match crate::engine::trust::trust_workspace_config(
+                        &ws_path,
+                        crate::engine::trust::WorkspaceConfigKind::Hooks,
+                    ) {
+                        Ok(hash) => (
+                            format!(
+                                "Trusted workspace `.aria/hooks.json` (sha256: `{}`).",
+                                &hash[..16.min(hash.len())]
+                            ),
+                            "ok",
+                        ),
+                        Err(e) => (format!("[hooks trust error: {e}]"), "failed"),
+                    }
                 } else {
+                    let trust = crate::engine::trust::check_workspace_config_trust(
+                        &ws_path,
+                        crate::engine::trust::WorkspaceConfigKind::Hooks,
+                    );
                     let reg = crate::engine::hooks::HookRegistry::load(&ws_path);
                     let rules = reg.rules();
+                    let mut lines = vec![format!(
+                        "Workspace `.aria/hooks.json` trust state: `{}`",
+                        trust.as_str()
+                    )];
+                    if let Some(reason) = reg.skipped_workspace_reason() {
+                        lines.push(format!("- {reason}"));
+                    }
                     if rules.is_empty() {
-                        (
-                            "No lifecycle hooks configured. Run `/hooks init` to create `.aria/hooks.json` (`PreToolUse`, `PostToolUse`, `Stop`).".to_owned(),
-                            "ok",
-                        )
+                        lines.push(
+                            "No active lifecycle hooks loaded. Run `/hooks init` to create `.aria/hooks.json` or `/hooks trust` to trust an existing file.".to_owned(),
+                        );
                     } else {
-                        let mut lines =
-                            vec![format!("Configured lifecycle hooks ({}):", rules.len())];
+                        lines.push(format!("Active lifecycle hooks ({}):", rules.len()));
                         for r in rules {
                             lines.push(format!(
                                 "- `{}` matcher=`{}` -> `{}`",
@@ -1669,8 +1953,8 @@ pub(super) fn try_dispatch_native_turn(
                                 r.command
                             ));
                         }
-                        (lines.join("\n"), "ok")
                     }
+                    (lines.join("\n"), "ok")
                 };
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
@@ -1698,7 +1982,7 @@ pub(super) fn try_dispatch_native_turn(
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
             }
-            NativeRoute::Compact => {}
+            NativeRoute::Compact | NativeRoute::Context => {}
             NativeRoute::Roi => {
                 let ws_path = std::path::PathBuf::from(&workspace);
                 let text = crate::engine::roi::build_roi_scorecard(
@@ -2031,50 +2315,66 @@ pub(super) fn try_dispatch_native_turn(
                     }));
                 }
                 let ws_path = std::path::PathBuf::from(&workspace);
-                let mut streamed = String::new();
-                let res = crate::engine::agent::run_native_agent_with_history_streaming_steerable(
-                    &url,
-                    &model,
+                let turn_started_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                prompt_workspace_config_trust_if_needed(&ws_path, &tx, &cancel, &pending_approvals);
+                let approval_ctx = make_tui_approval_context(
                     &ws_path,
-                    &history,
-                    &prompt,
                     allow_write,
-                    local_only,
-                    6,
-                    timeout,
-                    || cancel.is_cancelled(),
-                    || {
-                        steer
-                            .lock()
-                            .map(|mut q| q.drain(..).collect())
-                            .unwrap_or_default()
-                    },
-                    |tool, args| {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "tool.started",
-                            "tool": tool,
-                            "params": args
-                        }));
-                    },
-                    |tool, _args, result| {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "tool.completed",
-                            "tool": tool,
-                            "success": result["ok"].as_bool().unwrap_or(false),
-                            "output": result.to_string()
-                        }));
-                    },
-                    |delta| {
-                        streamed.push_str(delta);
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": delta
-                        }));
-                    },
+                    &permission_label,
+                    &tx,
+                    &cancel,
+                    &session_grants,
+                    &pending_approvals,
                 );
+                let mut streamed = String::new();
+                let res = crate::engine::approval::with_approval_scope(approval_ctx, || {
+                    crate::engine::agent::run_native_agent_with_history_streaming_steerable(
+                        &url,
+                        &model,
+                        &ws_path,
+                        &history,
+                        &prompt,
+                        allow_write,
+                        local_only,
+                        6,
+                        timeout,
+                        || cancel.is_cancelled(),
+                        || {
+                            steer
+                                .lock()
+                                .map(|mut q| q.drain(..).collect())
+                                .unwrap_or_default()
+                        },
+                        |tool, args| {
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "tool.started",
+                                "tool": tool,
+                                "params": args
+                            }));
+                        },
+                        |tool, _args, result| {
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "tool.completed",
+                                "tool": tool,
+                                "success": result["ok"].as_bool().unwrap_or(false),
+                                "output": result.to_string()
+                            }));
+                        },
+                        |delta| {
+                            streamed.push_str(delta);
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "answer.delta",
+                                "text": delta
+                            }));
+                        },
+                    )
+                });
                 let status = match res {
                     Ok(answer) => {
                         if streamed.is_empty() {
@@ -2092,6 +2392,7 @@ pub(super) fn try_dispatch_native_turn(
                                 }));
                             }
                         }
+                        emit_compact_receipt_if_enabled(&ws_path, &tx, turn_started_ms);
                         persist_native_turn(&tx, &session_id, &workspace, &model, &prompt, &answer);
                         "ok"
                     }
@@ -2186,35 +2487,57 @@ pub(super) fn try_dispatch_native_turn(
                 if use_agent {
                     if let Some(api_key) = cloud.resolve_api_key() {
                         let ws_path = Path::new(&workspace).to_path_buf();
-                        let res = crate::engine::agent::run_cloud_agent_with_history_cancelable(
-                            cloud,
-                            &api_key,
-                            &model,
+                        let turn_started_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        prompt_workspace_config_trust_if_needed(
                             &ws_path,
-                            &history,
-                            &prompt,
-                            allow_write,
-                            6,
-                            timeout,
-                            || cancel.is_cancelled(),
-                            |tool, args| {
-                                let _ = tx.send(json!({
-                                    "protocol": 1,
-                                    "type": "tool.started",
-                                    "tool": tool,
-                                    "params": args
-                                }));
-                            },
-                            |tool, _args, result| {
-                                let _ = tx.send(json!({
-                                    "protocol": 1,
-                                    "type": "tool.completed",
-                                    "tool": tool,
-                                    "success": result["ok"].as_bool().unwrap_or(false),
-                                    "output": result.to_string()
-                                }));
-                            },
+                            &tx,
+                            &cancel,
+                            &pending_approvals,
                         );
+                        let approval_ctx = make_tui_approval_context(
+                            &ws_path,
+                            allow_write,
+                            &permission_label,
+                            &tx,
+                            &cancel,
+                            &session_grants,
+                            &pending_approvals,
+                        );
+                        let res =
+                            crate::engine::approval::with_approval_scope(approval_ctx, || {
+                                crate::engine::agent::run_cloud_agent_with_history_cancelable(
+                                    cloud,
+                                    &api_key,
+                                    &model,
+                                    &ws_path,
+                                    &history,
+                                    &prompt,
+                                    allow_write,
+                                    6,
+                                    timeout,
+                                    || cancel.is_cancelled(),
+                                    |tool, args| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.started",
+                                            "tool": tool,
+                                            "params": args
+                                        }));
+                                    },
+                                    |tool, _args, result| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.completed",
+                                            "tool": tool,
+                                            "success": result["ok"].as_bool().unwrap_or(false),
+                                            "output": result.to_string()
+                                        }));
+                                    },
+                                )
+                            });
                         let status = match res {
                             Ok(answer) => {
                                 let _ = tx.send(json!({
@@ -2222,6 +2545,7 @@ pub(super) fn try_dispatch_native_turn(
                                     "type": "answer.delta",
                                     "text": answer
                                 }));
+                                emit_compact_receipt_if_enabled(&ws_path, &tx, turn_started_ms);
                                 persist_native_turn(
                                     &tx,
                                     &session_id,

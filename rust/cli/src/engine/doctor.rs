@@ -47,6 +47,7 @@ pub struct DoctorCheck {
 #[derive(Debug, Clone)]
 pub struct DoctorReport {
     pub checks: Vec<DoctorCheck>,
+    pub approval_policy: Value,
 }
 
 impl DoctorReport {
@@ -99,6 +100,7 @@ impl DoctorReport {
             "passed": self.passed(),
             "warnings": self.warnings(),
             "errors": self.errors(),
+            "approval_policy": self.approval_policy,
             "checks": items,
         })
     }
@@ -661,13 +663,81 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
     // 5c. Local relay bridge script availability
     checks.push(check_relay_bridge(workspace));
 
+    // 5d. Effective approval policy (P1-3)
+    let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let eff_policy = crate::engine::approval::resolve_effective_approval_policy(
+        None,
+        false,
+        &[],
+        is_tty,
+        workspace,
+    )
+    .unwrap_or(crate::engine::approval::EffectiveApprovalPolicy {
+        mode: crate::engine::approval::ApprovalPolicyMode::Deny,
+        source: crate::engine::approval::ApprovalPolicySource::Default,
+        tty: is_tty,
+        allow_tools: vec![],
+    });
+    let approval_policy_json = eff_policy.to_json();
+    checks.push(DoctorCheck {
+        name: "approval_policy".into(),
+        status: CheckStatus::Ok,
+        detail: format!(
+            "mode={} (source={}, tty={})",
+            eff_policy.mode.as_str(),
+            eff_policy.source.as_str(),
+            eff_policy.tty
+        ),
+        suggestion: String::new(),
+    });
+
+    // 5e. Workspace config trust gate (P1-1)
+    let hooks_trust = crate::engine::trust::check_workspace_config_trust(
+        workspace,
+        crate::engine::trust::WorkspaceConfigKind::Hooks,
+    );
+    let mcp_trust = crate::engine::trust::check_workspace_config_trust(
+        workspace,
+        crate::engine::trust::WorkspaceConfigKind::Mcp,
+    );
+    let trust_warn = matches!(
+        hooks_trust,
+        crate::engine::trust::TrustState::Untrusted { .. }
+            | crate::engine::trust::TrustState::Changed { .. }
+    ) || matches!(
+        mcp_trust,
+        crate::engine::trust::TrustState::Untrusted { .. }
+            | crate::engine::trust::TrustState::Changed { .. }
+    );
+    checks.push(DoctorCheck {
+        name: "workspace_config_trust".into(),
+        status: if trust_warn {
+            CheckStatus::Warn
+        } else {
+            CheckStatus::Ok
+        },
+        detail: format!(
+            ".aria/hooks.json={}, .mcp.json={}",
+            hooks_trust.as_str(),
+            mcp_trust.as_str()
+        ),
+        suggestion: if trust_warn {
+            "Run '/hooks trust' or '/mcp trust' interactively, or pass '--trust-workspace-config' in CI".into()
+        } else {
+            String::new()
+        },
+    });
+
     // 6. Optional live network probe
     if check_network {
         checks.push(probe_local_ollama());
         checks.push(probe_physical_service());
     }
 
-    DoctorReport { checks }
+    DoctorReport {
+        checks,
+        approval_policy: approval_policy_json,
+    }
 }
 
 fn check_relay_bridge(workspace: &Path) -> DoctorCheck {

@@ -21,6 +21,8 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
     let python = runtime::default_python();
     let invocation = env::current_dir().map_err(|e| e.to_string())?;
     let mut workspace = invocation.clone();
+    let mut worktree: Option<Option<String>> = None;
+    let mut trust_workspace_config = false;
     let mut forwarded = Vec::new();
     if args.first().is_some_and(|s| s == "code") {
         args.remove(0);
@@ -47,6 +49,8 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
                 return Ok(Options {
                     python,
                     workspace,
+                    worktree,
+                    trust_workspace_config,
                     timeout: Duration::from_secs(crate::stream::LOCAL_EXEC_TIMEOUT_SECS),
                     mode: Mode::Exec {
                         prompt,
@@ -60,13 +64,29 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
             {
                 forwarded.push(arg)
             }
+            "--trust-workspace-config" if inline.is_none() => {
+                trust_workspace_config = true;
+                forwarded.push(arg);
+            }
+            "--worktree" => {
+                if let Some(v) = inline {
+                    if v.trim().is_empty() {
+                        return Err("--worktree=NAME requires a non-empty name".into());
+                    }
+                    worktree = Some(Some(v.to_owned()));
+                    forwarded.push(arg);
+                } else {
+                    worktree = Some(None);
+                    forwarded.push(arg);
+                }
+            }
             "--resume" if inline.is_none() => forwarded.push("--resume-last".into()),
             "--provider" if !strict_local => {
                 interactive = false;
                 break;
             }
             "--model" | "--provider" | "--url" | "--session" | "--banner" | "--allow-tools"
-            | "--add-dir" | "--read-dir" | "-C" | "--cd" => {
+            | "--approval" | "--add-dir" | "--read-dir" | "-C" | "--cd" => {
                 let value = if let Some(value) = inline {
                     OsString::from(value)
                 } else {
@@ -104,6 +124,8 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
     Ok(Options {
         python,
         workspace: if interactive { workspace } else { invocation },
+        worktree,
+        trust_workspace_config,
         timeout: Duration::from_secs(300),
         mode: if interactive {
             Mode::Chat {

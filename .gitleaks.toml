@@ -140,6 +140,11 @@ regexes = [
     '''abcDEF123456''',
 ]
 
-
-
-
+[[allowlists]]
+description = "Synthetic secret-redaction test fixtures in Rust receipt unit tests (commit 293df001)."
+condition = "AND"
+paths = ['''(^|/)rust/cli/src/engine/receipt\.rs$''']
+regexes = [
+    '''sk-1234567890abcdef''',
+    '''my-secret-token''',
+]

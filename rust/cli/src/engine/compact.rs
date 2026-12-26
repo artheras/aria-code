@@ -173,6 +173,203 @@ pub fn compact_messages_if_needed(
     true
 }
 
+const ANCHOR_USER_CONSTRAINTS_MAX_ITEMS: usize = 12;
+const ANCHOR_USER_CONSTRAINTS_MAX_CHARS: usize = 1_600;
+const ANCHOR_TOTAL_MAX_CHARS: usize = 3_600;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionReport {
+    pub collapsed_messages: usize,
+    pub restored_sections: Vec<String>,
+    pub anchor: String,
+}
+
+fn contains_constraint_marker(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    let markers = [
+        "do not", "don't", "never", "only ", " must ", "must not", "不要", "别",
+    ];
+    markers
+        .iter()
+        .any(|m| lower.contains(m) || line.contains(m))
+        || lower.starts_with("only ")
+        || lower.starts_with("must ")
+}
+
+/// Extract verbatim user constraint lines from dropped user messages.
+pub fn extract_user_constraints(dropped: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total_chars = 0usize;
+    for msg in dropped {
+        if msg.get("role").and_then(Value::as_str) != Some("user") {
+            continue;
+        }
+        let Some(content) = msg.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || !contains_constraint_marker(line) {
+                continue;
+            }
+            if !seen.insert(line.to_owned()) {
+                continue;
+            }
+            let len = line.chars().count();
+            if out.len() >= ANCHOR_USER_CONSTRAINTS_MAX_ITEMS
+                || total_chars.saturating_add(len) > ANCHOR_USER_CONSTRAINTS_MAX_CHARS
+            {
+                break;
+            }
+            total_chars += len;
+            out.push(line.to_owned());
+        }
+    }
+    out
+}
+
+/// Build the deterministic `[Session Anchor]` system block from workspace state + dropped turns (P0-3).
+pub fn build_session_anchor(
+    workspace: &Path,
+    dropped: &[Value],
+    loaded_skills: &[String],
+) -> (String, Vec<String>) {
+    let mut sections: Vec<String> = Vec::new();
+    let mut restored: Vec<String> = Vec::new();
+
+    // 1. Open /plan steps
+    let open_plan: Vec<String> = crate::engine::plan::load_plan(workspace)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, step)| {
+            !matches!(
+                step.status.to_ascii_lowercase().as_str(),
+                "done" | "completed" | "ok" | "passed"
+            )
+        })
+        .take(10)
+        .map(|(idx, step)| format!("- #{}: {} [{}]", idx + 1, step.command, step.status))
+        .collect();
+    if !open_plan.is_empty() {
+        restored.push(format!("plan({})", open_plan.len()));
+        sections.push(format!("[Open Plan]\n{}", open_plan.join("\n")));
+    }
+
+    // 2. Open /todo items
+    let open_todos: Vec<String> = crate::engine::memory::load_todos(workspace)
+        .into_iter()
+        .filter(|t| !t.done)
+        .take(12)
+        .map(|t| format!("- [ ] {}", t.text))
+        .collect();
+    if !open_todos.is_empty() {
+        restored.push(format!("todos({})", open_todos.len()));
+        sections.push(format!("[Open Todos]\n{}", open_todos.join("\n")));
+    }
+
+    // 3. .aria/handoffs/latest.json decisions & next steps
+    let handoff_path = workspace.join(".aria").join("handoffs").join("latest.json");
+    if let Ok(raw) = std::fs::read_to_string(&handoff_path) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            let mut h_lines = Vec::new();
+            if let Some(decisions) = val.get("decisions").and_then(Value::as_array) {
+                for d in decisions.iter().filter_map(Value::as_str).take(6) {
+                    h_lines.push(format!("- decision: {d}"));
+                }
+            }
+            if let Some(next_steps) = val.get("next_steps").and_then(Value::as_array) {
+                for s in next_steps.iter().filter_map(Value::as_str).take(6) {
+                    h_lines.push(format!("- next: {s}"));
+                }
+            }
+            if !h_lines.is_empty() {
+                restored.push("handoff".to_owned());
+                sections.push(format!("[Handoff Anchor]\n{}", h_lines.join("\n")));
+            }
+        }
+    }
+
+    // 4. Loaded skills this session
+    if !loaded_skills.is_empty() {
+        let mut uniq = Vec::new();
+        for s in loaded_skills {
+            if !uniq.contains(s) {
+                uniq.push(s.clone());
+            }
+        }
+        restored.push(format!("skills({})", uniq.len()));
+        sections.push(format!(
+            "[Loaded Skills]\nSkills loaded earlier in this session: {}. Call `read_skill` again before relying on their detailed steps.",
+            uniq.join(", ")
+        ));
+    }
+
+    // 5. Verbatim user constraints from dropped turns
+    let constraints = extract_user_constraints(dropped);
+    if !constraints.is_empty() {
+        restored.push(format!("constraints({})", constraints.len()));
+        let bullets: Vec<String> = constraints.iter().map(|c| format!("- {c}")).collect();
+        sections.push(format!("[User constraints]\n{}", bullets.join("\n")));
+    }
+
+    if sections.is_empty() {
+        return (String::new(), restored);
+    }
+
+    let mut anchor = format!("[Session Anchor]\n{}", sections.join("\n\n"));
+    if anchor.chars().count() > ANCHOR_TOTAL_MAX_CHARS {
+        anchor = anchor.chars().take(ANCHOR_TOTAL_MAX_CHARS).collect();
+        anchor.push_str("\n…[truncated]");
+    }
+    (anchor, restored)
+}
+
+/// Compact `messages` if above `max_tokens` and insert a deterministic `[Session Anchor]`
+/// system message right after the compaction summary (P0-3).
+pub fn compact_messages_with_anchor(
+    workspace: &Path,
+    messages: &mut Vec<Value>,
+    max_tokens: usize,
+    keep_recent: usize,
+    loaded_skills: &[String],
+) -> Option<CompactionReport> {
+    if estimate_messages_tokens(messages) <= max_tokens || messages.len() <= keep_recent + 2 {
+        return None;
+    }
+    let has_system = messages
+        .first()
+        .and_then(|m| m.get("role"))
+        .and_then(Value::as_str)
+        == Some("system");
+    let start_idx = usize::from(has_system);
+    let mut split_at = messages.len().saturating_sub(keep_recent);
+    while split_at > start_idx
+        && messages[split_at].get("role").and_then(Value::as_str) == Some("tool")
+    {
+        split_at -= 1;
+    }
+    if split_at <= start_idx + 1 {
+        return None;
+    }
+    let dropped_snapshot: Vec<Value> = messages[start_idx..split_at].to_vec();
+    let collapsed_messages = dropped_snapshot.len();
+    if !compact_messages_if_needed(messages, max_tokens, keep_recent) {
+        return None;
+    }
+    let (anchor, restored_sections) =
+        build_session_anchor(workspace, &dropped_snapshot, loaded_skills);
+    if !anchor.is_empty() {
+        let insert_idx = usize::from(has_system) + 1;
+        messages.insert(insert_idx, json!({ "role": "system", "content": anchor }));
+    }
+    Some(CompactionReport {
+        collapsed_messages,
+        restored_sections,
+        anchor,
+    })
+}
+
 /// Extract a compact `[Working Set]` preserving edited files, inspected files,
 /// latest verification status, and the latest failure snippet.
 fn extract_working_set(dropped: &[Value]) -> String {
@@ -1451,5 +1648,103 @@ mod tests {
         assert!(summary.contains("Edited files: src/main.rs"));
         assert!(summary.contains("Inspected files: src/lib.rs"));
         assert!(summary.contains("Latest verification: passed"));
+    }
+
+    #[test]
+    fn compaction_anchor_restores_plan_todos_handoff_skills_and_verbatim_constraints() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::fs::create_dir_all(ws.join(".aria/handoffs")).unwrap();
+
+        // Save open & done plan steps.
+        crate::engine::plan::save_plan(
+            ws,
+            &[
+                crate::engine::plan::PlanStep {
+                    command: "cargo test".into(),
+                    status: "done".into(),
+                    last_exit: Some(0),
+                    updated_at: 1,
+                },
+                crate::engine::plan::PlanStep {
+                    command: "cargo clippy --workspace".into(),
+                    status: "pending".into(),
+                    last_exit: None,
+                    updated_at: 2,
+                },
+            ],
+        )
+        .unwrap();
+
+        // Save open & done todos.
+        crate::engine::memory::save_todos(
+            ws,
+            &[
+                crate::engine::memory::TodoItem {
+                    text: "Fix auth test".into(),
+                    done: false,
+                },
+                crate::engine::memory::TodoItem {
+                    text: "Already done".into(),
+                    done: true,
+                },
+            ],
+        )
+        .unwrap();
+
+        // Save handoff latest.json.
+        std::fs::write(
+            ws.join(".aria/handoffs/latest.json"),
+            json!({
+                "decisions": ["Keep SQLite schema v2"],
+                "next_steps": ["Add integration tests"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let big = "x".repeat(400);
+        let mut msgs = vec![
+            json!({"role": "system", "content": "System prompt"}),
+            json!({"role": "user", "content": "Do not edit src/secrets.rs
+不要修改数据库迁移"}),
+            json!({"role": "assistant", "content": big}),
+            json!({"role": "user", "content": format!("More context {big}")}),
+            json!({"role": "assistant", "content": big}),
+            json!({"role": "user", "content": "Final question"}),
+        ];
+
+        let report =
+            compact_messages_with_anchor(ws, &mut msgs, 120, 2, &["rust-safety".to_owned()])
+                .expect("should compact");
+
+        assert!(report.collapsed_messages >= 2);
+        assert!(report.anchor.contains("[Session Anchor]"));
+        assert!(report.anchor.contains("cargo clippy --workspace"));
+        assert!(!report.anchor.contains("cargo test"));
+        assert!(report.anchor.contains("Fix auth test"));
+        assert!(!report.anchor.contains("Already done"));
+        assert!(report.anchor.contains("Keep SQLite schema v2"));
+        assert!(report.anchor.contains("rust-safety"));
+        assert!(report.anchor.contains("read_skill"));
+        assert!(report.anchor.contains("[User constraints]"));
+        assert!(report.anchor.contains("Do not edit src/secrets.rs"));
+        assert!(report.anchor.contains("不要修改数据库迁移"));
+        assert!(report.anchor.chars().count() <= ANCHOR_TOTAL_MAX_CHARS + 20);
+
+        // Inserted right after the compaction summary system message.
+        assert_eq!(msgs[1]["role"], "system");
+        assert!(msgs[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("[Auto-compacted"));
+        assert_eq!(msgs[2]["role"], "system");
+        assert!(msgs[2]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("[Session Anchor]"));
+
+        // No orphan tool messages right after system messages.
+        assert_ne!(msgs[3]["role"], "tool");
     }
 }

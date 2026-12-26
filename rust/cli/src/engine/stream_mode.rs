@@ -29,6 +29,9 @@ pub struct StreamOptions {
     pub allow_tools: Vec<String>,
     pub read_dirs: Vec<String>,
     pub write_dirs: Vec<String>,
+    pub approval: Option<String>,
+    pub trust_workspace_config: bool,
+    pub worktree: Option<Option<String>>,
 }
 
 pub fn parse_stream_args(
@@ -46,6 +49,9 @@ pub fn parse_stream_args(
     let mut allow_tools = Vec::new();
     let mut read_dirs = Vec::new();
     let mut write_dirs = Vec::new();
+    let mut approval: Option<String> = None;
+    let mut trust_workspace_config = false;
+    let mut worktree: Option<Option<String>> = None;
 
     let mut iter = args.into_iter().collect::<Vec<_>>().into_iter();
     while let Some(raw) = iter.next() {
@@ -74,6 +80,22 @@ pub fn parse_stream_args(
             "--url" => url = Some(next_val(flag, inline, &mut iter)?),
             "--local" => local = true,
             "--dangerously-skip-permissions" => allow_write = true,
+            "--trust-workspace-config" => trust_workspace_config = true,
+            "--approval" => {
+                let raw = next_val(flag, inline, &mut iter)?;
+                let mode = crate::engine::approval::ApprovalPolicyMode::parse_cli(&raw)?;
+                approval = Some(mode.as_str().to_string());
+            }
+            "--worktree" => {
+                if let Some(v) = inline {
+                    if v.trim().is_empty() {
+                        return Err("--worktree requires a non-empty name when given =VALUE".into());
+                    }
+                    worktree = Some(Some(v.to_string()));
+                } else {
+                    worktree = Some(None);
+                }
+            }
             "--reasoning-effort" | "--effort" => {
                 let raw = next_val(flag, inline, &mut iter)?;
                 let normalized = cloud::normalize_reasoning_effort(&raw).ok_or_else(|| {
@@ -127,6 +149,9 @@ pub fn parse_stream_args(
         allow_tools,
         read_dirs,
         write_dirs,
+        approval,
+        trust_workspace_config,
+        worktree,
     })
 }
 
@@ -267,6 +292,67 @@ pub fn run_stream_with_writer<W: Write>(
     opts: &StreamOptions,
     out: &mut W,
 ) -> Result<i32, String> {
+    let managed_wt = if let Some(ref wt_opt) = opts.worktree {
+        Some(crate::engine::tools::ensure_managed_worktree(
+            workspace,
+            wt_opt.as_deref(),
+        )?)
+    } else {
+        None
+    };
+    let workspace = managed_wt
+        .as_ref()
+        .map(|wt| wt.path.as_path())
+        .unwrap_or(workspace);
+
+    let eff_policy = crate::engine::approval::resolve_effective_approval_policy(
+        opts.approval.as_deref(),
+        opts.allow_write,
+        &opts.allow_tools,
+        false,
+        workspace,
+    )?;
+    // P1-3: Always emit effective approval policy & source as the first JSONL event.
+    emit_event(out, &eff_policy.to_jsonl_event())?;
+
+    // P1-1: Report any untrusted workspace hooks/MCP configs skipped in headless mode.
+    if !opts.trust_workspace_config {
+        for kind in [
+            crate::engine::trust::WorkspaceConfigKind::Hooks,
+            crate::engine::trust::WorkspaceConfigKind::Mcp,
+        ] {
+            let state = crate::engine::trust::check_workspace_config_trust(workspace, kind);
+            if matches!(
+                state,
+                crate::engine::trust::TrustState::Untrusted { .. }
+                    | crate::engine::trust::TrustState::Changed { .. }
+            ) {
+                let msg = format!(
+                    "Skipped {} workspace {} in headless mode (pass --trust-workspace-config to enable)",
+                    state.as_str(),
+                    kind.label()
+                );
+                eprintln!("[aria trust-gate] {msg}");
+                emit_event(
+                    out,
+                    &json!({
+                        "protocol": 1,
+                        "type": "trust.skipped",
+                        "config": kind.label(),
+                        "state": state.as_str(),
+                        "message": msg,
+                    }),
+                )?;
+            }
+        }
+    }
+
+    let headless_approval_ctx = crate::engine::approval::ApprovalContext {
+        policy: eff_policy.clone(),
+        session_grants: crate::engine::approval::SessionGrants::new(),
+        prompt: None,
+    };
+
     let resolved_url = opts
         .url
         .clone()
@@ -311,54 +397,73 @@ pub fn run_stream_with_writer<W: Write>(
     cloud::apply_cli_reasoning_effort(opts.reasoning_effort.as_deref());
     cloud::apply_cli_reasoning_summary(opts.reasoning_summary.as_deref());
 
-    let answer_res = agent::with_allowed_tools_scope(&opts.allow_tools, || {
-        if !opts.local {
-            if let Some(cloud_provider) = cloud::CloudProvider::from_id(&provider_id) {
-                let api_key = cloud_provider.resolve_api_key().ok_or_else(|| {
-                    format!(
-                        "Missing API key for {} ({})",
-                        cloud_provider.display_name(),
-                        cloud_provider.api_key_env().join(" or ")
-                    )
-                })?;
-                agent::run_cloud_agent(
-                    cloud_provider,
-                    &api_key,
-                    &model,
-                    workspace,
-                    &opts.prompt,
-                    opts.allow_write,
-                    8,
-                    Duration::from_secs(120),
-                    log_tool,
-                )
-            } else {
-                agent::run_native_agent(
-                    &resolved_url,
-                    &model,
-                    workspace,
-                    &opts.prompt,
-                    opts.allow_write,
-                    8,
-                    Duration::from_secs(120),
-                    log_tool,
-                )
-            }
-        } else {
-            agent::run_native_agent(
-                &resolved_url,
-                &model,
-                workspace,
-                &opts.prompt,
-                opts.allow_write,
-                8,
-                Duration::from_secs(120),
-                log_tool,
-            )
-        }
-    });
+    let answer_res =
+        crate::engine::trust::with_trust_workspace_config(opts.trust_workspace_config, || {
+            crate::engine::approval::with_approval_scope(headless_approval_ctx, || {
+                agent::with_allowed_tools_scope(&opts.allow_tools, || {
+                    if !opts.local {
+                        if let Some(cloud_provider) = cloud::CloudProvider::from_id(&provider_id) {
+                            let api_key = cloud_provider.resolve_api_key().ok_or_else(|| {
+                                format!(
+                                    "Missing API key for {} ({})",
+                                    cloud_provider.display_name(),
+                                    cloud_provider.api_key_env().join(" or ")
+                                )
+                            })?;
+                            agent::run_cloud_agent(
+                                cloud_provider,
+                                &api_key,
+                                &model,
+                                workspace,
+                                &opts.prompt,
+                                opts.allow_write,
+                                8,
+                                Duration::from_secs(120),
+                                log_tool,
+                            )
+                        } else {
+                            agent::run_native_agent(
+                                &resolved_url,
+                                &model,
+                                workspace,
+                                &opts.prompt,
+                                opts.allow_write,
+                                8,
+                                Duration::from_secs(120),
+                                log_tool,
+                            )
+                        }
+                    } else {
+                        agent::run_native_agent(
+                            &resolved_url,
+                            &model,
+                            workspace,
+                            &opts.prompt,
+                            opts.allow_write,
+                            8,
+                            Duration::from_secs(120),
+                            log_tool,
+                        )
+                    }
+                })
+            })
+        });
 
     let w = out_cell.into_inner();
+    if let Some(ref wt) = managed_wt {
+        emit_event(
+            w,
+            &json!({
+                "protocol": 1,
+                "type": "worktree.info",
+                "name": wt.name,
+                "path": wt.path.display().to_string(),
+                "branch": wt.branch,
+                "reused": wt.reused,
+            }),
+        )?;
+        eprintln!("Worktree: {} (branch: {})", wt.path.display(), wt.branch);
+    }
     match answer_res {
         Ok(answer) => {
             emit_event(
@@ -550,8 +655,11 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(events[0]["type"], "session.ready");
-        assert_eq!(events[1]["type"], "turn.started");
+        assert_eq!(events[0]["type"], "policy.effective");
+        assert_eq!(events[0]["approval_policy"], "deny");
+        assert_eq!(events[0]["source"], "default");
+        assert_eq!(events[1]["type"], "session.ready");
+        assert_eq!(events[2]["type"], "turn.started");
         assert!(events
             .iter()
             .any(|e| e["type"] == "assistant.delta" && e["delta"] == "Mock stream ok"));
@@ -729,6 +837,36 @@ mod tests {
             OsString::from("--format=jsonl"),
             OsString::from("--prompt=hi"),
             OsString::from("--reasoning-summary")
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn parses_approval_trust_and_worktree_flags() {
+        let opts = parse_stream_args([
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+            OsString::from("--approval=allow-listed"),
+            OsString::from("--trust-workspace-config"),
+            OsString::from("--worktree=ci-fix"),
+        ])
+        .unwrap();
+        assert_eq!(opts.approval.as_deref(), Some("allow-listed"));
+        assert!(opts.trust_workspace_config);
+        assert_eq!(opts.worktree, Some(Some("ci-fix".to_owned())));
+
+        let opts_auto = parse_stream_args([
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+            OsString::from("--worktree"),
+        ])
+        .unwrap();
+        assert_eq!(opts_auto.worktree, Some(None));
+
+        assert!(parse_stream_args([
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=hi"),
+            OsString::from("--approval=auto"),
         ])
         .is_err());
     }

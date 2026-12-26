@@ -284,6 +284,461 @@ pub fn handle_contract_check_cli(raw: &str) -> Result<String, String> {
     serde_json::to_string(&out).map_err(|e| e.to_string())
 }
 
+/// Parsed native change contract loaded from `.aria/policy.yaml` (P0-2).
+#[derive(Debug, Clone, Default)]
+pub struct ChangeContract {
+    pub policy_file: String,
+    pub load_error: Option<String>,
+    pub goal: String,
+    pub allow: Vec<String>,
+    pub restrict: Vec<String>,
+    pub forbid: Vec<String>,
+    pub max_level: usize,
+    pub max_files: Option<usize>,
+    pub max_changed_lines: Option<usize>,
+    pub success: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractRefusal {
+    pub rule: String,
+    pub reason: String,
+    pub parked: bool,
+}
+
+/// Stateful per-turn contract enforcer tracking diff budget (`max_files` / `max_changed_lines`).
+#[derive(Debug, Clone)]
+pub struct ContractRuntime {
+    pub contract: Option<ChangeContract>,
+    touched_files: std::collections::HashSet<String>,
+    changed_lines: usize,
+}
+
+impl ContractRuntime {
+    pub fn load_workspace(workspace: &Path) -> Self {
+        Self {
+            contract: load_workspace_contract(workspace),
+            touched_files: std::collections::HashSet::new(),
+            changed_lines: 0,
+        }
+    }
+
+    pub fn prompt_block(&self) -> Option<String> {
+        let c = self.contract.as_ref()?;
+        let req = json!({
+            "op": "render",
+            "policy_file": c.policy_file,
+            "load_error": c.load_error.as_deref().unwrap_or(""),
+            "goal": c.goal,
+            "allow": c.allow,
+            "restrict": c.restrict,
+            "forbid": c.forbid,
+            "max_level": c.max_level,
+            "success": c.success,
+        });
+        let rendered = render_contract(&req);
+        let mut block = rendered["prompt_block"].as_str()?.to_owned();
+        if c.max_files.is_some() || c.max_changed_lines.is_some() {
+            block.push_str("\nDiff budget:");
+            if let Some(mf) = c.max_files {
+                block.push_str(&format!(" max_files={mf}"));
+            }
+            if let Some(ml) = c.max_changed_lines {
+                block.push_str(&format!(" max_changed_lines={ml}"));
+            }
+        }
+        Some(block)
+    }
+
+    /// Check a native tool call against the workspace contract before execution.
+    pub fn check_tool_call(
+        &self,
+        workspace: &Path,
+        tool: &str,
+        args: &Value,
+        read_only: bool,
+        estimated_changed_lines: usize,
+    ) -> Option<ContractRefusal> {
+        let c = self.contract.as_ref()?;
+        if let Some(ref err) = c.load_error {
+            if read_only {
+                return None;
+            }
+            return Some(ContractRefusal {
+                rule: "policy-load-error".to_owned(),
+                reason: format!(
+                    "Fail-closed: {} could not be read ({err}); writes and mutating commands are denied until fixed",
+                    c.policy_file
+                ),
+                parked: false,
+            });
+        }
+
+        let empty = serde_json::Map::new();
+        let params = args.as_object().unwrap_or(&empty);
+        let root_str = workspace.to_string_lossy();
+        let assessment = assess_tool(tool, Some(params), &root_str);
+        let caps = str_list(assessment.get("capabilities"));
+
+        let used: Vec<String> = c
+            .forbid
+            .iter()
+            .filter(|name| caps.contains(name))
+            .cloned()
+            .collect();
+        if !used.is_empty() {
+            return Some(ContractRefusal {
+                rule: "forbid".to_owned(),
+                reason: format!("Contract forbids capability: {}", used.join(", ")),
+                parked: false,
+            });
+        }
+
+        let level = assessment
+            .get("level")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as usize;
+        if level > c.max_level {
+            let level_name = assessment
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(LEVEL_NAMES[level.min(4)]);
+            let max_name = LEVEL_NAMES[c.max_level.min(4)];
+            return Some(ContractRefusal {
+                rule: "max_level".to_owned(),
+                reason: format!(
+                    "{tool} is L{level} ({level_name}); contract allows up to L{} ({max_name})",
+                    c.max_level
+                ),
+                parked: false,
+            });
+        }
+
+        let is_file_write = matches!(
+            tool,
+            "write_file" | "edit_file" | "multi_edit" | "restore_checkpoint"
+        ) || caps.iter().any(|cap| is_mutating_cap(cap));
+
+        if is_file_write && !read_only {
+            let paths = if tool != "run_command" {
+                let mut p = tool_paths(params);
+                if p.is_empty() {
+                    if let Some(one) = params.get("path").and_then(Value::as_str) {
+                        p.push(one.to_owned());
+                    }
+                }
+                p
+            } else {
+                str_list(assessment.get("files"))
+            };
+            for p in &paths {
+                match check_path(&root_str, &c.allow, &c.restrict, p) {
+                    Ok(Some((rule, reason))) => {
+                        return Some(ContractRefusal {
+                            rule: rule.to_owned(),
+                            reason,
+                            parked: false,
+                        });
+                    }
+                    Err(err) => {
+                        return Some(ContractRefusal {
+                            rule: "policy-glob-error".to_owned(),
+                            reason: err,
+                            parked: false,
+                        });
+                    }
+                    Ok(None) => {}
+                }
+            }
+
+            if let Some(max_files) = c.max_files {
+                let mut projected = self.touched_files.len();
+                for p in &paths {
+                    if let Some(rel) = relative_to_root(&root_str, p) {
+                        if !self.touched_files.contains(&rel) {
+                            projected += 1;
+                        }
+                    }
+                }
+                if projected > max_files {
+                    return Some(ContractRefusal {
+                        rule: "max_files".to_owned(),
+                        reason: format!(
+                            "Diff budget exceeded: touching {projected} file(s) exceeds contract.max_files={max_files} (parked as follow-up)"
+                        ),
+                        parked: true,
+                    });
+                }
+            }
+
+            if let Some(max_lines) = c.max_changed_lines {
+                let projected = self.changed_lines.saturating_add(estimated_changed_lines);
+                if projected > max_lines {
+                    return Some(ContractRefusal {
+                        rule: "max_changed_lines".to_owned(),
+                        reason: format!(
+                            "Diff budget exceeded: {projected} changed line(s) exceeds contract.max_changed_lines={max_lines} (parked as follow-up)"
+                        ),
+                        parked: true,
+                    });
+                }
+            }
+        }
+
+        None
+    }
+
+    pub fn record_file_change(&mut self, workspace: &Path, path: &str, changed_lines: usize) {
+        let root_str = workspace.to_string_lossy();
+        if let Some(rel) = relative_to_root(&root_str, path) {
+            self.touched_files.insert(rel);
+        } else {
+            self.touched_files.insert(path.to_owned());
+        }
+        self.changed_lines = self.changed_lines.saturating_add(changed_lines);
+    }
+}
+
+/// Load `.aria/policy.yaml` if present. Returns `None` if the file does not exist.
+/// Returns `Some(ChangeContract { load_error: Some(...), .. })` on any parse/read error (fail-closed).
+pub fn load_workspace_contract(workspace: &Path) -> Option<ChangeContract> {
+    let path = workspace.join(".aria").join("policy.yaml");
+    if !path.exists() {
+        return None;
+    }
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            return Some(ChangeContract {
+                policy_file: ".aria/policy.yaml".to_owned(),
+                load_error: Some(format!("unreadable file: {e}")),
+                max_level: 0,
+                ..ChangeContract::default()
+            });
+        }
+    };
+    match parse_policy_yaml(&raw) {
+        Ok(contract) => Some(contract),
+        Err(err) => Some(ChangeContract {
+            policy_file: ".aria/policy.yaml".to_owned(),
+            load_error: Some(err),
+            max_level: 0,
+            ..ChangeContract::default()
+        }),
+    }
+}
+
+fn strip_yaml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes = line.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'#' if !in_single && !in_double && (i == 0 || bytes[i - 1].is_ascii_whitespace()) => {
+                return line[..i].trim_end();
+            }
+            _ => {}
+        }
+    }
+    line.trim_end()
+}
+
+fn unquote_yaml_scalar(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        t[1..t.len() - 1].to_owned()
+    } else {
+        t.to_owned()
+    }
+}
+
+fn parse_inline_yaml_list(raw: &str) -> Result<Vec<String>, String> {
+    let t = raw.trim();
+    if !t.starts_with('[') || !t.ends_with(']') {
+        return Err(format!("malformed inline list: {raw}"));
+    }
+    let inner = t[1..t.len() - 1].trim();
+    if inner.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    for ch in inner.chars() {
+        match ch {
+            '\'' if !in_double => {
+                in_single = !in_single;
+                cur.push(ch);
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                cur.push(ch);
+            }
+            ',' if !in_single && !in_double => {
+                let item = unquote_yaml_scalar(&cur);
+                if !item.is_empty() {
+                    items.push(item);
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    if in_single || in_double {
+        return Err(format!("unclosed quote in list: {raw}"));
+    }
+    let last = unquote_yaml_scalar(&cur);
+    if !last.is_empty() {
+        items.push(last);
+    }
+    Ok(items)
+}
+
+/// Strict parser for `.aria/policy.yaml` supporting `contract:` block or top-level contract keys.
+/// Fails closed on syntax errors, tabs, unclosed lists, or invalid `max_level` / integer budgets.
+pub fn parse_policy_yaml(raw: &str) -> Result<ChangeContract, String> {
+    let mut contract = ChangeContract {
+        policy_file: ".aria/policy.yaml".to_owned(),
+        max_level: 4,
+        ..ChangeContract::default()
+    };
+    let mut section: Option<String> = None;
+    let mut active_list_key: Option<String> = None;
+    let mut list_indent: usize = 0;
+
+    for (line_idx, raw_line) in raw.lines().enumerate() {
+        let line_no = line_idx + 1;
+        if raw_line.starts_with('\t') {
+            return Err(format!(
+                "line {line_no}: tabs are not allowed in YAML indentation"
+            ));
+        }
+        let cleaned = strip_yaml_comment(raw_line);
+        if cleaned.trim().is_empty() {
+            continue;
+        }
+        let indent = cleaned.chars().take_while(|c| *c == ' ').count();
+        let trimmed = cleaned.trim();
+
+        if let Some(item_rest) = trimmed.strip_prefix("- ") {
+            let Some(ref key) = active_list_key else {
+                return Err(format!(
+                    "line {line_no}: unexpected list item outside a list key"
+                ));
+            };
+            if indent < list_indent {
+                return Err(format!("line {line_no}: invalid indentation for list item"));
+            }
+            let val = unquote_yaml_scalar(item_rest);
+            match key.as_str() {
+                "allow" => contract.allow.push(val),
+                "restrict" => contract.restrict.push(val),
+                "forbid" => contract.forbid.push(val),
+                "success" => contract.success.push(val),
+                _ => {}
+            }
+            continue;
+        }
+
+        let Some((k_raw, v_raw)) = trimmed.split_once(':') else {
+            return Err(format!(
+                "line {line_no}: expected `key: value`, got `{trimmed}`"
+            ));
+        };
+        let key = k_raw.trim();
+        let val = v_raw.trim();
+        if key.is_empty() {
+            return Err(format!("line {line_no}: empty YAML key"));
+        }
+
+        if indent == 0 && val.is_empty() {
+            section = Some(key.to_owned());
+            active_list_key = None;
+            continue;
+        }
+        if indent == 0 {
+            section = None;
+        }
+        active_list_key = None;
+
+        // Only interpret keys at top-level or under `contract:`.
+        if let Some(ref sec) = section {
+            if sec != "contract" {
+                continue;
+            }
+        }
+
+        match key {
+            "allow" | "restrict" | "forbid" | "success" => {
+                if val.is_empty() {
+                    active_list_key = Some(key.to_owned());
+                    list_indent = indent;
+                } else if val.starts_with('[') {
+                    let items =
+                        parse_inline_yaml_list(val).map_err(|e| format!("line {line_no}: {e}"))?;
+                    match key {
+                        "allow" => contract.allow = items,
+                        "restrict" => contract.restrict = items,
+                        "forbid" => contract.forbid = items,
+                        "success" => contract.success = items,
+                        _ => {}
+                    }
+                } else {
+                    return Err(format!(
+                        "line {line_no}: `{key}` must be a YAML list (inline `[...]` or indented `- item`)"
+                    ));
+                }
+            }
+            "goal" => {
+                contract.goal = unquote_yaml_scalar(val);
+            }
+            "max_level" => {
+                let parsed: usize = val.parse().map_err(|_| {
+                    format!("line {line_no}: invalid max_level `{val}` (expected 0..4)")
+                })?;
+                if parsed > 4 {
+                    return Err(format!(
+                        "line {line_no}: max_level {parsed} is outside valid range 0..4"
+                    ));
+                }
+                contract.max_level = parsed;
+            }
+            "max_files" => {
+                let parsed: usize = val.parse().map_err(|_| {
+                    format!("line {line_no}: invalid max_files `{val}` (expected positive integer)")
+                })?;
+                contract.max_files = Some(parsed);
+            }
+            "max_changed_lines" => {
+                let parsed: usize = val.parse().map_err(|_| {
+                    format!(
+                        "line {line_no}: invalid max_changed_lines `{val}` (expected positive integer)"
+                    )
+                })?;
+                contract.max_changed_lines = Some(parsed);
+            }
+            _ => {
+                // Unknown key inside contract block fails closed so typos are caught.
+                if section.as_deref() == Some("contract") {
+                    return Err(format!("line {line_no}: unknown contract key `{key}`"));
+                }
+            }
+        }
+    }
+
+    // Validate glob patterns up front so malformed globs also fail closed.
+    for pat in contract.allow.iter().chain(contract.restrict.iter()) {
+        contract_glob(pat)?;
+    }
+
+    Ok(contract)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +786,128 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("[Change contract]\n"));
+    }
+
+    #[test]
+    fn native_contract_enforces_allow_restrict_forbid_fail_closed_and_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".aria")).unwrap();
+        std::fs::write(
+            dir.path().join(".aria/policy.yaml"),
+            r#"
+contract:
+  allow: [src/**, tests/**]
+  restrict: [src/secrets.rs]
+  forbid: [git.push]
+  max_level: 3
+  max_files: 1
+  max_changed_lines: 5
+"#,
+        )
+        .unwrap();
+
+        let mut rt = ContractRuntime::load_workspace(dir.path());
+        // Path outside allow refused.
+        let r1 = rt
+            .check_tool_call(
+                dir.path(),
+                "write_file",
+                &json!({"path": "docs/notes.md", "content": "hi"}),
+                false,
+                1,
+            )
+            .unwrap();
+        assert_eq!(r1.rule, "allow");
+
+        // Restrict wins inside allow.
+        let r2 = rt
+            .check_tool_call(
+                dir.path(),
+                "write_file",
+                &json!({"path": "src/secrets.rs", "content": "hi"}),
+                false,
+                1,
+            )
+            .unwrap();
+        assert_eq!(r2.rule, "restrict");
+
+        // Forbidden capability refused.
+        let r3 = rt
+            .check_tool_call(
+                dir.path(),
+                "run_command",
+                &json!({"command": "git push origin main"}),
+                false,
+                0,
+            )
+            .unwrap();
+        assert_eq!(r3.rule, "forbid");
+
+        // Allowed write within budget succeeds.
+        assert!(rt
+            .check_tool_call(
+                dir.path(),
+                "write_file",
+                &json!({"path": "src/lib.rs", "content": "fn a() {}"}),
+                false,
+                3,
+            )
+            .is_none());
+        rt.record_file_change(dir.path(), "src/lib.rs", 3);
+
+        // Exceeding max_files is refused and marked parked.
+        let r4 = rt
+            .check_tool_call(
+                dir.path(),
+                "write_file",
+                &json!({"path": "src/other.rs", "content": "fn b() {}"}),
+                false,
+                1,
+            )
+            .unwrap();
+        assert_eq!(r4.rule, "max_files");
+        assert!(r4.parked);
+
+        // Exceeding max_changed_lines on the same file is refused and marked parked.
+        let r5 = rt
+            .check_tool_call(
+                dir.path(),
+                "edit_file",
+                &json!({"path": "src/lib.rs", "old_string": "a", "new_string": "b"}),
+                false,
+                4,
+            )
+            .unwrap();
+        assert_eq!(r5.rule, "max_changed_lines");
+        assert!(r5.parked);
+
+        // Malformed YAML fails closed for writes, allows reads.
+        std::fs::write(
+            dir.path().join(".aria/policy.yaml"),
+            "contract:
+  max_level: 99
+",
+        )
+        .unwrap();
+        let bad = ContractRuntime::load_workspace(dir.path());
+        assert!(bad
+            .check_tool_call(
+                dir.path(),
+                "read_file",
+                &json!({"path": "src/lib.rs"}),
+                true,
+                0,
+            )
+            .is_none());
+        let r6 = bad
+            .check_tool_call(
+                dir.path(),
+                "write_file",
+                &json!({"path": "src/lib.rs", "content": "x"}),
+                false,
+                1,
+            )
+            .unwrap();
+        assert_eq!(r6.rule, "policy-load-error");
     }
 }

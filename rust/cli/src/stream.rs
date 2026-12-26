@@ -28,13 +28,25 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
             "--provider" if !local => {
                 return Err("--provider requires --local in native execution".into())
             }
-            "--thinking" | "--local" | "--dangerously-skip-permissions" if inline.is_none() => (),
+            "--thinking"
+            | "--local"
+            | "--dangerously-skip-permissions"
+            | "--trust-workspace-config"
+                if inline.is_none() => {}
+            "--worktree" => {
+                if let Some(v) = inline {
+                    if v.is_empty() || v.starts_with('-') {
+                        return Err("--worktree requires a non-empty name when given =VALUE".into());
+                    }
+                }
+            }
             "--model"
             | "--provider"
             | "--url"
             | "--allow-tools"
             | "--add-dir"
             | "--read-dir"
+            | "--approval"
             | "--reasoning-effort"
             | "--effort"
             | "--reasoning-summary" => {
@@ -58,6 +70,9 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
                         "reasoning-summary must be one of: {}",
                         crate::engine::cloud::REASONING_SUMMARY_VALUES
                     ));
+                }
+                if name == "--approval" {
+                    crate::engine::approval::ApprovalPolicyMode::parse_cli(value)?;
                 }
             }
             _ => {
@@ -94,7 +109,14 @@ pub fn parse_exec_argv(
                     continue;
                 }
                 "--" => continue,
-                "--thinking" | "--local" | "--dangerously-skip-permissions" => {
+                "--thinking"
+                | "--local"
+                | "--dangerously-skip-permissions"
+                | "--trust-workspace-config" => {
+                    forwarded.push(arg);
+                    continue;
+                }
+                "--worktree" => {
                     forwarded.push(arg);
                     continue;
                 }
@@ -109,6 +131,8 @@ pub fn parse_exec_argv(
                         | "--allow-tools"
                         | "--add-dir"
                         | "--read-dir"
+                        | "--approval"
+                        | "--worktree"
                         | "--reasoning-effort"
                         | "--effort"
                         | "--reasoning-summary" => {
@@ -147,7 +171,11 @@ pub fn parse_exec_argv(
         }
         match text.as_str() {
             "--jsonl" => jsonl = true,
-            "--thinking" | "--local" | "--dangerously-skip-permissions" => forwarded.push(arg),
+            "--thinking"
+            | "--local"
+            | "--dangerously-skip-permissions"
+            | "--trust-workspace-config" => forwarded.push(arg),
+            "--worktree" => forwarded.push(arg),
             other => {
                 let (name, inline) = other
                     .split_once('=')
@@ -159,6 +187,8 @@ pub fn parse_exec_argv(
                     | "--allow-tools"
                     | "--add-dir"
                     | "--read-dir"
+                    | "--approval"
+                    | "--worktree"
                     | "--reasoning-effort"
                     | "--effort"
                     | "--reasoning-summary" => {

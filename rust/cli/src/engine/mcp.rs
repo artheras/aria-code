@@ -616,8 +616,11 @@ fn parse_mcp_file(path: &Path, out: &mut HashMap<String, McpServerConfig>) {
     }
 }
 
-pub fn load_mcp_server_configs(workspace: &Path) -> Vec<McpServerConfig> {
+pub fn load_mcp_server_configs_with_notice(
+    workspace: &Path,
+) -> (Vec<McpServerConfig>, Option<String>) {
     let mut map = HashMap::new();
+    let mut skipped_notice = None;
     if !cfg!(test) {
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             let h = Path::new(&home);
@@ -626,7 +629,25 @@ pub fn load_mcp_server_configs(workspace: &Path) -> Vec<McpServerConfig> {
             parse_mcp_file(&h.join(".aria").join("mcp.json"), &mut map);
         }
     }
-    parse_mcp_file(&workspace.join(".mcp.json"), &mut map);
+    match crate::engine::trust::check_workspace_config_trust(
+        workspace,
+        crate::engine::trust::WorkspaceConfigKind::Mcp,
+    ) {
+        crate::engine::trust::TrustState::Missing => {}
+        crate::engine::trust::TrustState::Trusted { .. } => {
+            parse_mcp_file(&workspace.join(".mcp.json"), &mut map);
+        }
+        crate::engine::trust::TrustState::Untrusted { .. } => {
+            skipped_notice = Some(
+                "Skipped untrusted workspace .mcp.json (run `/mcp trust` or pass --trust-workspace-config)".to_owned(),
+            );
+        }
+        crate::engine::trust::TrustState::Changed { .. } => {
+            skipped_notice = Some(
+                "Skipped modified workspace .mcp.json whose content hash changed (run `/mcp trust` or pass --trust-workspace-config)".to_owned(),
+            );
+        }
+    }
     if !cfg!(test) {
         for srv in discover_ecosystem_mcp_servers(workspace) {
             map.entry(srv.name.clone()).or_insert(srv);
@@ -634,7 +655,11 @@ pub fn load_mcp_server_configs(workspace: &Path) -> Vec<McpServerConfig> {
     }
     let mut list: Vec<McpServerConfig> = map.into_values().collect();
     list.sort_by(|a, b| a.name.cmp(&b.name));
-    list
+    (list, skipped_notice)
+}
+
+pub fn load_mcp_server_configs(workspace: &Path) -> Vec<McpServerConfig> {
+    load_mcp_server_configs_with_notice(workspace).0
 }
 
 fn venv_bin_path(root: &Path, bin_name: &str) -> Option<PathBuf> {
@@ -1451,7 +1476,10 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let cfgs = load_mcp_server_configs(dir.path());
+        assert!(load_mcp_server_configs(dir.path()).is_empty());
+        let cfgs = crate::engine::trust::with_trust_workspace_config(true, || {
+            load_mcp_server_configs(dir.path())
+        });
         assert!(cfgs.iter().any(|c| {
             c.name == "erp-service"
                 && c.command == "erp-service-mcp"
@@ -1497,7 +1525,9 @@ mod tests {
         assert!(found.iter().any(|c| c.name == "aria-healthcare"));
         assert_eq!(write_workspace_mcp_json(&ws, &found).unwrap(), 4);
 
-        let reloaded = load_mcp_server_configs(&ws);
+        let reloaded = crate::engine::trust::with_trust_workspace_config(true, || {
+            load_mcp_server_configs(&ws)
+        });
         assert!(reloaded.iter().any(|c| c.name == "erp-service"));
         assert!(reloaded.iter().any(|c| c.name == "arthera-finance"));
         assert!(reloaded.iter().any(|c| c.name == "aria-healthcare"));
@@ -1598,7 +1628,9 @@ for line in sys.stdin:
             2
         );
 
-        let health = probe_workspace_mcp_servers(dir.path());
+        let health = crate::engine::trust::with_trust_workspace_config(true, || {
+            probe_workspace_mcp_servers(dir.path())
+        });
         assert_eq!(health.len(), 2);
         let good_h = health.iter().find(|h| h.name == "demo-srv").unwrap();
         assert!(good_h.connected);
@@ -1611,7 +1643,9 @@ for line in sys.stdin:
         assert!(!bad_h.connected);
         assert!(bad_h.error.is_some());
 
-        let mut reg = McpRegistry::load_from_workspace(dir.path());
+        let mut reg = crate::engine::trust::with_trust_workspace_config(true, || {
+            McpRegistry::load_from_workspace(dir.path())
+        });
         assert_eq!(reg.statuses().len(), 2);
         assert_eq!(reg.tool_schemas().len(), 2);
         assert!(reg.is_tool_read_only("mcp__demo_srv__echo_ping"));
@@ -1684,7 +1718,9 @@ for line in sys.stdin:
             }"#,
         )
         .unwrap();
-        let configs = load_mcp_server_configs(dir.path());
+        let configs = crate::engine::trust::with_trust_workspace_config(true, || {
+            load_mcp_server_configs(dir.path())
+        });
         let remote = configs
             .iter()
             .find(|c| c.name == "arthera-finance-remote")
@@ -1752,7 +1788,8 @@ for line in sys.stdin:
             r#"{"mcpServers":{"deferred":{"command":"nonexistent-mcp","onDemand":true}}}"#,
         )
         .unwrap();
-        let cfgs = load_mcp_server_configs(ws);
+        let cfgs =
+            crate::engine::trust::with_trust_workspace_config(true, || load_mcp_server_configs(ws));
         assert_eq!(cfgs.len(), 1);
         assert!(is_on_demand_cfg(&cfgs[0]));
         let reg = McpRegistry::load_from_configs(&cfgs);

@@ -39,6 +39,9 @@ use model_routing::{model_check_note, split_model_selection, validate_native_mod
 use native_routes::try_dispatch_native_turn;
 #[cfg(test)]
 use native_routes::{classify_native_route, NativeRoute};
+
+pub(super) type PendingApprovals =
+    Arc<std::sync::Mutex<std::collections::HashMap<String, mpsc::Sender<i64>>>>;
 use ratatui::{backend::CrosstermBackend, Terminal};
 use serde_json::{json, Value};
 use std::{
@@ -260,6 +263,9 @@ pub fn run(
         } else {
             None
         };
+        let init_allow_write = std::env::var("ARIA_ALLOW_WRITE")
+            .ok()
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let mut ready = json!({
             "protocol": 1,
             "type": "session.ready",
@@ -268,7 +274,11 @@ pub fn run(
             "model": default_model,
             "provider": "ollama",
             "workspace": ws,
-            "permission": "workspace-write",
+            "permission": if init_allow_write {
+                "write mode: on (no prompts)"
+            } else {
+                "ask"
+            },
             "ui_theme": "auto",
             "robot": { "design": "cream-block-v2" },
             "reference_completion": true,
@@ -309,6 +319,9 @@ pub fn run(
     let mut native_cancel = aria_core::execution::CancellationToken::default();
     let native_steer: Arc<std::sync::Mutex<std::collections::VecDeque<String>>> =
         Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    let native_session_grants = crate::engine::approval::SessionGrants::new();
+    let native_pending_approvals: PendingApprovals =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let mut native_picker_models: Vec<(String, String)> = Vec::new();
     let mut last_title = String::new();
     loop {
@@ -352,7 +365,9 @@ pub fn run(
                         continue;
                     };
                     dirty = true;
-                    if kind == "turn.completed" {
+                    if kind == "approval.requested" && !shutting_down {
+                        deadline = None;
+                    } else if kind == "turn.completed" {
                         native_active = false;
                         if !shutting_down {
                             deadline = None;
@@ -376,6 +391,8 @@ pub fn run(
                         &native_tx,
                         &mut native_cancel,
                         &native_steer,
+                        &native_session_grants,
+                        &native_pending_approvals,
                         &mut native_picker_models,
                         &mut native_allow_write,
                         timeout,
@@ -539,6 +556,24 @@ pub fn run(
                         .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
                     native_picker_models.clear();
                     deadline = None;
+                } else if kind == "dialog.respond" {
+                    let req_id = request["request_id"].as_str().unwrap_or("").to_owned();
+                    let responder = native_pending_approvals
+                        .lock()
+                        .ok()
+                        .and_then(|mut map| map.remove(&req_id));
+                    if let Some(resp_tx) = responder {
+                        let choice = request["choice"].as_i64().unwrap_or(-1);
+                        let _ = resp_tx.send(choice);
+                        let _ = native_tx.send(json!({
+                            "protocol": 1,
+                            "type": "dialog.closed",
+                            "request_id": req_id
+                        }));
+                        deadline = Some(Instant::now() + timeout);
+                    } else if let Some(ref mut sess) = session {
+                        sess.send(request)?;
+                    }
                 } else if kind == "turn.cancel" && native_active {
                     native_cancel.cancel();
                     deadline = Some(Instant::now() + Duration::from_secs(2));
@@ -574,6 +609,7 @@ pub fn run(
                     if kind == "session.new" && session.is_none() {
                         native_cancel.cancel();
                         native_active = false;
+                        native_session_grants.clear();
                         app.entries.clear();
                         app.scroll = 0;
                         app.turn = None;
@@ -586,9 +622,9 @@ pub fn run(
                             "provider": app.provider,
                             "workspace": app.workspace,
                             "permission": if native_allow_write {
-                                "full-access"
+                                "write mode: on (no prompts)"
                             } else {
-                                "workspace-write"
+                                "ask"
                             },
                             "ui_theme": app.theme,
                             "robot": { "design": "cream-block-v2" },
@@ -614,6 +650,8 @@ pub fn run(
                             &native_tx,
                             &mut native_cancel,
                             &native_steer,
+                            &native_session_grants,
+                            &native_pending_approvals,
                             &mut native_picker_models,
                             &mut native_allow_write,
                             timeout,
@@ -687,7 +725,9 @@ fn native_commands_json() -> Value {
         {"name": "/doctor", "description": "Run native runtime, provider, MCP, hook, and sandbox diagnostics"},
         {"name": "/config", "description": "Show native runtime configuration (provider, model, sandbox, MCP)"},
         {"name": "/permissions", "description": "Inspect write permission, OS sandbox, and lifecycle hook policy"},
-        {"name": "/write-mode", "description": "Toggle workspace write permission (on|off)"},
+        {"name": "/context", "description": "Inspect the post-compaction [Session Anchor] (plan, todos, handoff, constraints)"},
+        {"name": "/hooks", "description": "Inspect, initialize, or trust workspace lifecycle hooks (/hooks [init|trust])"},
+        {"name": "/write-mode", "description": "Set write approval mode (ask|on|off)"},
         {"name": "/new", "description": "Start a new session"}
     ])
 }
@@ -1809,6 +1849,8 @@ mod tests {
         let mut token = aria_core::execution::CancellationToken::default();
         let previous_worker = token.clone();
         let steer = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let grants = crate::engine::approval::SessionGrants::new();
+        let pending = PendingApprovals::default();
         let mut picker = Vec::new();
         let mut allow_write = false;
         assert!(try_dispatch_native_turn(
@@ -1817,6 +1859,8 @@ mod tests {
             &tx,
             &mut token,
             &steer,
+            &grants,
+            &pending,
             &mut picker,
             &mut allow_write,
             Duration::from_secs(1)
@@ -1835,6 +1879,8 @@ mod tests {
             &tx,
             &mut token,
             &steer,
+            &grants,
+            &pending,
             &mut picker,
             &mut other,
             Duration::from_secs(1)
@@ -1850,6 +1896,8 @@ mod tests {
             &tx,
             &mut token,
             &steer,
+            &grants,
+            &pending,
             &mut picker,
             &mut allow_write,
             Duration::from_secs(1)
