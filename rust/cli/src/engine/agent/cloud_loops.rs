@@ -14,6 +14,7 @@ fn resolve_step_budget(max_rounds_clamped: usize) -> usize {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub(super) fn with_step_budget_override<R>(max_steps: usize, f: impl FnOnce() -> R) -> R {
     let prev = TEST_STEP_BUDGET_OVERRIDE.with(|c| c.replace(Some(max_steps)));
     let out = f();
@@ -162,11 +163,31 @@ pub(super) fn run_messages_agent_with_history(
 
     for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
-        if super::super::compact::compact_messages_if_needed(&mut messages, 24_000, 8) {
+        if let Some(report) = super::super::compact::compact_messages_with_anchor(
+            workspace,
+            &mut messages,
+            24_000,
+            8,
+            &guard.loaded_skills,
+        ) {
+            guard.receipt.compacted = true;
+            let restored = if report.restored_sections.is_empty() {
+                String::new()
+            } else {
+                format!("; restored: {}", report.restored_sections.join(", "))
+            };
             on_tool(
                 "context_compact",
                 &json!({}),
-                &json!({"ok": true, "summary": "Compacted older conversation context"}),
+                &json!({
+                    "ok": true,
+                    "collapsed_messages": report.collapsed_messages,
+                    "restored": report.restored_sections,
+                    "summary": format!(
+                        "Compacted {} older message(s){restored}",
+                        report.collapsed_messages
+                    ),
+                }),
             );
         }
         let mut payload = json!({
@@ -715,11 +736,31 @@ pub(super) fn run_cloud_agent_at_endpoint(
 
     for _ in 0..max_rounds_clamped {
         aria_core::execution::ensure_running(should_cancel())?;
-        if super::super::compact::compact_messages_if_needed(&mut messages, 24_000, 8) {
+        if let Some(report) = super::super::compact::compact_messages_with_anchor(
+            workspace,
+            &mut messages,
+            24_000,
+            8,
+            &guard.loaded_skills,
+        ) {
+            guard.receipt.compacted = true;
+            let restored = if report.restored_sections.is_empty() {
+                String::new()
+            } else {
+                format!("; restored: {}", report.restored_sections.join(", "))
+            };
             on_tool(
                 "context_compact",
                 &json!({}),
-                &json!({"ok": true, "summary": "Compacted older conversation context"}),
+                &json!({
+                    "ok": true,
+                    "collapsed_messages": report.collapsed_messages,
+                    "restored": report.restored_sections,
+                    "summary": format!(
+                        "Compacted {} older message(s){restored}",
+                        report.collapsed_messages
+                    ),
+                }),
             );
         }
         let mut payload = json!({

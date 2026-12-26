@@ -550,7 +550,9 @@ mod tests {
             r#"{"hooks":{"PreSkillShellCommand":[{"matcher":"risky*","command":"exit 2"}]}}"#,
         )
         .unwrap();
-        let blocked = validate_skill_shell_hooks(tmp.path(), "risky-skill", body);
+        let blocked = crate::engine::trust::with_trust_workspace_config(true, || {
+            validate_skill_shell_hooks(tmp.path(), "risky-skill", body)
+        });
         assert!(blocked.is_err());
         let allowed = validate_skill_shell_hooks(tmp.path(), "safe-skill", body);
         assert!(allowed.is_ok());

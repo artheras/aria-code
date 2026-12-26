@@ -96,24 +96,58 @@ impl HookOutcome {
 #[derive(Debug, Default, Clone)]
 pub struct HookRegistry {
     rules: Vec<HookRule>,
+    skipped_workspace_reason: Option<String>,
 }
 
 impl HookRegistry {
     pub fn load(workspace: &Path) -> Self {
         let mut rules = Vec::new();
+        let mut skipped_workspace_reason = None;
+        let ws_hook = workspace.join(".aria").join("hooks.json");
         for path in candidate_hook_files(workspace) {
+            if path == ws_hook {
+                match crate::engine::trust::check_workspace_config_trust(
+                    workspace,
+                    crate::engine::trust::WorkspaceConfigKind::Hooks,
+                ) {
+                    crate::engine::trust::TrustState::Missing => continue,
+                    crate::engine::trust::TrustState::Trusted { .. } => {}
+                    crate::engine::trust::TrustState::Untrusted { .. } => {
+                        skipped_workspace_reason = Some(
+                            "Skipped untrusted workspace .aria/hooks.json (run `/hooks trust` or pass --trust-workspace-config)".to_owned(),
+                        );
+                        continue;
+                    }
+                    crate::engine::trust::TrustState::Changed { .. } => {
+                        skipped_workspace_reason = Some(
+                            "Skipped modified workspace .aria/hooks.json whose content hash changed (run `/hooks trust` or pass --trust-workspace-config)".to_owned(),
+                        );
+                        continue;
+                    }
+                }
+            }
             if let Ok(raw) = fs::read_to_string(&path) {
                 if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                     parse_hooks_json(&val, &mut rules);
                 }
             }
         }
-        Self { rules }
+        Self {
+            rules,
+            skipped_workspace_reason,
+        }
+    }
+
+    pub fn skipped_workspace_reason(&self) -> Option<&str> {
+        self.skipped_workspace_reason.as_deref()
     }
 
     #[allow(dead_code)]
     pub fn from_rules(rules: Vec<HookRule>) -> Self {
-        Self { rules }
+        Self {
+            rules,
+            skipped_workspace_reason: None,
+        }
     }
 
     #[allow(dead_code)]
@@ -417,7 +451,12 @@ mod tests {
         });
         fs::write(aria_dir.join("hooks.json"), config.to_string()).unwrap();
 
-        let reg = HookRegistry::load(tmp.path());
+        // Untrusted workspace hooks are skipped until trusted.
+        assert!(HookRegistry::load(tmp.path()).is_empty());
+
+        let reg = crate::engine::trust::with_trust_workspace_config(true, || {
+            HookRegistry::load(tmp.path())
+        });
         assert!(!reg.is_empty());
 
         let ok = reg.run_pre_tool(tmp.path(), "read_file", &json!({"path": "a.rs"}));
@@ -452,7 +491,9 @@ mod tests {
         assert!(created);
         assert!(path.is_file());
 
-        let reg = HookRegistry::load(tmp.path());
+        let reg = crate::engine::trust::with_trust_workspace_config(true, || {
+            HookRegistry::load(tmp.path())
+        });
         assert_eq!(reg.rules().len(), 3);
         assert!(reg
             .rules()
@@ -467,7 +508,9 @@ mod tests {
         .unwrap();
         let (_, created_again) = write_default_hooks_if_missing(tmp.path()).unwrap();
         assert!(!created_again);
-        let reloaded = HookRegistry::load(tmp.path());
+        let reloaded = crate::engine::trust::with_trust_workspace_config(true, || {
+            HookRegistry::load(tmp.path())
+        });
         assert_eq!(reloaded.rules().len(), 1);
         assert_eq!(reloaded.rules()[0].event, HookEvent::Stop);
     }

@@ -76,6 +76,7 @@ Usage:
   aria [-C DIR] handoff save --goal TEXT [--platform NAME] [--id ID] [--decision TEXT]... [--next TEXT]... [--json]
   aria [-C DIR] handoff load [--id ID] [--json]
   aria [-C DIR] proof verify [<PATH>|--latest] [--json]
+  aria [-C DIR] receipt [latest|show <ID>|verify [<ID>|latest]] [--json]
   aria [-C DIR] executions list
   aria [-C DIR] executions show ID
   aria session-export < REQUEST.json
@@ -113,6 +114,8 @@ Update --current is the installed aria-code product version, not the prototype v
 struct Options {
     python: OsString,
     workspace: PathBuf,
+    worktree: Option<Option<String>>,
+    trust_workspace_config: bool,
     timeout: Duration,
     mode: Mode,
 }
@@ -253,6 +256,11 @@ enum Mode {
         path: Option<PathBuf>,
         json: bool,
     },
+    Receipt {
+        action: String,
+        id: Option<String>,
+        json: bool,
+    },
     Scan,
     Setup {
         provider: Option<String>,
@@ -345,6 +353,8 @@ enum Mode {
 fn parse(args: Vec<OsString>) -> Result<Options, String> {
     let mut python = runtime::default_python();
     let mut workspace = env::current_dir().map_err(|e| e.to_string())?;
+    let mut worktree: Option<Option<String>> = None;
+    let mut trust_workspace_config = false;
     let mut timeout = Duration::from_secs(30);
     let mut timeout_set = false;
     let mut args = args.into_iter();
@@ -358,6 +368,19 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
             Some("--python") => python = args.next().ok_or("--python requires an executable")?,
             Some("-C" | "--workspace") => {
                 workspace = args.next().ok_or("-C requires a directory")?.into()
+            }
+            Some("--trust-workspace-config") => {
+                trust_workspace_config = true;
+            }
+            Some("--worktree") => {
+                worktree = Some(None);
+            }
+            Some(flag) if flag.starts_with("--worktree=") => {
+                let name = flag.strip_prefix("--worktree=").unwrap().trim();
+                if name.is_empty() {
+                    return Err("--worktree=NAME requires a non-empty name".into());
+                }
+                worktree = Some(Some(name.to_owned()));
             }
             Some("--timeout-ms") => {
                 timeout_set = true;
@@ -833,6 +856,35 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     }
                 }
                 break Mode::ProofVerify { path, json };
+            }
+            Some("receipt") => {
+                let usage = "Usage: receipt [latest|show <ID>|verify [<ID>|latest]] [--json]";
+                let mut action = "latest".to_owned();
+                let mut id: Option<String> = None;
+                let mut json = false;
+                let mut positional: Vec<String> = Vec::new();
+                for arg in args.by_ref() {
+                    match arg.to_str() {
+                        Some("--json") => json = true,
+                        Some(other) if !other.starts_with('-') => positional.push(other.to_owned()),
+                        _ => return Err(usage.into()),
+                    }
+                }
+                match positional.as_slice() {
+                    [] => {}
+                    [a] if a == "latest" => action = "latest".to_owned(),
+                    [a] if a == "verify" => action = "verify".to_owned(),
+                    [a, target] if a == "show" || a == "verify" => {
+                        action = a.clone();
+                        id = Some(target.clone());
+                    }
+                    [single] => {
+                        action = "show".to_owned();
+                        id = Some(single.clone());
+                    }
+                    _ => return Err(usage.into()),
+                }
+                break Mode::Receipt { action, id, json };
             }
             Some("scan") => {
                 if args.next().is_some() {
@@ -1523,6 +1575,8 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
     Ok(Options {
         python,
         workspace,
+        worktree,
+        trust_workspace_config,
         timeout,
         mode,
     })
@@ -1875,13 +1929,57 @@ fn run(options: Options) -> Result<i32, String> {
             Ok(0)
         }
         Mode::Run(args) => run_python(options.python, options.workspace, args, None),
-        Mode::Chat { args, jsonl } => chat::run(
-            &options.python,
-            &options.workspace,
-            &args,
-            options.timeout,
-            jsonl,
-        ),
+        Mode::Chat { args, jsonl } => {
+            let mut wt_opt = options.worktree.clone();
+            let mut trust_ws = options.trust_workspace_config;
+            let mut clean_args = Vec::with_capacity(args.len());
+            let mut it = args.into_iter().peekable();
+            while let Some(a) = it.next() {
+                match a.to_str() {
+                    Some("--trust-workspace-config") => trust_ws = true,
+                    Some("--worktree") => {
+                        if let Some(next) = it.peek().and_then(|v| v.to_str()) {
+                            if !next.starts_with('-') {
+                                let name = it.next().unwrap().to_string_lossy().into_owned();
+                                wt_opt = Some(Some(name));
+                                continue;
+                            }
+                        }
+                        wt_opt = Some(None);
+                    }
+                    Some(s) if s.starts_with("--worktree=") => {
+                        let name = s.strip_prefix("--worktree=").unwrap().trim().to_owned();
+                        wt_opt = Some(if name.is_empty() { None } else { Some(name) });
+                    }
+                    _ => clean_args.push(a),
+                }
+            }
+            let managed_wt = if let Some(ref name_opt) = wt_opt {
+                Some(engine::tools::ensure_managed_worktree(
+                    &options.workspace,
+                    name_opt.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            let run_ws = managed_wt
+                .as_ref()
+                .map(|wt| wt.path.clone())
+                .unwrap_or_else(|| options.workspace.clone());
+            let code = engine::trust::with_trust_workspace_config(trust_ws, || {
+                chat::run(
+                    &options.python,
+                    &run_ws,
+                    &clean_args,
+                    options.timeout,
+                    jsonl,
+                )
+            })?;
+            if let Some(wt) = managed_wt {
+                println!("Worktree: {} (branch: {})", wt.path.display(), wt.branch);
+            }
+            Ok(code)
+        }
         Mode::Render(jsonl) => render::replay(&mut std::io::stdin().lock(), jsonl),
         Mode::Exec {
             prompt,
@@ -2012,6 +2110,46 @@ fn run(options: Options) -> Result<i32, String> {
             };
             println!("{value}");
             Ok(0)
+        }
+        Mode::Receipt { action, id, json } => {
+            if action == "verify" {
+                let report = engine::receipt::verify_receipt(&options.workspace, id.as_deref())?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                    );
+                } else if report["ok"] == true {
+                    println!(
+                        "Receipt verified OK: {} (turn {})",
+                        report["receipt_path"].as_str().unwrap_or(""),
+                        report["turn_id"].as_str().unwrap_or("")
+                    );
+                } else {
+                    println!(
+                        "Receipt verification FAILED: {}",
+                        report["receipt_path"].as_str().unwrap_or("")
+                    );
+                    if let Some(arr) = report["mismatches"].as_array() {
+                        for m in arr {
+                            println!("  - {}", m.as_str().unwrap_or(""));
+                        }
+                    }
+                }
+                Ok(if report["ok"] == true { 0 } else { 1 })
+            } else {
+                let (_path, doc) =
+                    engine::receipt::load_receipt(&options.workspace, id.as_deref())?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!("{}", engine::receipt::format_receipt_human(&doc));
+                }
+                Ok(0)
+            }
         }
         Mode::ProofVerify { path, json } => {
             let target = match path {
@@ -3033,6 +3171,7 @@ fn has_native_subcommand(args: &[OsString]) -> bool {
                 | "eval"
                 | "handoff"
                 | "proof"
+                | "receipt"
                 | "verify"
                 | "delivery"
                 | "proxy"
@@ -3673,5 +3812,36 @@ mod tests {
             assert!(HELP.contains(cmd), "HELP missing {cmd}");
         }
         assert!(HELP.contains("experimental"));
+    }
+
+    #[test]
+    fn parses_receipt_subcommand_and_worktree_approval_flags() {
+        let r1 = options(&["receipt", "latest", "--json"]).unwrap();
+        assert!(
+            matches!(r1.mode, Mode::Receipt { ref action, id: None, json: true } if action == "latest")
+        );
+
+        let r2 = options(&["receipt", "show", "turn-99"]).unwrap();
+        assert!(
+            matches!(r2.mode, Mode::Receipt { ref action, ref id, json: false } if action == "show" && id.as_deref() == Some("turn-99"))
+        );
+
+        let r3 = options(&["receipt", "verify", "turn-99", "--json"]).unwrap();
+        assert!(
+            matches!(r3.mode, Mode::Receipt { ref action, ref id, json: true } if action == "verify" && id.as_deref() == Some("turn-99"))
+        );
+
+        let wt = options(&[
+            "--worktree=feature-a",
+            "--trust-workspace-config",
+            "exec",
+            "hello",
+            "--approval",
+            "allow-listed",
+        ])
+        .unwrap();
+        assert_eq!(wt.worktree, Some(Some("feature-a".to_owned())));
+        assert!(wt.trust_workspace_config);
+        assert!(matches!(wt.mode, Mode::Exec { .. }));
     }
 }

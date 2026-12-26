@@ -126,6 +126,23 @@ impl PermissionPolicy {
         }
     }
 
+    /// Returns true if an explicit `allow` rule in `.aria/settings.json` matches this call.
+    pub fn matches_explicit_allow(&self, tool_name: &str, args: &Value) -> bool {
+        let specifier = extract_specifier(tool_name, args);
+        self.allow
+            .iter()
+            .any(|rule| rule_matches(rule, tool_name, specifier))
+    }
+
+    /// Returns the matching rule string if an explicit `ask` rule in `.aria/settings.json` matches.
+    pub fn matches_explicit_ask(&self, tool_name: &str, args: &Value) -> Option<String> {
+        let specifier = extract_specifier(tool_name, args);
+        self.ask
+            .iter()
+            .find(|rule| rule_matches(rule, tool_name, specifier))
+            .cloned()
+    }
+
     /// Evaluate whether `tool_name` with `args` is allowed, denied, or requires confirmation.
     /// Deny rules take precedence, followed by explicit per-tool `ask` rules, then `allow`.
     #[allow(dead_code)]

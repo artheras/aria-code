@@ -704,6 +704,61 @@ pub fn validate_command(cmd: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Detect destructive git commands that discard uncommitted work (P2-1):
+/// `git reset --hard`, `git clean`, `git checkout -- <path>`, `git restore`.
+/// Inspects chained commands (`&&`, `;`, `||`, `|`) and shell wrappers (`sh -c`, `bash -c`).
+pub fn detect_destructive_git_command(cmd: &str) -> Option<&'static str> {
+    let lower = cmd.to_ascii_lowercase();
+    // Normalize quotes and common shell wrappers so `sh -c "git reset --hard"` is inspected too.
+    let normalized = lower
+        .replace(['"', '\''], " ")
+        .replace("&&", ";")
+        .replace("||", ";")
+        .replace(['|', '\n'], ";");
+    for seg in normalized.split(';') {
+        let tokens: Vec<&str> = seg.split_whitespace().collect();
+        let mut i = 0usize;
+        while i < tokens.len() {
+            if tokens[i] == "git" {
+                // Skip global git flags like `-C <dir>`, `-c k=v`, `--no-pager`.
+                let mut j = i + 1;
+                while j < tokens.len() && tokens[j].starts_with('-') {
+                    let flag = tokens[j];
+                    j += 1;
+                    if matches!(flag, "-c" | "--git-dir" | "--work-tree" | "--namespace")
+                        && j < tokens.len()
+                    {
+                        j += 1;
+                    }
+                }
+                if j >= tokens.len() {
+                    break;
+                }
+                let sub = tokens[j];
+                let rest = &tokens[j + 1..];
+                if sub == "reset" && rest.contains(&"--hard") {
+                    return Some("git reset --hard");
+                }
+                if sub == "clean" && !rest.iter().any(|t| *t == "-n" || *t == "--dry-run") {
+                    return Some("git clean");
+                }
+                if sub == "checkout" && rest.contains(&"--") {
+                    return Some("git checkout --");
+                }
+                if sub == "restore" {
+                    let only_staged = rest.iter().any(|t| *t == "--staged" || *t == "-s")
+                        && !rest.iter().any(|t| *t == "--worktree" || *t == "-w");
+                    if !only_staged {
+                        return Some("git restore");
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
 fn is_readonly_command(cmd: &str) -> bool {
     let low = cmd.trim().to_ascii_lowercase();
     let allowed_prefixes = [
@@ -1364,6 +1419,148 @@ pub fn git_worktree(
             "Unknown worktree action `{other}` (expected list, create, remove)"
         )),
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedWorktree {
+    pub name: String,
+    pub path: PathBuf,
+    pub branch: String,
+    pub reused: bool,
+}
+
+/// Create or reuse a managed worktree under `<workspace>/.aria/worktrees/<name>` (P2-2).
+pub fn ensure_managed_worktree(
+    workspace: &Path,
+    name: Option<&str>,
+) -> Result<ManagedWorktree, String> {
+    let base = workspace
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace: {e}"))?;
+    let raw_name = match name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => n.to_owned(),
+        None => {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("wt-{ts}")
+        }
+    };
+    let wt_name = sanitize_worktree_name(&raw_name)?;
+    let rel_wt = PathBuf::from(".aria").join("worktrees").join(&wt_name);
+    let abs_wt = base.join(&rel_wt);
+    let branch = format!("aria-wt/{wt_name}");
+
+    if abs_wt.exists() {
+        // Verify it is a valid git worktree and return its active branch.
+        let check = Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .current_dir(&abs_wt)
+            .output()
+            .map_err(|e| format!("Failed to inspect existing worktree: {e}"))?;
+        if !check.status.success() {
+            return Err(format!(
+                "Path {} exists but is not a valid git worktree",
+                abs_wt.display()
+            ));
+        }
+        let active_branch = String::from_utf8_lossy(&check.stdout).trim().to_owned();
+        return Ok(ManagedWorktree {
+            name: wt_name,
+            path: abs_wt,
+            branch: if active_branch.is_empty() {
+                branch
+            } else {
+                active_branch
+            },
+            reused: true,
+        });
+    }
+
+    let _ = fs::create_dir_all(base.join(".aria").join("worktrees"));
+    // Check if branch already exists; if so, attach without -b.
+    let branch_exists = Command::new("git")
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(&base)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let output = if branch_exists {
+        Command::new("git")
+            .args(["worktree", "add"])
+            .arg(&rel_wt)
+            .arg(&branch)
+            .current_dir(&base)
+            .output()
+            .map_err(|e| format!("Failed to attach git worktree: {e}"))?
+    } else {
+        Command::new("git")
+            .args(["worktree", "add", "-b", &branch])
+            .arg(&rel_wt)
+            .current_dir(&base)
+            .output()
+            .map_err(|e| format!("Failed to create git worktree: {e}"))?
+    };
+    if !output.status.success() {
+        return Err(truncate_utf8(&output.stderr, 4096));
+    }
+    Ok(ManagedWorktree {
+        name: wt_name,
+        path: abs_wt,
+        branch,
+        reused: false,
+    })
+}
+
+/// Remove a managed worktree, refusing cleanup when uncommitted changes exist unless `force` is true (P2-2).
+#[allow(dead_code)]
+pub fn remove_managed_worktree(
+    workspace: &Path,
+    name: &str,
+    force: bool,
+) -> Result<String, String> {
+    let base = workspace
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace: {e}"))?;
+    let wt_name = sanitize_worktree_name(name)?;
+    let rel_wt = PathBuf::from(".aria").join("worktrees").join(&wt_name);
+    let abs_wt = base.join(&rel_wt);
+    if !abs_wt.exists() {
+        return Err(format!("Worktree `{wt_name}` does not exist"));
+    }
+    if !force {
+        let status = Command::new("git")
+            .args(["status", "--porcelain"])
+            .current_dir(&abs_wt)
+            .output()
+            .map_err(|e| format!("Failed to check worktree status: {e}"))?;
+        let dirty = String::from_utf8_lossy(&status.stdout);
+        if !dirty.trim().is_empty() {
+            return Err(format!(
+                "Refusing to remove dirty worktree `{wt_name}`: commit, stash, or discard changes first"
+            ));
+        }
+    }
+    let mut cmd = Command::new("git");
+    cmd.args(["worktree", "remove"]);
+    if force {
+        cmd.arg("--force");
+    }
+    let output = cmd
+        .arg(&rel_wt)
+        .current_dir(&base)
+        .output()
+        .map_err(|e| format!("Failed to remove git worktree: {e}"))?;
+    if !output.status.success() {
+        return Err(truncate_utf8(&output.stderr, 4096));
+    }
+    Ok(rel_wt.to_string_lossy().into_owned())
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {
@@ -3972,5 +4169,101 @@ mod tests {
         assert_eq!(blocked["ok"], true);
         assert_eq!(blocked["data"]["allowed"], false);
         assert!(blocked["data"]["violations"].as_array().unwrap().len() >= 2);
+    }
+
+    #[test]
+    fn detect_destructive_git_command_catches_direct_chained_and_shell_wrapped() {
+        assert_eq!(
+            detect_destructive_git_command("git reset --hard HEAD~1"),
+            Some("git reset --hard")
+        );
+        assert_eq!(
+            detect_destructive_git_command("git clean -fd"),
+            Some("git clean")
+        );
+        assert_eq!(
+            detect_destructive_git_command("git checkout -- src/main.rs"),
+            Some("git checkout --")
+        );
+        assert_eq!(
+            detect_destructive_git_command("git restore src/main.rs"),
+            Some("git restore")
+        );
+        assert_eq!(
+            detect_destructive_git_command("sh -c \"echo ok && git reset --hard\""),
+            Some("git reset --hard")
+        );
+        assert_eq!(
+            detect_destructive_git_command("bash -c 'git -C repo clean -fdx'"),
+            Some("git clean")
+        );
+        // Safe git commands are not flagged.
+        assert_eq!(detect_destructive_git_command("git status"), None);
+        assert_eq!(detect_destructive_git_command("git clean -n"), None);
+        assert_eq!(
+            detect_destructive_git_command("git restore --staged foo.rs"),
+            None
+        );
+        assert_eq!(
+            detect_destructive_git_command("git checkout -b feat/new"),
+            None
+        );
+    }
+
+    #[test]
+    fn managed_worktree_create_reuse_and_refuse_dirty_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        assert!(Command::new("git")
+            .args(["init"])
+            .current_dir(ws)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["config", "user.email", "test@example.com"])
+            .current_dir(ws)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["config", "user.name", "Test"])
+            .current_dir(ws)
+            .status()
+            .unwrap()
+            .success());
+        fs::write(ws.join("README.md"), "hello\n").unwrap();
+        assert!(Command::new("git")
+            .args(["add", "."])
+            .current_dir(ws)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["commit", "-m", "init"])
+            .current_dir(ws)
+            .status()
+            .unwrap()
+            .success());
+
+        let wt1 = ensure_managed_worktree(ws, Some("demo")).unwrap();
+        assert!(!wt1.reused);
+        assert_eq!(wt1.branch, "aria-wt/demo");
+        assert!(wt1.path.is_dir());
+
+        // Second call reuses existing worktree.
+        let wt2 = ensure_managed_worktree(ws, Some("demo")).unwrap();
+        assert!(wt2.reused);
+        assert_eq!(wt2.path, wt1.path);
+
+        // Dirty worktree refuses cleanup without force.
+        fs::write(wt1.path.join("dirty.txt"), "uncommitted").unwrap();
+        let err = remove_managed_worktree(ws, "demo", false).unwrap_err();
+        assert!(err.contains("dirty"));
+
+        // Clean worktree removes cleanly.
+        fs::remove_file(wt1.path.join("dirty.txt")).unwrap();
+        remove_managed_worktree(ws, "demo", false).unwrap();
+        assert!(!wt1.path.exists());
     }
 }
