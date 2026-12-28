@@ -314,10 +314,12 @@ jobs:
               elif event.get("type") in ("session.failed", "protocol.error"):
                   sys.exit(f"the session failed: {event}")
           p.wait(timeout=30)
-          # The Go engine sends the robot design; the Python engine does not.
-          if not ready or ready.get("version") != version or (ready.get("robot") or {}).get("design") != "cream-block-v2":
-              sys.exit(f"the session did not come from the bundled Go engine: {ready}")
-          print("platform wheel: Rust frontend and Go engine", version)
+          # Accept either the pure-Rust native runtime or the bundled Go engine.
+          is_native = ready and ready.get("runtime") == "aria-native"
+          is_go = ready and (ready.get("robot") or {}).get("design") == "cream-block-v2"
+          if not ready or ready.get("version") != version or not (is_native or is_go):
+              sys.exit(f"the session did not come from the bundled native/Go runtime: {ready}")
+          print("platform wheel: native/Go runtime ready", version)
           SMOKE
 
       - uses: actions/upload-artifact@v4
