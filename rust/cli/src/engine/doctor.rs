@@ -660,7 +660,34 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
         }
     });
 
-    // 5c. Local relay bridge script availability
+    // 5c. Optional 3D modeling toolchain (OpenSCAD / Blender)
+    let openscad = which_version("openscad", "--version");
+    let blender = which_version("blender", "--version");
+    checks.push(match (openscad, blender) {
+        (None, None) => DoctorCheck {
+            name: "modeling_3d".into(),
+            status: CheckStatus::Warn,
+            detail: "openscad and blender not installed (Three.js HTML preview still works)".into(),
+            suggestion: "Install OpenSCAD and/or Blender for local STL/GLB export, or run /skill 3d-modeling".into(),
+        },
+        (scad, bl) => {
+            let mut found = Vec::new();
+            if let Some(v) = scad {
+                found.push(format!("openscad ({v})"));
+            }
+            if let Some(v) = bl {
+                found.push(format!("blender ({v})"));
+            }
+            DoctorCheck {
+                name: "modeling_3d".into(),
+                status: CheckStatus::Ok,
+                detail: format!("ready: {}", found.join(", ")),
+                suggestion: String::new(),
+            }
+        }
+    });
+
+    // 5d. Local relay bridge script availability
     checks.push(check_relay_bridge(workspace));
 
     // 5d. Effective approval policy (P1-3)

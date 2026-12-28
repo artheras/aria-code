@@ -298,6 +298,23 @@ pub fn builtin_ecosystem_skills() -> Vec<(SkillInfo, &'static str)> {
              2. **Match & Tailor**: Call `career_match_jd` for deterministic skill-gap analysis, then `career_prepare_application_pack` for tailored `.docx` deliverables.\n\
              3. **Visual QA & Track**: Inspect generated `.docx` pages via `doc_render_visual_qa` when `arthera-doc-studio` is available, and track applications via `career_track_application`.\n",
         ),
+        (
+            SkillInfo {
+                name: "3d-modeling".into(),
+                description: "Code-first 3D modeling workflow: parametric CAD (OpenSCAD/CadQuery -> STL/STEP), Blender bpy headless scenes (GLB/OBJ + multi-angle QA), and interactive single-file Three.js HTML previews".into(),
+                path: PathBuf::from("builtin://3d-modeling/SKILL.md"),
+                scope: "builtin",
+            },
+            "---\nname: 3d-modeling\ndescription: Code-first 3D modeling (OpenSCAD/CadQuery CAD, Blender bpy, Three.js HTML preview)\n---\n\
+             # 3D Modeling Workflow (Code -> Build -> Verify -> Preview)\n\n\
+             1. **Check Local Tools**: Run `/doctor` or check `openscad` / `blender` / Python (`cadquery`, `build123d`, `trimesh`) availability. For zero-dependency interactive previews, generate a single-file Three.js HTML scene.\n\
+             2. **Choose the Right Path**:\n\
+                - **Parametric CAD (mechanical parts / 3D printing)**: Write parameterized OpenSCAD (`.scad` with explicit millimeter constants, `$fn` control, and clearance offsets) or CadQuery/build123d Python. Export `.stl`, `.3mf`, or `.step`.\n\
+                - **Scenes & Assets**: Write headless Blender Python (`bpy`) scripts with clean collections, PBR materials, camera framing, and export `.glb` / `.obj`.\n\
+                - **Interactive Preview**: Generate a standalone HTML file using Three.js with `OrbitControls`, soft lighting, ground grid, axis helper, and a compact dimension summary.\n\
+             3. **Verify Before Delivering**: Confirm bounding-box dimensions, check manifold/watertightness when printing, and render at least one preview PNG (e.g. `openscad -o preview.png --camera=...` or `blender --background --python ... --render-frame 1`) to visually verify geometry.\n\
+             4. **External MCP Servers**: When a Blender or OpenSCAD MCP server is configured in `.aria/mcp.json`, discover and call it via `/mcp` instead of raw shell scripts.\n",
+        ),
     ]
 }
 
