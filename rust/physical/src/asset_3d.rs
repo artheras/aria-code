@@ -22,9 +22,98 @@ pub struct Asset3DInfo {
     pub material_count: usize,
     pub texture_count: usize,
     pub animation_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub degenerate_triangle_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub non_manifold_edge_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub boundary_edge_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_watertight: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub surface_area_m2: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_m3: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recommendations: Vec<String>,
     pub summary: String,
+}
+
+const MAX_QUALITY_TRIANGLES: usize = 100_000;
+
+fn quantize_vertex(v: [f64; 3]) -> [i64; 3] {
+    [
+        (v[0] * 1_000_000.0).round() as i64,
+        (v[1] * 1_000_000.0).round() as i64,
+        (v[2] * 1_000_000.0).round() as i64,
+    ]
+}
+
+fn edge_key(a: [i64; 3], b: [i64; 3]) -> ([i64; 3], [i64; 3]) {
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+fn compute_mesh_quality(info: &mut Asset3DInfo, tris: &[[[f64; 3]; 3]]) {
+    if tris.is_empty() || tris.len() > MAX_QUALITY_TRIANGLES {
+        return;
+    }
+    let mut edges: BTreeMap<([i64; 3], [i64; 3]), usize> = BTreeMap::new();
+    let mut degenerate = 0usize;
+    let mut surface_area = 0.0f64;
+    let mut signed_volume = 0.0f64;
+
+    for t in tris {
+        let [a, b, c] = *t;
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let cross = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let area = 0.5 * (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+        if !area.is_finite() || area <= 1e-12 {
+            degenerate += 1;
+        } else {
+            surface_area += area;
+        }
+        let v_cross = [
+            b[1] * c[2] - b[2] * c[1],
+            b[2] * c[0] - b[0] * c[2],
+            b[0] * c[1] - b[1] * c[0],
+        ];
+        signed_volume += (a[0] * v_cross[0] + a[1] * v_cross[1] + a[2] * v_cross[2]) / 6.0;
+
+        let qa = quantize_vertex(a);
+        let qb = quantize_vertex(b);
+        let qc = quantize_vertex(c);
+        *edges.entry(edge_key(qa, qb)).or_insert(0) += 1;
+        *edges.entry(edge_key(qb, qc)).or_insert(0) += 1;
+        *edges.entry(edge_key(qc, qa)).or_insert(0) += 1;
+    }
+
+    let mut boundary = 0usize;
+    let mut non_manifold = 0usize;
+    for count in edges.values() {
+        match *count {
+            1 => boundary += 1,
+            2 => {}
+            _ => non_manifold += 1,
+        }
+    }
+    let watertight = boundary == 0 && non_manifold == 0;
+    info.degenerate_triangle_count = Some(degenerate);
+    info.boundary_edge_count = Some(boundary);
+    info.non_manifold_edge_count = Some(non_manifold);
+    info.is_watertight = Some(watertight);
+    info.surface_area_m2 = Some(round3(surface_area));
+    if watertight && signed_volume.is_finite() {
+        info.volume_m3 = Some(round3(signed_volume.abs()));
+    }
 }
 
 fn round3(v: f64) -> f64 {
@@ -110,6 +199,18 @@ fn inspect_asset(ext: &str, size: u64, input: impl Read + Seek) -> Result<Asset3
             "Small dimensions (max {max_dim:.4}): check if unit scaling is appropriate."
         ));
     }
+    if info.is_watertight == Some(false) {
+        info.recommendations.push(format!(
+            "Mesh is not watertight (boundary_edges={}, non_manifold_edges={}): repair before 3D printing or volume/inertia estimation.",
+            info.boundary_edge_count.unwrap_or(0),
+            info.non_manifold_edge_count.unwrap_or(0)
+        ));
+    }
+    if let Some(deg) = info.degenerate_triangle_count.filter(|c| *c > 0) {
+        info.recommendations.push(format!(
+            "Mesh contains {deg} degenerate triangle(s): clean up zero-area faces."
+        ));
+    }
 
     info.summary = format!(
         "{} 3D model | {} triangles | {} vertices | BoundingBox: [{:.2}, {:.2}, {:.2}]m | Size: {:.1} KB",
@@ -138,6 +239,12 @@ fn new_info(format: &str, size: u64) -> Asset3DInfo {
         material_count: 0,
         texture_count: 0,
         animation_count: 0,
+        degenerate_triangle_count: None,
+        non_manifold_edge_count: None,
+        boundary_edge_count: None,
+        is_watertight: None,
+        surface_area_m2: None,
+        volume_m3: None,
         recommendations: Vec::new(),
         summary: String::new(),
     }
@@ -147,6 +254,8 @@ fn inspect_obj(file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
     let mut info = new_info(".obj", size);
     let mut materials = BTreeSet::new();
     let mut has_vertices = false;
+    let mut verts: Vec<[f64; 3]> = Vec::new();
+    let mut tris: Vec<[[f64; 3]; 3]> = Vec::new();
 
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         let trimmed = line.trim();
@@ -164,6 +273,7 @@ fn inspect_obj(file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
                 let z = parts[3].parse::<f64>().unwrap_or(0.0);
                 info.vertex_count += 1;
                 has_vertices = true;
+                verts.push([x, y, z]);
                 update_bounds(
                     &mut info.bounding_box_min,
                     &mut info.bounding_box_max,
@@ -174,6 +284,32 @@ fn inspect_obj(file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
             }
             "f" if parts.len() >= 4 => {
                 info.triangle_count += parts.len() - 3;
+                if tris.len() <= MAX_QUALITY_TRIANGLES {
+                    let face_idx: Vec<usize> = parts[1..]
+                        .iter()
+                        .filter_map(|tok| {
+                            let raw = tok.split('/').next()?;
+                            let idx = raw.parse::<isize>().ok()?;
+                            if idx > 0 {
+                                Some((idx - 1) as usize)
+                            } else if idx < 0 {
+                                verts.len().checked_add_signed(idx)
+                            } else {
+                                None
+                            }
+                        })
+                        .filter(|&i| i < verts.len())
+                        .collect();
+                    if face_idx.len() >= 3 {
+                        for k in 1..(face_idx.len() - 1) {
+                            tris.push([
+                                verts[face_idx[0]],
+                                verts[face_idx[k]],
+                                verts[face_idx[k + 1]],
+                            ]);
+                        }
+                    }
+                }
             }
             "usemtl" if parts.len() > 1 => {
                 materials.insert(parts[1].to_owned());
@@ -187,6 +323,7 @@ fn inspect_obj(file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
         info.bounding_box_max = [0.0; 3];
     }
     info.material_count = materials.len();
+    compute_mesh_quality(&mut info, &tris);
     Ok(info)
 }
 
@@ -201,15 +338,18 @@ fn inspect_stl(mut file: impl Read + Seek, size: u64) -> Result<Asset3DInfo, Str
             info.triangle_count = expected_tris as usize;
             info.vertex_count = info.triangle_count * 3;
             let stride = (expected_tris / 50_000).max(1);
+            let collect_quality = (expected_tris as usize) <= MAX_QUALITY_TRIANGLES;
+            let mut tris = Vec::new();
             let mut tri_buf = [0u8; 50];
             for i in 0..expected_tris {
                 if file.read_exact(&mut tri_buf).is_err() {
                     break;
                 }
-                if i % stride != 0 {
+                if !collect_quality && i % stride != 0 {
                     continue;
                 }
-                for v in 0..3 {
+                let mut tri = [[0.0f64; 3]; 3];
+                for (v, slot) in tri.iter_mut().enumerate() {
                     let offset = 12 + v * 12;
                     let x =
                         f32::from_le_bytes(tri_buf[offset..offset + 4].try_into().unwrap()) as f64;
@@ -217,18 +357,26 @@ fn inspect_stl(mut file: impl Read + Seek, size: u64) -> Result<Asset3DInfo, Str
                         as f64;
                     let z = f32::from_le_bytes(tri_buf[offset + 8..offset + 12].try_into().unwrap())
                         as f64;
-                    update_bounds(
-                        &mut info.bounding_box_min,
-                        &mut info.bounding_box_max,
-                        x,
-                        y,
-                        z,
-                    );
+                    *slot = [x, y, z];
+                    if i % stride == 0 {
+                        update_bounds(
+                            &mut info.bounding_box_min,
+                            &mut info.bounding_box_max,
+                            x,
+                            y,
+                            z,
+                        );
+                    }
+                }
+                if collect_quality {
+                    tris.push(tri);
                 }
             }
             if expected_tris == 0 {
                 info.bounding_box_min = [0.0; 3];
                 info.bounding_box_max = [0.0; 3];
+            } else {
+                compute_mesh_quality(&mut info, &tris);
             }
             return Ok(info);
         }
@@ -236,6 +384,9 @@ fn inspect_stl(mut file: impl Read + Seek, size: u64) -> Result<Asset3DInfo, Str
 
     let _ = file.seek(SeekFrom::Start(0));
     let mut has_vertices = false;
+    let mut cur_tri = [[0.0f64; 3]; 3];
+    let mut cur_idx = 0usize;
+    let mut tris = Vec::new();
     for line in BufReader::new(file).lines().map_while(Result::ok) {
         let trimmed = line.trim();
         if trimmed.starts_with("vertex") {
@@ -246,6 +397,10 @@ fn inspect_stl(mut file: impl Read + Seek, size: u64) -> Result<Asset3DInfo, Str
                 let z = parts[3].parse::<f64>().unwrap_or(0.0);
                 info.vertex_count += 1;
                 has_vertices = true;
+                if cur_idx < 3 {
+                    cur_tri[cur_idx] = [x, y, z];
+                    cur_idx += 1;
+                }
                 update_bounds(
                     &mut info.bounding_box_min,
                     &mut info.bounding_box_max,
@@ -256,11 +411,17 @@ fn inspect_stl(mut file: impl Read + Seek, size: u64) -> Result<Asset3DInfo, Str
             }
         } else if trimmed.starts_with("endfacet") {
             info.triangle_count += 1;
+            if cur_idx == 3 && tris.len() <= MAX_QUALITY_TRIANGLES {
+                tris.push(cur_tri);
+            }
+            cur_idx = 0;
         }
     }
     if !has_vertices {
         info.bounding_box_min = [0.0; 3];
         info.bounding_box_max = [0.0; 3];
+    } else {
+        compute_mesh_quality(&mut info, &tris);
     }
     Ok(info)
 }
@@ -478,6 +639,33 @@ mod tests {
         assert_eq!(stl.vertex_count, 3);
         assert_eq!(stl.triangle_count, 1);
         assert_eq!(stl.dimensions, [2.0, 2.0, 0.0]);
+        assert_eq!(stl.is_watertight, Some(false));
+        assert_eq!(stl.boundary_edge_count, Some(3));
+        assert_eq!(stl.surface_area_m2, Some(2.0));
+
+        // Closed unit cube OBJ: watertight, area 6, volume 1
+        let cube_path = dir.join("closed_cube.obj");
+        fs::write(
+            &cube_path,
+            "\
+v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0
+v 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1
+f 1 3 2\nf 1 4 3
+f 5 6 7\nf 5 7 8
+f 1 2 6\nf 1 6 5
+f 2 3 7\nf 2 7 6
+f 3 4 8\nf 3 8 7
+f 4 1 5\nf 4 5 8
+",
+        )
+        .unwrap();
+        let cube = inspect_3d_asset(&cube_path).unwrap();
+        assert_eq!(cube.triangle_count, 12);
+        assert_eq!(cube.is_watertight, Some(true));
+        assert_eq!(cube.non_manifold_edge_count, Some(0));
+        assert_eq!(cube.boundary_edge_count, Some(0));
+        assert_eq!(cube.surface_area_m2, Some(6.0));
+        assert_eq!(cube.volume_m3, Some(1.0));
 
         let gltf_path = dir.join("arm.gltf");
         fs::write(

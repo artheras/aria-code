@@ -2235,13 +2235,71 @@ pub fn tool_schemas() -> Value {
         "type": "function",
         "function": {
             "name": "inspect_3d_asset",
-            "description": "Inspect .gltf, .glb, .obj, or .stl 3D model files for triangle count, bounding box, dimensions, materials, and rendering recommendations.",
+            "description": "Inspect .gltf, .glb, .obj, or .stl 3D model files for triangle count, bounding box, dimensions, materials, mesh watertightness/manifold/volume metrics, and rendering recommendations.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Workspace-relative path to 3D asset" }
                 },
                 "required": ["path"]
+            }
+        }
+    }));
+    schemas.push(json!({
+        "type": "function",
+        "function": {
+            "name": "smooth_trajectory",
+            "description": "Smooth a 3D waypoint trajectory under kinematic speed/acceleration limits and report peak speed, peak acceleration, and obstacle clearance.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "waypoints": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } },
+                    "limits": {
+                        "type": "object",
+                        "properties": {
+                            "dt_s": { "type": "number" },
+                            "max_speed_mps": { "type": "number" },
+                            "max_accel_mps2": { "type": "number" },
+                            "smooth_iterations": { "type": "integer" },
+                            "smooth_alpha": { "type": "number" }
+                        },
+                        "required": ["dt_s", "max_speed_mps", "max_accel_mps2"]
+                    },
+                    "obstacles": { "type": "array", "items": { "type": "object" } }
+                },
+                "required": ["waypoints", "limits"]
+            }
+        }
+    }));
+    schemas.push(json!({
+        "type": "function",
+        "function": {
+            "name": "validate_velocity",
+            "description": "Validate and clamp a 2D velocity command against kinematic limits, braking stopping distance, and obstacle clearance.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "pose": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "type": "number" },
+                            "y": { "type": "number" },
+                            "yaw_rad": { "type": "number" }
+                        },
+                        "required": ["x", "y", "yaw_rad"]
+                    },
+                    "cmd": {
+                        "type": "object",
+                        "properties": {
+                            "linear_mps": { "type": "number" },
+                            "angular_rps": { "type": "number" }
+                        },
+                        "required": ["linear_mps", "angular_rps"]
+                    },
+                    "obstacles": { "type": "array", "items": { "type": "object" } },
+                    "env": { "type": "object" }
+                },
+                "required": ["pose", "cmd"]
             }
         }
     }));
@@ -3055,6 +3113,41 @@ fn execute_tool_with_xlsx_write_mode(
                     .and_then(|path| aria_physical::asset_3d::inspect_3d_asset_json(&path))
             }
         }
+        "smooth_trajectory" => (|| -> Result<Value, String> {
+            let waypoints: Vec<[f64; 3]> =
+                serde_json::from_value(args.get("waypoints").cloned().unwrap_or_else(|| json!([])))
+                    .map_err(|e| format!("invalid waypoints: {e}"))?;
+            let limits: aria_physical::trajectory::KinematicLimits =
+                serde_json::from_value(args.get("limits").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("invalid limits: {e}"))?;
+            let obstacles: Vec<aria_physical::safety::ObstacleCircle> =
+                serde_json::from_value(args.get("obstacles").cloned().unwrap_or_else(|| json!([])))
+                    .map_err(|e| format!("invalid obstacles: {e}"))?;
+            let report = aria_physical::trajectory::smooth_trajectory_kinematic(
+                &waypoints, &limits, &obstacles,
+            )?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        })(),
+        "validate_velocity" => (|| -> Result<Value, String> {
+            let pose: aria_physical::safety::Pose2D =
+                serde_json::from_value(args.get("pose").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("invalid pose: {e}"))?;
+            let cmd: aria_physical::safety::Twist2D =
+                serde_json::from_value(args.get("cmd").cloned().unwrap_or(Value::Null))
+                    .map_err(|e| format!("invalid cmd: {e}"))?;
+            let obstacles: Vec<aria_physical::safety::ObstacleCircle> =
+                serde_json::from_value(args.get("obstacles").cloned().unwrap_or_else(|| json!([])))
+                    .map_err(|e| format!("invalid obstacles: {e}"))?;
+            let env: aria_physical::safety::SafetyEnvelope = match args.get("env") {
+                Some(v) if !v.is_null() => {
+                    serde_json::from_value(v.clone()).map_err(|e| format!("invalid env: {e}"))?
+                }
+                _ => aria_physical::safety::SafetyEnvelope::default(),
+            };
+            let verdict =
+                aria_physical::safety::validate_velocity_command(pose, cmd, &obstacles, env);
+            serde_json::to_value(verdict).map_err(|e| e.to_string())
+        })(),
         "price_option" => super::quant_tools::execute_price_option(args),
         "optimize_portfolio" => super::quant_tools::execute_optimize_portfolio(args),
         "run_backtest" => super::quant_tools::execute_run_backtest(args),

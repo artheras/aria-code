@@ -32,6 +32,86 @@ impl SpatialObject {
             self.radius
         }
     }
+
+    fn is_box(&self) -> bool {
+        self.kind.eq_ignore_ascii_case("box")
+    }
+
+    fn half_extents(&self) -> [f64; 3] {
+        [
+            self.size[0].abs() / 2.0,
+            self.size[1].abs() / 2.0,
+            self.size[2].abs() / 2.0,
+        ]
+    }
+}
+
+/// Signed clearance between two axis-aligned objects (boxes and spheres).
+/// Positive values indicate separation; zero means touching; negative means overlap.
+fn signed_clearance(a: &SpatialObject, b: &SpatialObject) -> (f64, f64) {
+    let dx = (a.position[0] - b.position[0]).abs();
+    let dy = (a.position[1] - b.position[1]).abs();
+    let dz = (a.position[2] - b.position[2]).abs();
+    let center_dist = (dx * dx + dy * dy + dz * dz).sqrt();
+
+    let clearance = match (a.is_box(), b.is_box()) {
+        (true, true) => {
+            let ha = a.half_extents();
+            let hb = b.half_extents();
+            let gx = dx - (ha[0] + hb[0]);
+            let gy = dy - (ha[1] + hb[1]);
+            let gz = dz - (ha[2] + hb[2]);
+            let max_g = gx.max(gy).max(gz);
+            if max_g <= 0.0 {
+                max_g
+            } else {
+                let ox = gx.max(0.0);
+                let oy = gy.max(0.0);
+                let oz = gz.max(0.0);
+                (ox * ox + oy * oy + oz * oz).sqrt()
+            }
+        }
+        (true, false) | (false, true) => {
+            let (bx, sp) = if a.is_box() { (a, b) } else { (b, a) };
+            let h = bx.half_extents();
+            let r = sp.bounding_radius();
+            let ox = (dx - h[0]).max(0.0);
+            let oy = (dy - h[1]).max(0.0);
+            let oz = (dz - h[2]).max(0.0);
+            let outside_dist = (ox * ox + oy * oy + oz * oz).sqrt();
+            if outside_dist > 0.0 {
+                outside_dist - r
+            } else {
+                // Sphere center is inside the box; return negative penetration to nearest face.
+                let inside_gap = (dx - h[0]).max(dy - h[1]).max(dz - h[2]);
+                inside_gap - r
+            }
+        }
+        (false, false) => center_dist - (a.bounding_radius() + b.bounding_radius()),
+    };
+
+    (center_dist, clearance)
+}
+
+fn parse_frame_id(params: &Value) -> &str {
+    params
+        .get("frame_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("world")
+}
+
+fn parse_up_axis(params: &Value) -> &str {
+    match params
+        .get("up_axis")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("y") => "y",
+        _ => "z",
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -143,6 +223,8 @@ pub fn solve_spatial_constraints(params: &Value) -> Result<Value, String> {
                     "collision_check requires at least 2 objects in 'objects' list".into(),
                 );
             }
+            let frame_id = parse_frame_id(params);
+            let up_axis = parse_up_axis(params);
             let mut pairs = Vec::new();
             let mut colliding_pairs = Vec::new();
             let mut min_clearance = f64::MAX;
@@ -152,11 +234,7 @@ pub fn solve_spatial_constraints(params: &Value) -> Result<Value, String> {
                 for j in (i + 1)..objs.len() {
                     let a = &objs[i];
                     let b = &objs[j];
-                    let dx = a.position[0] - b.position[0];
-                    let dy = a.position[1] - b.position[1];
-                    let dz = a.position[2] - b.position[2];
-                    let center_dist = (dx * dx + dy * dy + dz * dz).sqrt();
-                    let clearance = center_dist - (a.bounding_radius() + b.bounding_radius());
+                    let (center_dist, clearance) = signed_clearance(a, b);
                     let is_colliding = clearance <= 0.0;
                     if is_colliding {
                         has_collision = true;
@@ -177,6 +255,8 @@ pub fn solve_spatial_constraints(params: &Value) -> Result<Value, String> {
 
             Ok(json!({
                 "operation": op,
+                "frame_id": frame_id,
+                "up_axis": up_axis,
                 "has_collision": has_collision,
                 "min_clearance_m": round3(min_clearance),
                 "collisions": colliding_pairs,
@@ -197,10 +277,18 @@ pub fn solve_spatial_constraints(params: &Value) -> Result<Value, String> {
                 if let Some(mr) = raw_limits.get("max_radius").map(to_f64).filter(|v| *v > 0.0) {
                     limits.max_radius = mr;
                 }
-                if let Some(mz) = raw_limits.get("min_z").map(to_f64).filter(|v| *v != 0.0) {
+                if let Some(mz) = raw_limits
+                    .get("min_z")
+                    .map(to_f64)
+                    .filter(|v| v.is_finite())
+                {
                     limits.min_z = mz;
                 }
-                if let Some(mz) = raw_limits.get("max_z").map(to_f64).filter(|v| *v != 0.0) {
+                if let Some(mz) = raw_limits
+                    .get("max_z")
+                    .map(to_f64)
+                    .filter(|v| v.is_finite())
+                {
                     limits.max_z = mz;
                 }
             }
@@ -235,6 +323,8 @@ pub fn solve_spatial_constraints(params: &Value) -> Result<Value, String> {
             }
             Ok(json!({
                 "operation": "reachability_check",
+                "frame_id": parse_frame_id(params),
+                "up_axis": parse_up_axis(params),
                 "target": target,
                 "distance_to_base_m": round3(dist),
                 "reachable": violations.is_empty(),
@@ -373,6 +463,8 @@ pub fn solve_spatial_constraints(params: &Value) -> Result<Value, String> {
 
             Ok(json!({
                 "operation": "trajectory_check",
+                "frame_id": parse_frame_id(params),
+                "up_axis": parse_up_axis(params),
                 "is_safe": is_safe,
                 "waypoint_count": waypoints.len(),
                 "path_length_m": round3(total_path_length),
@@ -442,5 +534,45 @@ mod tests {
         assert_eq!(out["is_safe"], false);
         assert_eq!(out["collision_segments"][0]["segment_index"], 0);
         assert_eq!(out["collision_segments"][0]["obstacle"], "pillar");
+    }
+
+    #[test]
+    fn collision_check_uses_aabb_instead_of_bounding_sphere() {
+        // Two thin vertical panels separated by 0.20m along X.
+        // Bounding spheres would collide (each panel diagonal/2 > 0.5m),
+        // but exact AABBs have a 0.16m clear gap.
+        let out = solve_spatial_constraints(&json!({
+            "operation": "collision_check",
+            "frame_id": "base_link",
+            "up_axis": "z",
+            "objects": [
+                {"name": "panel_a", "type": "box", "position": [0.0, 0.0, 0.0], "size": [0.04, 1.0, 1.0]},
+                {"name": "panel_b", "type": "box", "position": [0.20, 0.0, 0.0], "size": [0.04, 1.0, 1.0]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(out["has_collision"], false);
+        assert_eq!(out["min_clearance_m"], 0.16);
+        assert_eq!(out["frame_id"], "base_link");
+        assert_eq!(out["up_axis"], "z");
+    }
+
+    #[test]
+    fn reachability_check_respects_explicit_zero_z_bounds() {
+        let below = solve_spatial_constraints(&json!({
+            "operation": "reachability_check",
+            "target": [0.4, 0.0, -0.05],
+            "arm_limits": {"min_z": 0.0, "max_z": 1.0}
+        }))
+        .unwrap();
+        assert_eq!(below["reachable"], false);
+
+        let above = solve_spatial_constraints(&json!({
+            "operation": "reachability_check",
+            "target": [0.4, 0.0, 0.05],
+            "arm_limits": {"min_z": -0.5, "max_z": 0.0}
+        }))
+        .unwrap();
+        assert_eq!(above["reachable"], false);
     }
 }

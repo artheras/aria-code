@@ -132,7 +132,10 @@ pub fn classify_transition_domain(tool_name: &str) -> &'static str {
     match tool_name {
         "edit_file" | "multi_edit" | "write_file" | "verify_changes" | "simulate_action"
         | "run_command" | "git_status" | "git_diff" => "code",
-        "solve_spatial_constraints" | "inspect_3d_asset" => "physical",
+        "solve_spatial_constraints"
+        | "inspect_3d_asset"
+        | "smooth_trajectory"
+        | "validate_velocity" => "physical",
         "price_option" | "optimize_portfolio" | "run_backtest" | "dcf_valuation"
         | "risk_metrics" | "wacc_valuation" | "peer_comps" => "quant",
         _ => "general",
