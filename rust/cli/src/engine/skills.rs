@@ -206,7 +206,12 @@ pub fn read_skill_policy_tools(skill_md_path: &Path) -> Vec<String> {
 }
 
 /// Built-in ecosystem MCP orchestration skills (`financial-orchestration`, `erp-orchestration`,
-/// `healthcare-orchestration`) compiled into the binary for zero-config multi-tool coordination.
+/// `healthcare-orchestration`, plus offline fallbacks for `spreadsheet-modeling`, `document-studio`,
+/// `career-copilot`, and `3d-modeling`) compiled into the binary for zero-config coordination.
+///
+/// Canonical source of truth for evolving skill content lives in:
+/// - `artheras/skills` (`skills/<name>/SKILL.md`) for portable standalone skills.
+/// - `artheras/aria-plugins` (`plugins/<domain>/skills/`) for MCP-coupled domain bundles.
 pub fn builtin_ecosystem_skills() -> Vec<(SkillInfo, &'static str)> {
     vec![
         (
