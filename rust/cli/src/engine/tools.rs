@@ -3055,6 +3055,12 @@ fn execute_tool_with_xlsx_write_mode(
                     }
                 }
             }
+            if lower.ends_with(".html") || lower.ends_with(".htm") {
+                let warnings = check_html_canvas_sanity(content);
+                if !warnings.is_empty() {
+                    result["html_warnings"] = json!(warnings);
+                }
+            }
             Ok(result)
         })(),
         "edit_file" => {
@@ -3590,6 +3596,39 @@ fn execute_web_fetch(args: &Value) -> Result<Value, String> {
         "truncated": truncated,
         "content": snippet,
     }))
+}
+
+fn check_html_canvas_sanity(content: &str) -> Vec<String> {
+    let lower = content.to_ascii_lowercase();
+    if !lower.contains("<canvas") {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    if (lower.contains("function draw") || lower.contains("function render"))
+        && !content.contains("requestAnimationFrame(")
+    {
+        warnings.push(
+            "Canvas defines draw/render functions but never calls requestAnimationFrame().".into(),
+        );
+    }
+    let mut rest = content;
+    while let Some(pos) = rest.find("function ") {
+        let after = &rest[pos + "function ".len()..];
+        let name_end = after
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(after.len());
+        let name = &after[..name_end];
+        if name.starts_with("update") && name.len() > "update".len() {
+            let needle = format!("{name}(");
+            if content.matches(&needle).count() < 2 {
+                warnings.push(format!(
+                    "Function `{name}()` is declared but never called in the animation loop."
+                ));
+            }
+        }
+        rest = &after[name_end..];
+    }
+    warnings
 }
 
 #[cfg(test)]
@@ -4434,5 +4473,18 @@ mod tests {
         fs::remove_file(wt1.path.join("dirty.txt")).unwrap();
         remove_managed_worktree(ws, "demo", false).unwrap();
         assert!(!wt1.path.exists());
+    }
+
+    #[test]
+    fn check_html_canvas_sanity_catches_uncalled_updates_and_missing_raf() {
+        let html = "<canvas id='c'></canvas><script>function draw(){ } function updateAvatar(){ } function updateWorker(){ } updateWorker();</script>";
+        let warnings = check_html_canvas_sanity(html);
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("requestAnimationFrame()")));
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("updateAvatar()") && w.contains("never called")));
+        assert!(!warnings.iter().any(|w| w.contains("updateWorker()")));
     }
 }

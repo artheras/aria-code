@@ -457,7 +457,7 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
         };
         match arg.to_str() {
             Some("--help" | "-h") => break Mode::Help,
-            Some("--version" | "-V") => break Mode::Version,
+            Some("--version" | "-V" | "version") => break Mode::Version,
             Some("--python") => python = args.next().ok_or("--python requires an executable")?,
             Some("-C" | "--workspace") => {
                 workspace = args.next().ok_or("-C requires a directory")?.into()

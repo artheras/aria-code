@@ -316,8 +316,8 @@ pub fn builtin_ecosystem_skills() -> Vec<(SkillInfo, &'static str)> {
              2. **Choose the Right Path**:\n\
                 - **Parametric CAD (mechanical parts / 3D printing)**: Write parameterized OpenSCAD (`.scad` with explicit millimeter constants, `$fn` control, and clearance offsets) or CadQuery/build123d Python. Export `.stl`, `.3mf`, or `.step`.\n\
                 - **Scenes & Assets**: Write headless Blender Python (`bpy`) scripts with clean collections, PBR materials, camera framing, and export `.glb` / `.obj`.\n\
-                - **Interactive Preview**: Generate a standalone HTML file using Three.js with `OrbitControls`, soft lighting, ground grid, axis helper, and a compact dimension summary.\n\
-             3. **Verify Before Delivering**: Confirm bounding-box dimensions, check manifold/watertightness when printing, and render at least one preview PNG (e.g. `openscad -o preview.png --camera=...` or `blender --background --python ... --render-frame 1`) to visually verify geometry.\n\
+                - **Interactive Preview**: Generate a standalone HTML file using Three.js (or pure HTML5 Canvas 3D projection when zero-CDN offline operation is requested) with orbit/drag rotation + damping, starfield/grid, depth-sorted points/facets, hit-testing for clickable landmarks, and every `update*()` helper invoked inside `requestAnimationFrame`.\n\
+             3. **Verify Before Delivering**: Never hand-author large `.obj` face lists blindly — prefer a small procedural script (Python/Node) and inspect the `mesh_check` / `mesh_warning` returned by `write_file` (or call `inspect_3d_asset`). Confirm `triangle_count > 0`, bounding-box dimensions, manifold/watertightness when printing, and fix any `html_warnings` before replying. Render at least one preview PNG when `openscad` or `blender` is available.\n\
              4. **External MCP Servers**: When a Blender or OpenSCAD MCP server is configured in `.aria/mcp.json`, discover and call it via `/mcp` instead of raw shell scripts.\n",
         ),
     ]
