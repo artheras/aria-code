@@ -411,36 +411,46 @@ fn expand_tilde_path(raw: &str) -> String {
     let Some(home) = user_home_dir() else {
         return raw.to_owned();
     };
-    let home_str = home.to_string_lossy();
-    if raw == "~" {
-        return home_str.into_owned();
+    let normalized = raw.replace('\\', "/");
+    let home_norm = home.to_string_lossy().replace('\\', "/");
+    let home_trimmed = home_norm.trim_end_matches('/');
+    if normalized == "~" {
+        return home_trimmed.to_owned();
     }
-    if let Some(rest) = raw.strip_prefix("~/") {
-        return format!("{home_str}/{rest}");
+    if let Some(rest) = normalized.strip_prefix("~/") {
+        return format!("{home_trimmed}/{rest}");
     }
-    if let Some(rest) = raw.strip_prefix("$HOME/") {
-        return format!("{home_str}/{rest}");
+    if let Some(rest) = normalized.strip_prefix("$HOME/") {
+        return format!("{home_trimmed}/{rest}");
     }
-    if let Some(rest) = raw.strip_prefix("${HOME}/") {
-        return format!("{home_str}/{rest}");
+    if let Some(rest) = normalized.strip_prefix("${HOME}/") {
+        return format!("{home_trimmed}/{rest}");
     }
     raw.to_owned()
 }
 
 fn collapse_home_to_tilde(raw: &str) -> Option<String> {
     let home = user_home_dir()?;
-    let home_str = home.to_string_lossy();
-    let home_trimmed = home_str.trim_end_matches('/');
-    if raw == home_trimmed {
+    let raw_norm = raw.replace('\\', "/");
+    let home_norm = home.to_string_lossy().replace('\\', "/");
+    let home_trimmed = home_norm.trim_end_matches('/');
+    if raw_norm == home_trimmed {
         return Some("~".to_owned());
     }
-    if let Some(rest) = raw.strip_prefix(&format!("{home_trimmed}/")) {
+    if let Some(rest) = raw_norm.strip_prefix(&format!("{home_trimmed}/")) {
         return Some(format!("~/{rest}"));
     }
     if let Ok(canon) = home.canonicalize() {
-        let canon_str = canon.to_string_lossy();
-        let canon_trimmed = canon_str.trim_end_matches('/');
-        if let Some(rest) = raw.strip_prefix(&format!("{canon_trimmed}/")) {
+        let canon_norm = canon.to_string_lossy().replace('\\', "/");
+        let canon_trimmed = canon_norm
+            .strip_prefix("//?/")
+            .unwrap_or(&canon_norm)
+            .trim_end_matches('/');
+        let raw_cmp = raw_norm.strip_prefix("//?/").unwrap_or(&raw_norm);
+        if raw_cmp == canon_trimmed {
+            return Some("~".to_owned());
+        }
+        if let Some(rest) = raw_cmp.strip_prefix(&format!("{canon_trimmed}/")) {
             return Some(format!("~/{rest}"));
         }
     }
