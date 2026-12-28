@@ -139,6 +139,11 @@ impl Renderer {
                     return Err("turn.status requires state and message".into());
                 }
             }
+            "rate_limit.aborted" => {
+                if !event["message"].is_string() {
+                    return Err("rate_limit.aborted requires message".into());
+                }
+            }
             "tool.started" | "tool.completed" => {
                 if event["tool"].as_str().is_none_or(str::is_empty)
                     || (kind == "tool.started" && !event["params"].is_object())
@@ -187,6 +192,15 @@ impl Renderer {
                     "[{}] {}",
                     label(event["state"].as_str().unwrap()),
                     label(event["message"].as_str().unwrap())
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            "rate_limit.aborted" => {
+                self.line_end(out)?;
+                writeln!(
+                    diagnostics,
+                    "[rate-limit] {}",
+                    event["message"].as_str().unwrap_or("")
                 )
                 .map_err(|e| e.to_string())?;
             }

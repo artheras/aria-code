@@ -22,6 +22,7 @@ pub(super) fn with_step_budget_override<R>(max_steps: usize, f: impl FnOnce() ->
     out
 }
 
+#[allow(dead_code)]
 fn cloud_io_error(cancelled: bool, context: &str, error: impl std::fmt::Display) -> String {
     if cancelled {
         aria_core::execution::Cancelled.into()
@@ -147,10 +148,7 @@ pub(super) fn run_messages_agent_with_history(
         .map(|(r, c)| json!({ "role": r, "content": c }))
         .collect();
     messages.push(json!({ "role": "user", "content": prompt }));
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent();
+
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
     let mut repeat_guard = super::super::turn_recovery::RepeatCallGuard::new(2);
@@ -198,19 +196,15 @@ pub(super) fn run_messages_agent_with_history(
             "tools": schemas,
         });
         super::super::cloud::apply_reasoning_controls(CloudProvider::Anthropic, &mut payload);
-        let mut resp = agent
-            .post(endpoint_url)
-            .header("x-api-key", api_key)
-            .header("anthropic-version", "2023-06-01")
-            .content_type("application/json")
-            .send(payload.to_string())
-            .map_err(|e| cloud_io_error(should_cancel(), "Native cloud agent request failed", e))?;
-        aria_core::execution::ensure_running(should_cancel())?;
-        let raw = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| cloud_io_error(should_cancel(), "Read response failed", e))?;
-        aria_core::execution::ensure_running(should_cancel())?;
+        let raw = super::super::rate_limit::post_json_with_rate_limit_guard(
+            "Anthropic",
+            model_id,
+            endpoint_url,
+            &[("x-api-key", api_key), ("anthropic-version", "2023-06-01")],
+            &payload.to_string(),
+            timeout,
+            &should_cancel,
+        )?;
         let (content, calls) = parse_messages_turn(&raw)?;
         if calls.is_empty() {
             if super::super::turn_recovery::looks_like_text_tool_calls(&content)
@@ -335,10 +329,7 @@ pub(super) fn run_gemini_agent_with_history(
         })
         .collect();
     contents.push(json!({ "role": "user", "parts": [{ "text": prompt }] }));
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent();
+
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
     let mut repeat_guard = super::super::turn_recovery::RepeatCallGuard::new(2);
@@ -364,17 +355,15 @@ pub(super) fn run_gemini_agent_with_history(
             "tools": tools_decl,
         });
         super::super::cloud::apply_reasoning_controls(CloudProvider::Gemini, &mut payload);
-        let mut resp = agent
-            .post(endpoint_url)
-            .content_type("application/json")
-            .send(payload.to_string())
-            .map_err(|e| cloud_io_error(should_cancel(), "Native cloud agent request failed", e))?;
-        aria_core::execution::ensure_running(should_cancel())?;
-        let raw = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| cloud_io_error(should_cancel(), "Read response failed", e))?;
-        aria_core::execution::ensure_running(should_cancel())?;
+        let raw = super::super::rate_limit::post_json_with_rate_limit_guard(
+            "Gemini",
+            "gemini",
+            endpoint_url,
+            &[],
+            &payload.to_string(),
+            timeout,
+            &should_cancel,
+        )?;
         let (content, calls) = parse_gemini_turn(&raw)?;
         if calls.is_empty() {
             if super::super::turn_recovery::looks_like_text_tool_calls(&content)
@@ -720,10 +709,7 @@ pub(super) fn run_cloud_agent_at_endpoint(
     let schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
     let system_prompt = build_system_prompt_for_turn(workspace, prompt);
     let mut messages = build_agent_messages(system_prompt, history, prompt);
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent();
+
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
     let mut repeat_guard = super::super::turn_recovery::RepeatCallGuard::new(2);
@@ -769,24 +755,16 @@ pub(super) fn run_cloud_agent_at_endpoint(
             "tools": schemas,
         });
         super::super::cloud::apply_reasoning_controls(provider, &mut payload);
-        let mut resp = agent
-            .post(endpoint_url)
-            .header("Authorization", &format!("Bearer {api_key}"))
-            .content_type("application/json")
-            .send(payload.to_string())
-            .map_err(|e| {
-                cloud_io_error(
-                    should_cancel(),
-                    &format!("{} agent request failed", provider.display_name()),
-                    e,
-                )
-            })?;
-        aria_core::execution::ensure_running(should_cancel())?;
-        let raw = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| cloud_io_error(should_cancel(), "Read response failed", e))?;
-        aria_core::execution::ensure_running(should_cancel())?;
+        let auth_header = format!("Bearer {api_key}");
+        let raw = super::super::rate_limit::post_json_with_rate_limit_guard(
+            provider.display_name(),
+            model_id,
+            endpoint_url,
+            &[("Authorization", auth_header.as_str())],
+            &payload.to_string(),
+            timeout,
+            &should_cancel,
+        )?;
         let (content, calls) = parse_openai_turn(&raw)?;
         if calls.is_empty() {
             if super::super::turn_recovery::looks_like_text_tool_calls(&content)

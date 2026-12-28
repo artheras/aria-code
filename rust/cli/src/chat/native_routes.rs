@@ -1009,10 +1009,10 @@ pub(super) fn try_dispatch_native_turn(
                      - `/resume [id]` — 恢复最近或指定的历史会话\n\
                      - `/model [模型名]` — 列出或切换模型（`/model qwen2.5-coder:7b`、`/model ollama/qwen2.5-coder:7b` 或 `/model ollama qwen2.5-coder:7b`）\n\
                      - `/health` | `/doctor` — 检查服务与环境健康状态\n\
-                     - `/config` | `/permissions [init]` — 查看运行配置与 `.aria/settings.json` 权限规则\n\
+                     - `/config` | `/permissions [init]` — 查看运行配置与 `.aria/settings.json` 权限规则（含 MCP 参数级 `deny`/`ask` 与默认凭据路径保护）\n\
                      - `/hooks [init|trust]` | `/sandbox` — 管理生命周期 Hook、仓库配置信任门与 OS 沙箱\n\
                      - `/mcp [connect|connect --uvx|probe]` | `/ecosystem [probe]` — 连接或探测外部垂直 MCP 生态服务\n\
-                     - `/skills` | `/init [--force]` — 查看工作区技能或初始化 `ARIA.md`\n\
+                     - `/skills` | `/init [--force]` — 查看工作区技能或初始化 `ARIA.md`（自动联合读取 `AGENTS.md`，冲突以 `ARIA.md` 为准）\n\
                      - `/scan` | `/map` | `/diff` | `/log` | `/review` | `/verify` | `/eval [smoke|list]` — 代码检查、验证与评测\n\
                      - `/roi` | `/cost` | `/privacy` | `/feedback` — ROI 计分卡、本地隐私与反馈记录\n\
                      - `/memory` | `/todo` | `/note` — 项目记忆、待办清单与 `ARIA.md` 笔记\n\
@@ -1025,10 +1025,10 @@ pub(super) fn try_dispatch_native_turn(
                      - `/clear` | `/new` — Clear history and start a fresh session\n\
                      - `/model [name]` — List or switch models (`/model qwen2.5-coder:7b`, `/model ollama/qwen2.5-coder:7b`, or `/model ollama qwen2.5-coder:7b`)\n\
                      - `/health` | `/doctor` — Check services and workspace diagnostics\n\
-                     - `/config` | `/permissions [init]` — Inspect config and `.aria/settings.json` rules\n\
+                     - `/config` | `/permissions [init]` — Inspect config and `.aria/settings.json` rules (incl. MCP arg-level `deny`/`ask` and default credential hiding)\n\
                      - `/hooks [init|trust]` | `/sandbox` — Manage lifecycle hooks, repo config trust gate, and OS sandbox\n\
                      - `/mcp [connect|connect --uvx|probe]` | `/ecosystem [probe]` — Connect or probe vertical MCP ecosystem\n\
-                     - `/skills` | `/init [--force]` — List workspace skills or initialize `ARIA.md`\n\
+                     - `/skills` | `/init [--force]` — List workspace skills or initialize `ARIA.md` (auto-loads `AGENTS.md` alongside `ARIA.md`)\n\
                      - `/scan` | `/map` | `/diff` | `/log` | `/review` | `/verify` | `/eval [smoke|list]` — Inspection, verification, and evals\n\
                      - `/roi` | `/cost` | `/privacy` | `/feedback` — AI ROI scorecard, local-first privacy, and feedback\n\
                      - `/memory` | `/todo` | `/note` — Manage project memory, tasks, and `ARIA.md` notes\n\

@@ -2025,7 +2025,11 @@ fn run(options: Options) -> Result<i32, String> {
             let (target, arg_json) = engine::review::parse_review_args(&target_arg)?;
             let want_json = json || arg_json;
             let diff = engine::review::collect_diff(&options.workspace, &target)?;
-            let report = engine::review::analyze_diff(target.describe(), &diff);
+            let report = engine::review::analyze_diff_in_workspace(
+                &options.workspace,
+                target.describe(),
+                &diff,
+            );
             if want_json {
                 println!(
                     "{}",

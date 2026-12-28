@@ -105,6 +105,17 @@ fn resolve_path_internal(
         if !is_within_allowed_roots(&resolved, &base, allow_read_only_extras) {
             return Err(outside_workspace_err(trimmed, &base));
         }
+        if let Some(cred_rel) = super::permissions::is_protected_credential_path(&resolved) {
+            let policy = super::permissions::PermissionPolicy::load(workspace);
+            let tool_hint = if allow_read_only_extras {
+                Some("read_file")
+            } else {
+                Some("write_file")
+            };
+            if !policy.is_credential_path_allowlisted(tool_hint, &resolved) {
+                return Err(super::permissions::credential_denial_message(cred_rel));
+            }
+        }
         return Ok(resolved);
     }
 
@@ -117,6 +128,19 @@ fn resolve_path_internal(
                 .map_err(|e| format!("Invalid parent path: {e}"))?;
             if !is_within_allowed_roots(&resolved_parent, &base, allow_read_only_extras) {
                 return Err(outside_workspace_err(trimmed, &base));
+            }
+            if let Some(cred_rel) = super::permissions::is_protected_credential_path(&candidate)
+                .or_else(|| super::permissions::is_protected_credential_path(&resolved_parent))
+            {
+                let policy = super::permissions::PermissionPolicy::load(workspace);
+                let tool_hint = if allow_read_only_extras {
+                    Some("read_file")
+                } else {
+                    Some("write_file")
+                };
+                if !policy.is_credential_path_allowlisted(tool_hint, &candidate) {
+                    return Err(super::permissions::credential_denial_message(cred_rel));
+                }
             }
             return Ok(candidate);
         }
@@ -157,12 +181,25 @@ fn walk_files(workspace: &Path, rel: &str, max_entries: usize) -> Result<Vec<Str
     if !target.is_dir() {
         return Err("Target path does not exist".into());
     }
+    let policy = super::permissions::PermissionPolicy::load(workspace);
     let mut out = Vec::new();
-    collect_files(&base, &target, max_entries.clamp(1, 8_000), &mut out);
+    collect_files(
+        &base,
+        &target,
+        max_entries.clamp(1, 8_000),
+        &policy,
+        &mut out,
+    );
     Ok(out)
 }
 
-fn collect_files(base: &Path, dir: &Path, limit: usize, out: &mut Vec<String>) {
+fn collect_files(
+    base: &Path,
+    dir: &Path,
+    limit: usize,
+    policy: &super::permissions::PermissionPolicy,
+    out: &mut Vec<String>,
+) {
     if out.len() >= limit {
         return;
     }
@@ -177,6 +214,11 @@ fn collect_files(base: &Path, dir: &Path, limit: usize, out: &mut Vec<String>) {
             break;
         }
         let path = entry.path();
+        if super::permissions::is_protected_credential_path(&path).is_some()
+            && !policy.is_credential_path_allowlisted(Some("list_files"), &path)
+        {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if path.is_dir() {
             if !SKIP_DIRS.contains(&name.as_str()) {
@@ -192,7 +234,7 @@ fn collect_files(base: &Path, dir: &Path, limit: usize, out: &mut Vec<String>) {
         if out.len() >= limit {
             break;
         }
-        collect_files(base, &sub, limit, out);
+        collect_files(base, &sub, limit, policy, out);
     }
 }
 

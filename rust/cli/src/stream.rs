@@ -47,6 +47,7 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
             | "--add-dir"
             | "--read-dir"
             | "--approval"
+            | "--max-retry-wait"
             | "--reasoning-effort"
             | "--effort"
             | "--reasoning-summary" => {
@@ -73,6 +74,9 @@ pub fn validate_args(args: &[OsString]) -> Result<(), String> {
                 }
                 if name == "--approval" {
                     crate::engine::approval::ApprovalPolicyMode::parse_cli(value)?;
+                }
+                if name == "--max-retry-wait" {
+                    crate::engine::rate_limit::parse_max_retry_wait(value)?;
                 }
             }
             _ => {
@@ -132,6 +136,7 @@ pub fn parse_exec_argv(
                         | "--add-dir"
                         | "--read-dir"
                         | "--approval"
+                        | "--max-retry-wait"
                         | "--worktree"
                         | "--reasoning-effort"
                         | "--effort"
@@ -188,6 +193,7 @@ pub fn parse_exec_argv(
                     | "--add-dir"
                     | "--read-dir"
                     | "--approval"
+                    | "--max-retry-wait"
                     | "--worktree"
                     | "--reasoning-effort"
                     | "--effort"

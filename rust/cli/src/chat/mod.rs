@@ -813,11 +813,25 @@ fn build_native_doctor_report(workspace: &std::path::Path) -> String {
         env!("CARGO_PKG_VERSION")
     ));
     lines.push(format!("- Workspace: `{}`", workspace.display()));
-    let instructions = crate::engine::skills::load_project_instructions(workspace);
-    lines.push(match instructions {
-        Some((p, _)) => format!("- Project instructions: `{}`", p.display()),
-        None => "- Project instructions: none (run `/init` to generate `ARIA.md`)".to_owned(),
-    });
+    let instructions = crate::engine::skills::load_all_project_instructions(workspace);
+    if instructions.is_empty() {
+        lines.push("- Project instructions: none (run `/init` to generate `ARIA.md`)".to_owned());
+    } else {
+        let listed: Vec<String> = instructions
+            .iter()
+            .map(|(p, _)| format!("`{}`", p.display()))
+            .collect();
+        let suffix = if instructions.len() > 1 {
+            " (ARIA.md takes precedence on conflicts)"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "- Project instructions: {}{}",
+            listed.join(", "),
+            suffix
+        ));
+    }
     let skills = crate::engine::skills::discover_skills(workspace);
     lines.push(format!("- Skills discovered: {}", skills.len()));
     let hooks = crate::engine::hooks::HookRegistry::load(workspace);

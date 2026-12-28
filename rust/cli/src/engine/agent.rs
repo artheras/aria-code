@@ -87,14 +87,23 @@ fn build_coding_system_prompt(workspace: &Path) -> String {
             }
         }
     }
-    if let Some((path, raw)) = skills::load_project_instructions(workspace) {
+    let project_instructions = skills::load_all_project_instructions(workspace);
+    let has_multiple_instructions = project_instructions.len() > 1;
+    for (idx, (path, raw)) in project_instructions.iter().enumerate() {
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("ARIA.md");
         let clipped: String = raw.trim().chars().take(4000).collect();
         if !clipped.is_empty() {
-            prompt.push_str(&format!("\n\n[Project Instructions: {fname}]\n{clipped}"));
+            let note = if has_multiple_instructions && idx == 0 {
+                " (takes precedence on conflicts)"
+            } else {
+                ""
+            };
+            prompt.push_str(&format!(
+                "\n\n[Project Instructions: {fname}]{note}\n{clipped}"
+            ));
         }
     }
     if let Some(mem_section) = crate::engine::memory::format_memory_prompt_section(workspace) {
@@ -535,6 +544,21 @@ impl ToolLoopGuard {
                 Some(json!({ "ok": false, "error": reason })),
                 false,
                 "denied".into(),
+            );
+        }
+
+        // P1-3: Default credential-path hiding/blocking for file & MCP tools unless allowlisted.
+        if let Some(reason) = self
+            .permissions
+            .check_credential_access(&call.name, &call.arguments)
+        {
+            crate::engine::roi::record_blocked_action();
+            self.receipt
+                .record_blocked(&call.name, &target, "credential-guard", &reason);
+            return (
+                Some(json!({ "ok": false, "error": reason })),
+                false,
+                "credential-denied".into(),
             );
         }
 
@@ -2957,5 +2981,54 @@ for line in sys.stdin:
             .unwrap()
             .iter()
             .any(|b| b["source"] == "destructive-git"));
+    }
+
+    #[test]
+    fn system_prompt_loads_both_aria_and_agents_md_with_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ARIA.md"), "Use cargo test.\n").unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "Keep PRs small.\n").unwrap();
+        let prompt = build_system_prompt_for_turn(dir.path(), "check");
+        assert!(prompt.contains("[Project Instructions: ARIA.md] (takes precedence on conflicts)"));
+        assert!(prompt.contains("Use cargo test."));
+        assert!(prompt.contains("[Project Instructions: AGENTS.md]"));
+        assert!(prompt.contains("Keep PRs small."));
+    }
+
+    #[test]
+    fn preflight_blocks_mcp_arg_deny_and_credential_paths_and_records_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".aria")).unwrap();
+        std::fs::write(
+            dir.path().join(".aria").join("settings.json"),
+            r#"{"permissions":{"defaultMode":"full-access","deny":["mcp:db:query(sql=*DROP TABLE*)"]}}"#,
+        )
+        .unwrap();
+
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let deny_call = ToolCall {
+            name: "mcp__db__query".into(),
+            arguments: json!({"sql": "DROP TABLE orders;"}),
+        };
+        let (blocked1, _, _) = guard.preflight(dir.path(), &deny_call, true);
+        assert!(blocked1.is_some());
+
+        let cred_call = ToolCall {
+            name: "mcp__filesystem__read_file".into(),
+            arguments: json!({"path": "~/.aws/credentials"}),
+        };
+        let (blocked2, _, approver2) = guard.preflight(dir.path(), &cred_call, true);
+        assert!(blocked2.is_some());
+        assert_eq!(approver2, "credential-denied");
+        assert!(guard
+            .receipt
+            .blocked_calls
+            .iter()
+            .any(|b| b.source == "permissions" && b.tool == "mcp__db__query"));
+        assert!(guard
+            .receipt
+            .blocked_calls
+            .iter()
+            .any(|b| b.source == "credential-guard" && b.tool == "mcp__filesystem__read_file"));
     }
 }
