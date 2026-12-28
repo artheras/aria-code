@@ -40,15 +40,15 @@ jobs:
         python-version: ["3.10", "3.11", "3.12"]
 
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     - name: Checkout pinned erp-service
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         repository: artheras/erp-service
         ref: 67762d4e9c05aa76719a442761ff246d6e8ec2fb
         path: vendor/erp-service
     - name: Set up Python ${{ matrix.python-version }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: ${{ matrix.python-version }}
         cache: pip

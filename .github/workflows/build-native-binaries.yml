@@ -66,10 +66,10 @@ jobs:
         # pin macos-15 directly to match build-macos.
         os: [ubuntu-latest, macos-15, windows-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install isolated packaging test dependencies
@@ -110,14 +110,14 @@ jobs:
       HAS_MACOS_CERT: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' }}
       HAS_APPLE_NOTARY: ${{ secrets.APPLE_API_KEY_ID != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/buildtools/go.mod
           cache: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
@@ -158,12 +158,12 @@ jobs:
             bash scripts/release/build_native_binary.sh
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aria-code-macos-${{ matrix.arch }}
           path: dist-native/release/${{ env.BIN_NAME }}.tar.gz
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aria-code-mcp-macos-${{ matrix.arch }}
           path: dist-native/release/${{ env.MCP_BIN_NAME }}.tar.gz
@@ -173,14 +173,14 @@ jobs:
     name: Build (Windows x64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/buildtools/go.mod
           cache: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install project + PyInstaller
@@ -207,7 +207,7 @@ jobs:
       - name: Archive build directory
         shell: bash
         run: go -C go/buildtools run . pack "$PWD/dist-native/dist/${{ env.BIN_NAME }}" "$PWD/dist-native/release"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aria-code-windows-x64
           path: dist-native/release/${{ env.BIN_NAME }}.zip
@@ -233,7 +233,7 @@ jobs:
       - name: Archive the MCP server build directory
         shell: bash
         run: go -C go/buildtools run . pack "$PWD/dist-native/dist/${{ env.MCP_BIN_NAME }}" "$PWD/dist-native/release"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aria-code-mcp-windows-x64
           path: dist-native/release/${{ env.MCP_BIN_NAME }}.zip
@@ -261,14 +261,14 @@ jobs:
             runner: ubuntu-24.04-arm
             rust_target: aarch64-unknown-linux-gnu.2.17
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/buildtools/go.mod
           cache: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: Install project + PyInstaller
@@ -307,7 +307,7 @@ jobs:
         run: dist-native/dist/${{ env.BIN_NAME }}/${{ env.BIN_NAME }} --version
       - name: Archive build directory
         run: go -C go/buildtools run . pack "$PWD/dist-native/dist/${{ env.BIN_NAME }}" "$PWD/dist-native/release"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aria-code-linux-${{ matrix.arch }}
           path: dist-native/release/${{ env.BIN_NAME }}.tar.gz
@@ -330,7 +330,7 @@ jobs:
           grep -q "aria-native mcp" <<< "$out" || { echo "::error::the MCP server did not hand over to the Rust engine"; exit 1; }
       - name: Archive the MCP server build directory
         run: go -C go/buildtools run . pack "$PWD/dist-native/dist/${{ env.MCP_BIN_NAME }}" "$PWD/dist-native/release"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: aria-code-mcp-linux-${{ matrix.arch }}
           path: dist-native/release/${{ env.MCP_BIN_NAME }}.tar.gz
@@ -344,7 +344,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
       # Derived from what actually arrived, not a hand-written list. The list
@@ -405,21 +405,21 @@ jobs:
     needs: [build-macos, build-windows, build-linux]
     if: startsWith(inputs.tag || github.event.pull_request.head.sha || github.ref_name, 'v')
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go/buildtools/go.mod
           cache: false
       - name: Build native package assembler
         run: go -C go/buildtools build -o "$RUNNER_TEMP/aria-bundle" .
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           registry-url: "https://registry.npmjs.org"
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: built
 

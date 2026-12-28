@@ -81,7 +81,7 @@ jobs:
           echo "::notice::Set OLLAMA_HOST / OLLAMA_API_KEY for Ollama evals (default: ollama/deepseek-v3.1:671b-cloud), or GCP_* variables for Vertex AI."
           echo "Skipped: No eval backend credentials/host configured." >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: env.READY == 'true'
 
       - name: Sign in to Google Cloud
@@ -93,7 +93,7 @@ jobs:
 
       - name: Set up Python
         if: env.READY == 'true'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -140,7 +140,7 @@ jobs:
 
       - name: Check out the holdout suites
         if: env.READY == 'true' && env.HOLDOUT == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: artheras/aria-evals-holdout
           ssh-key: ${{ secrets.HOLDOUT_DEPLOY_KEY }}
@@ -170,7 +170,7 @@ jobs:
               --holdout "${private[@]}" --suites .holdout/suites/*.yaml | tee -a "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && env.READY == 'true'
         with:
           name: eval-reports
