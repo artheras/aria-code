@@ -140,8 +140,11 @@ pub(super) fn run_messages_agent_with_history(
 ) -> Result<String, String> {
     let model_id = model.split('/').next_back().unwrap_or(model);
     let mut guard = ToolLoopGuard::new(workspace);
-    let schemas = messages_tool_schemas(&guard.all_tool_schemas());
-    let system_prompt = build_system_prompt_for_turn(workspace, prompt);
+    let mut system_prompt = build_system_prompt_for_turn(workspace, prompt);
+    if let Some(mcp_catalog) = guard.mcp_catalog_prompt_section() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&mcp_catalog);
+    }
     let mut messages: Vec<Value> = history
         .iter()
         .filter(|(r, c)| (r == "user" || r == "assistant") && !c.trim().is_empty())
@@ -188,6 +191,7 @@ pub(super) fn run_messages_agent_with_history(
                 }),
             );
         }
+        let schemas = messages_tool_schemas(&guard.all_tool_schemas());
         let mut payload = json!({
             "model": model_id,
             "max_tokens": 4096,
@@ -318,8 +322,11 @@ pub(super) fn run_gemini_agent_with_history(
     on_tool: &mut impl FnMut(&str, &Value, &Value),
 ) -> Result<String, String> {
     let mut guard = ToolLoopGuard::new(workspace);
-    let tools_decl = gemini_tool_schemas(&guard.all_tool_schemas());
-    let system_prompt = build_system_prompt_for_turn(workspace, prompt);
+    let mut system_prompt = build_system_prompt_for_turn(workspace, prompt);
+    if let Some(mcp_catalog) = guard.mcp_catalog_prompt_section() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&mcp_catalog);
+    }
     let mut contents: Vec<Value> = history
         .iter()
         .filter(|(r, c)| (r == "user" || r == "assistant") && !c.trim().is_empty())
@@ -349,6 +356,7 @@ pub(super) fn run_gemini_agent_with_history(
                 &json!({"ok": true, "summary": "Compacted older conversation context"}),
             );
         }
+        let tools_decl = gemini_tool_schemas(&guard.all_tool_schemas());
         let mut payload = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents,
@@ -706,9 +714,13 @@ pub(super) fn run_cloud_agent_at_endpoint(
     }
     let model_id = provider.wire_model_id(model);
     let mut guard = ToolLoopGuard::new(workspace);
-    let schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
-    let system_prompt = build_system_prompt_for_turn(workspace, prompt);
+    let mut system_prompt = build_system_prompt_for_turn(workspace, prompt);
+    if let Some(mcp_catalog) = guard.mcp_catalog_prompt_section() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&mcp_catalog);
+    }
     let mut messages = build_agent_messages(system_prompt, history, prompt);
+    let is_home = is_home_workspace(workspace);
 
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
@@ -749,6 +761,7 @@ pub(super) fn run_cloud_agent_at_endpoint(
                 }),
             );
         }
+        let schemas = guard.tool_schemas_for_mode(allow_write, is_home);
         let mut payload = json!({
             "model": model_id,
             "messages": messages,

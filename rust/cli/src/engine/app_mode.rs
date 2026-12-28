@@ -555,7 +555,19 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                             );
                         };
 
-                        let answer_res =
+                        let progress_turn_id = turn_id_worker.clone();
+                        let progress_sink =
+                            std::sync::Arc::new(move |ev: &super::mcp::McpProgressEvent| {
+                                let line = serde_json::to_string(
+                                    &ev.to_protocol_event(Some(&progress_turn_id)),
+                                );
+                                if let Ok(line) = line {
+                                    let mut stdout = std::io::stdout().lock();
+                                    let _ = writeln!(stdout, "{line}");
+                                    let _ = std::io::Write::flush(&mut stdout);
+                                }
+                            });
+                        let answer_res = super::mcp::with_progress_sink(progress_sink, || {
                             agent::with_allowed_tools_scope(&allow_tools_worker, || {
                                 if !local_only {
                                     if let Some(cloud_provider) =
@@ -640,7 +652,8 @@ pub fn serve_app_with_io<R: Read, W: Write + Send>(
                                         },
                                     )
                                 }
-                            });
+                            })
+                        });
 
                         match answer_res {
                             Ok(answer) => {

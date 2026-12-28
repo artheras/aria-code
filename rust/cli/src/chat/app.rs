@@ -706,6 +706,42 @@ impl App {
                     fresh: None,
                 });
             }
+            "mcp.progress" | "tool.progress" => {
+                let tool = safe(text("tool"));
+                let progress = v["progress"].as_f64().unwrap_or(0.0);
+                let total = v["total"].as_f64();
+                let pct = v["percent"].as_u64().or_else(|| {
+                    total
+                        .filter(|t| *t > 0.0 && t.is_finite())
+                        .map(|t| ((progress / t) * 100.0).round().clamp(0.0, 100.0) as u64)
+                });
+                let metric = match (pct, total) {
+                    (Some(p), Some(t)) => format!("{p}% ({progress:.0}/{t:.0})"),
+                    (Some(p), None) => format!("{p}%"),
+                    (None, Some(t)) => format!("{progress:.0}/{t:.0}"),
+                    (None, None) => format!("{progress:.0}"),
+                };
+                let msg = v["message"]
+                    .as_str()
+                    .map(safe)
+                    .filter(|s| !s.trim().is_empty());
+                let summary = match msg {
+                    Some(m) => format!("{metric} {m}"),
+                    None => metric,
+                };
+                let start = self.current_start();
+                if let Some(entry) = self
+                    .entries
+                    .iter_mut()
+                    .skip(start)
+                    .find(|e| e.action.as_ref().is_some_and(|a| !a.done && a.tool == tool))
+                {
+                    if let Some(action) = entry.action.as_mut() {
+                        action.service_line = summary.clone();
+                    }
+                }
+                self.status = format!("{tool}: {summary}");
+            }
             "tool.completed" => {
                 self.approval_context.clear();
                 let ok = v["success"]
@@ -1967,6 +2003,54 @@ pub fn git_branch(dir: &std::path::Path) -> String {
         current = d.parent();
     }
     String::new()
+}
+
+#[cfg(test)]
+mod mcp_progress_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn mcp_progress_updates_running_action_service_line_and_status() {
+        let mut app = App {
+            ready: true,
+            ..App::default()
+        };
+        app.editor.insert("index docs");
+        assert!(app.submit().is_some());
+        app.event(json!({
+            "protocol": 1,
+            "type": "tool.started",
+            "turn_id": "turn-1",
+            "tool": "mcp__docs__index",
+            "params": {}
+        }))
+        .unwrap();
+        app.event(json!({
+            "protocol": 1,
+            "type": "mcp.progress",
+            "turn_id": "turn-1",
+            "server": "docs",
+            "tool": "mcp__docs__index",
+            "progress_token": "aria-progress-1",
+            "progress": 3,
+            "total": 10,
+            "percent": 30,
+            "message": "Indexing"
+        }))
+        .unwrap();
+
+        let action = app
+            .entries
+            .iter()
+            .rev()
+            .find_map(|e| e.action.as_ref())
+            .expect("running action");
+        assert_eq!(action.tool, "mcp__docs__index");
+        assert!(action.service_line.contains("30% (3/10) Indexing"));
+        assert!(app.status.contains("mcp__docs__index"));
+        assert!(app.status.contains("30%"));
+    }
 }
 
 #[cfg(test)]

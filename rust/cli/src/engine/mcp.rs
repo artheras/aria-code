@@ -2,14 +2,353 @@
 
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
+    },
     time::Instant,
 };
+
+/// Default MCP tool count threshold above which `auto` schema mode switches to lazy loading.
+pub const DEFAULT_LAZY_SCHEMA_THRESHOLD: usize = 12;
+
+/// Native lookup tool exposed when MCP lazy schema mode is active.
+pub const DESCRIBE_MCP_TOOLS_NAME: &str = "describe_mcp_tools";
+
+/// Controls whether full MCP tool JSON schemas are injected eagerly or hydrated on demand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum McpSchemaMode {
+    #[default]
+    Auto,
+    Lazy,
+    Eager,
+}
+
+impl McpSchemaMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "lazy" | "on-demand" | "on_demand" => Some(Self::Lazy),
+            "eager" | "all" | "full" => Some(Self::Eager),
+            _ => None,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Lazy => "lazy",
+            Self::Eager => "eager",
+        }
+    }
+}
+
+/// Workspace/user settings for MCP tool schema loading (`mcp.schemaMode` / `mcp.lazySchemaThreshold`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpSchemaConfig {
+    pub schema_mode: McpSchemaMode,
+    pub lazy_schema_threshold: usize,
+}
+
+impl Default for McpSchemaConfig {
+    fn default() -> Self {
+        Self {
+            schema_mode: McpSchemaMode::Auto,
+            lazy_schema_threshold: DEFAULT_LAZY_SCHEMA_THRESHOLD,
+        }
+    }
+}
+
+impl McpSchemaConfig {
+    /// Load and merge MCP schema settings from user (`~/.aria-code/settings.json`)
+    /// and workspace (`.aria/settings.json`, `.aria/settings.local.json`).
+    pub fn load(workspace: &Path) -> Self {
+        let mut cfg = Self::default();
+        if let Some(home) = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+        {
+            cfg.merge_file(&home.join(".aria-code").join("settings.json"));
+        }
+        cfg.merge_file(&workspace.join(".aria").join("settings.json"));
+        cfg.merge_file(&workspace.join(".aria").join("settings.local.json"));
+        cfg
+    }
+
+    pub fn merge_file(&mut self, path: &Path) {
+        let Ok(raw) = fs::read_to_string(path) else {
+            return;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            return;
+        };
+        let Some(mcp_obj) = val.get("mcp").and_then(Value::as_object) else {
+            return;
+        };
+        if let Some(mode_str) = mcp_obj
+            .get("schemaMode")
+            .or_else(|| mcp_obj.get("schema_mode"))
+            .and_then(Value::as_str)
+        {
+            if let Some(mode) = McpSchemaMode::parse(mode_str) {
+                self.schema_mode = mode;
+            }
+        }
+        if let Some(threshold) = mcp_obj
+            .get("lazySchemaThreshold")
+            .or_else(|| mcp_obj.get("lazy_schema_threshold"))
+            .and_then(Value::as_u64)
+        {
+            self.lazy_schema_threshold = threshold as usize;
+        }
+    }
+
+    /// Returns true when lazy MCP schema loading should be used for `mcp_tool_count` tools.
+    pub fn should_use_lazy(self, mcp_tool_count: usize) -> bool {
+        match self.schema_mode {
+            McpSchemaMode::Eager => false,
+            McpSchemaMode::Lazy => mcp_tool_count > 0,
+            McpSchemaMode::Auto => mcp_tool_count > self.lazy_schema_threshold,
+        }
+    }
+}
+
+/// Raw progress update parsed from an MCP `notifications/progress` JSON-RPC notification.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpProgressUpdate {
+    pub progress_token: String,
+    pub progress: f64,
+    pub total: Option<f64>,
+    pub message: Option<String>,
+}
+
+/// Enriched progress event emitted during a long-running MCP `tools/call`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpProgressEvent {
+    pub server: String,
+    pub tool: String,
+    pub progress_token: String,
+    pub progress: f64,
+    pub total: Option<f64>,
+    pub message: Option<String>,
+}
+
+impl McpProgressEvent {
+    pub fn percent(&self) -> Option<u8> {
+        let total = self.total?;
+        if !total.is_finite() || total <= 0.0 || !self.progress.is_finite() {
+            return None;
+        }
+        let pct = ((self.progress / total) * 100.0).round().clamp(0.0, 100.0);
+        Some(pct as u8)
+    }
+
+    #[allow(dead_code)]
+    pub fn format_summary(&self) -> String {
+        fn fmt_num(v: f64) -> String {
+            if v.fract().abs() < 1e-9 {
+                format!("{}", v as i64)
+            } else {
+                format!("{v:.1}")
+            }
+        }
+        let mut parts = Vec::new();
+        if let Some(pct) = self.percent() {
+            if let Some(total) = self.total {
+                parts.push(format!(
+                    "{pct}% ({}/{})",
+                    fmt_num(self.progress),
+                    fmt_num(total)
+                ));
+            } else {
+                parts.push(format!("{pct}%"));
+            }
+        } else if let Some(total) = self.total {
+            parts.push(format!("{}/{}", fmt_num(self.progress), fmt_num(total)));
+        } else {
+            parts.push(fmt_num(self.progress));
+        }
+        if let Some(msg) = self
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            parts.push(msg.to_owned());
+        }
+        parts.join(" ")
+    }
+
+    pub fn to_protocol_event(&self, turn_id: Option<&str>) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("protocol".into(), json!(1));
+        obj.insert("type".into(), json!("mcp.progress"));
+        if let Some(tid) = turn_id {
+            obj.insert("turn_id".into(), json!(tid));
+        }
+        obj.insert("server".into(), json!(self.server));
+        obj.insert("tool".into(), json!(self.tool));
+        obj.insert("progress_token".into(), json!(self.progress_token));
+        obj.insert("progress".into(), json!(self.progress));
+        if let Some(total) = self.total {
+            obj.insert("total".into(), json!(total));
+        }
+        if let Some(pct) = self.percent() {
+            obj.insert("percent".into(), json!(pct));
+        }
+        if let Some(msg) = self.message.as_deref().filter(|m| !m.trim().is_empty()) {
+            obj.insert("message".into(), json!(msg));
+        }
+        Value::Object(obj)
+    }
+}
+
+/// Parse an MCP `notifications/progress` JSON-RPC message if present.
+pub fn parse_progress_notification(msg: &Value) -> Option<McpProgressUpdate> {
+    if msg.get("method").and_then(Value::as_str) != Some("notifications/progress") {
+        return None;
+    }
+    let params = msg.get("params")?.as_object()?;
+    let progress_token = match params.get("progressToken")? {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    let progress = params.get("progress")?.as_f64()?;
+    let total = params.get("total").and_then(Value::as_f64);
+    let message = params
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some(McpProgressUpdate {
+        progress_token,
+        progress,
+        total,
+        message,
+    })
+}
+
+fn next_progress_token() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("aria-progress-{n}")
+}
+
+type ProgressSink = Arc<dyn Fn(&McpProgressEvent) + Send + Sync>;
+
+thread_local! {
+    static MCP_PROGRESS_SINK: std::cell::RefCell<Option<ProgressSink>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct ProgressSinkReset(Option<ProgressSink>);
+
+impl Drop for ProgressSinkReset {
+    fn drop(&mut self) {
+        MCP_PROGRESS_SINK.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Register a thread-local sink to receive live MCP `notifications/progress` events.
+pub fn with_progress_sink<T>(
+    sink: Arc<dyn Fn(&McpProgressEvent) + Send + Sync>,
+    f: impl FnOnce() -> T,
+) -> T {
+    let prev = MCP_PROGRESS_SINK.with(|cell| cell.borrow_mut().replace(sink));
+    let _reset = ProgressSinkReset(prev);
+    f()
+}
+
+pub fn emit_progress_event(event: &McpProgressEvent) {
+    let sink = MCP_PROGRESS_SINK.with(|cell| cell.borrow().clone());
+    if let Some(sink) = sink {
+        sink(event);
+    }
+}
+
+static HYDRATED_MCP_SCHEMAS: OnceLock<Mutex<HashMap<PathBuf, HashSet<String>>>> = OnceLock::new();
+
+fn hydrated_workspace_key(workspace: &Path) -> PathBuf {
+    workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf())
+}
+
+/// Load the set of MCP tool schemas already hydrated during this session for `workspace`.
+pub fn load_session_hydrated_tools(workspace: &Path) -> HashSet<String> {
+    let key = hydrated_workspace_key(workspace);
+    HYDRATED_MCP_SCHEMAS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&key).cloned())
+        .unwrap_or_default()
+}
+
+/// Persist the session's hydrated MCP tool names for `workspace` so they stay cached across turns.
+pub fn save_session_hydrated_tools(workspace: &Path, hydrated: &HashSet<String>) {
+    let key = hydrated_workspace_key(workspace);
+    if let Ok(mut map) = HYDRATED_MCP_SCHEMAS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        map.insert(key, hydrated.clone());
+    }
+}
+
+#[cfg(test)]
+pub fn clear_session_hydrated_tools(workspace: &Path) {
+    let key = hydrated_workspace_key(workspace);
+    if let Ok(mut map) = HYDRATED_MCP_SCHEMAS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        map.remove(&key);
+    }
+}
+
+/// OpenAI-style function tool schema for `describe_mcp_tools`.
+pub fn describe_mcp_tools_schema() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": DESCRIBE_MCP_TOOLS_NAME,
+            "description": "Load full JSON parameter schemas for specific MCP tools on demand. Call this when an MCP tool appears in the compact [MCP Tool Catalog] and you need its full arguments schema before calling it.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "names": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Exact exposed MCP tool names (e.g. mcp__server__tool) or short tool names to hydrate."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Case-insensitive keyword filter matching MCP tool name, server name, or description."
+                    },
+                    "server": {
+                        "type": "string",
+                        "description": "Optional MCP server name filter."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum number of tool schemas to return (default 8, max 20)."
+                    }
+                }
+            }
+        }
+    })
+}
 
 pub struct McpStdioClient {
     child: Child,
@@ -53,6 +392,16 @@ impl McpStdioClient {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_with_progress(method, params, None, |_| {})
+    }
+
+    fn request_with_progress(
+        &mut self,
+        method: &str,
+        params: Value,
+        expected_token: Option<&str>,
+        mut on_progress: impl FnMut(McpProgressUpdate),
+    ) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let msg = format_jsonrpc_request(id, method, params);
         let line = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
@@ -75,6 +424,12 @@ impl McpStdioClient {
             let Ok(resp) = serde_json::from_str::<Value>(&buf) else {
                 continue;
             };
+            if let Some(update) = parse_progress_notification(&resp) {
+                if expected_token.is_none_or(|tok| tok == update.progress_token) {
+                    on_progress(update);
+                }
+                continue;
+            }
             if resp.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(err) = resp.get("error") {
                     return Err(format!("MCP error: {err}"));
@@ -157,10 +512,28 @@ impl McpStdioClient {
     }
 
     #[allow(dead_code)]
+    #[allow(dead_code)]
+    #[allow(dead_code)]
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
-        self.request(
+        self.call_tool_with_progress(name, arguments, |_| {})
+    }
+
+    pub fn call_tool_with_progress(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        on_progress: impl FnMut(McpProgressUpdate),
+    ) -> Result<Value, String> {
+        let token = next_progress_token();
+        self.request_with_progress(
             "tools/call",
-            json!({ "name": name, "arguments": arguments }),
+            json!({
+                "name": name,
+                "arguments": arguments,
+                "_meta": { "progressToken": token }
+            }),
+            Some(&token),
+            on_progress,
         )
     }
 }
@@ -210,8 +583,14 @@ fn extract_prompt_skill_body(res: &Value) -> Result<(String, String), String> {
     Ok((desc, chunks.join("\n\n")))
 }
 
-/// Parse either plain JSON-RPC or Streamable HTTP SSE (`data: {...}`) response body.
-pub fn parse_http_jsonrpc_body(body: &str, expected_id: u64) -> Result<Value, String> {
+/// Parse either plain JSON-RPC or Streamable HTTP SSE (`data: {...}`) response body,
+/// invoking `on_progress` for any matching `notifications/progress` events along the way.
+pub fn parse_http_jsonrpc_body_with_progress(
+    body: &str,
+    expected_id: u64,
+    expected_token: Option<&str>,
+    mut on_progress: impl FnMut(McpProgressUpdate),
+) -> Result<Value, String> {
     let trimmed = body.trim();
     if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
         if let Some(err) = val.get("error") {
@@ -227,9 +606,15 @@ pub fn parse_http_jsonrpc_body(body: &str, expected_id: u64) -> Result<Value, St
             continue;
         }
         if let Ok(val) = serde_json::from_str::<Value>(payload) {
+            if let Some(update) = parse_progress_notification(&val) {
+                if expected_token.is_none_or(|tok| tok == update.progress_token) {
+                    on_progress(update);
+                }
+                continue;
+            }
             if val.get("id").and_then(Value::as_u64) == Some(expected_id)
-                || val.get("result").is_some()
-                || val.get("error").is_some()
+                || (val.get("method").is_none()
+                    && (val.get("result").is_some() || val.get("error").is_some()))
             {
                 if let Some(err) = val.get("error") {
                     return Err(format!("MCP HTTP SSE error: {err}"));
@@ -239,6 +624,12 @@ pub fn parse_http_jsonrpc_body(body: &str, expected_id: u64) -> Result<Value, St
         }
     }
     Err("Unparseable MCP HTTP response body".into())
+}
+
+/// Parse either plain JSON-RPC or Streamable HTTP SSE (`data: {...}`) response body.
+#[allow(dead_code)]
+pub fn parse_http_jsonrpc_body(body: &str, expected_id: u64) -> Result<Value, String> {
+    parse_http_jsonrpc_body_with_progress(body, expected_id, None, |_| {})
 }
 
 /// Native Rust Streamable HTTP MCP JSON-RPC 2.0 client (zero local Python required).
@@ -324,7 +715,108 @@ impl McpHttpClient {
         }
     }
 
+    fn send_and_parse_with_progress(
+        &mut self,
+        payload: &[u8],
+        expected_id: u64,
+        expected_token: Option<&str>,
+        on_progress: &mut impl FnMut(McpProgressUpdate),
+    ) -> Result<(u16, Option<Value>), String> {
+        let mut req = ureq::post(&self.url)
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream");
+        if let Some(sid) = &self.session_id {
+            req = req.header("Mcp-Session-Id", sid);
+        }
+        for (k, v) in &self.headers {
+            req = req.header(k, v);
+        }
+        match req.send(payload) {
+            Ok(mut resp) => {
+                if let Some(sid) = resp
+                    .headers()
+                    .get("mcp-session-id")
+                    .and_then(|h| h.to_str().ok())
+                {
+                    self.session_id = Some(sid.to_owned());
+                }
+                let status = resp.status().as_u16();
+                if status >= 400 {
+                    return Ok((status, None));
+                }
+                let is_sse = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|h| h.to_str().ok())
+                    .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+                if is_sse {
+                    let mut reader = BufReader::new(resp.body_mut().as_reader());
+                    let mut line = String::new();
+                    loop {
+                        line.clear();
+                        let n = reader
+                            .read_line(&mut line)
+                            .map_err(|e| format!("MCP HTTP SSE read failed: {e}"))?;
+                        if n == 0 {
+                            return Err("Unparseable MCP HTTP response body".into());
+                        }
+                        let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else {
+                            continue;
+                        };
+                        if data.is_empty() || data == "[DONE]" {
+                            continue;
+                        }
+                        let Ok(val) = serde_json::from_str::<Value>(data) else {
+                            continue;
+                        };
+                        if let Some(update) = parse_progress_notification(&val) {
+                            if expected_token.is_none_or(|tok| tok == update.progress_token) {
+                                on_progress(update);
+                            }
+                            continue;
+                        }
+                        if val.get("id").and_then(Value::as_u64) == Some(expected_id)
+                            || (val.get("method").is_none()
+                                && (val.get("result").is_some() || val.get("error").is_some()))
+                        {
+                            if let Some(err) = val.get("error") {
+                                return Err(format!("MCP HTTP SSE error: {err}"));
+                            }
+                            return Ok((
+                                status,
+                                Some(val.get("result").cloned().unwrap_or(Value::Null)),
+                            ));
+                        }
+                    }
+                }
+                let body = resp
+                    .body_mut()
+                    .read_to_string()
+                    .map_err(|e| format!("MCP HTTP read failed: {e}"))?;
+                let parsed = parse_http_jsonrpc_body_with_progress(
+                    &body,
+                    expected_id,
+                    expected_token,
+                    on_progress,
+                )?;
+                Ok((status, Some(parsed)))
+            }
+            Err(ureq::Error::StatusCode(code)) => Ok((code, None)),
+            Err(e) => Err(format!("MCP HTTP request failed: {e}")),
+        }
+    }
+
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.request_with_progress(method, params, None, |_| {})
+    }
+
+    fn request_with_progress(
+        &mut self,
+        method: &str,
+        params: Value,
+        expected_token: Option<&str>,
+        mut on_progress: impl FnMut(McpProgressUpdate),
+    ) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let msg = format_jsonrpc_request(id, method, params);
         let payload = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
@@ -332,7 +824,12 @@ impl McpHttpClient {
         let mut refreshed = false;
 
         for attempt in 0..=backoff_ms.len() {
-            match self.send_once(payload.as_bytes()) {
+            match self.send_and_parse_with_progress(
+                payload.as_bytes(),
+                id,
+                expected_token,
+                &mut on_progress,
+            ) {
                 Ok((401, _)) if !refreshed && self.refresh_bearer_token() => {
                     refreshed = true;
                     continue;
@@ -344,7 +841,8 @@ impl McpHttpClient {
                 Ok((code, _)) if code >= 400 => {
                     return Err(format!("MCP HTTP error status {code}"));
                 }
-                Ok((_, body)) => return parse_http_jsonrpc_body(&body, id),
+                Ok((_, Some(result))) => return Ok(result),
+                Ok((_, None)) => return Err("Empty MCP HTTP response".into()),
                 Err(_err) if attempt < backoff_ms.len() => {
                     std::thread::sleep(std::time::Duration::from_millis(backoff_ms[attempt]));
                     continue;
@@ -430,10 +928,27 @@ impl McpHttpClient {
         extract_prompt_skill_body(&res)
     }
 
+    #[allow(dead_code)]
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
-        self.request(
+        self.call_tool_with_progress(name, arguments, |_| {})
+    }
+
+    pub fn call_tool_with_progress(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        on_progress: impl FnMut(McpProgressUpdate),
+    ) -> Result<Value, String> {
+        let token = next_progress_token();
+        self.request_with_progress(
             "tools/call",
-            json!({ "name": name, "arguments": arguments }),
+            json!({
+                "name": name,
+                "arguments": arguments,
+                "_meta": { "progressToken": token }
+            }),
+            Some(&token),
+            on_progress,
         )
     }
 }
@@ -486,10 +1001,20 @@ impl McpClient {
         }
     }
 
+    #[allow(dead_code)]
     pub fn call_tool(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
+        self.call_tool_with_progress(name, arguments, |_| {})
+    }
+
+    pub fn call_tool_with_progress(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        on_progress: impl FnMut(McpProgressUpdate),
+    ) -> Result<Value, String> {
         match self {
-            Self::Stdio(c) => c.call_tool(name, arguments),
-            Self::Http(c) => c.call_tool(name, arguments),
+            Self::Stdio(c) => c.call_tool_with_progress(name, arguments, on_progress),
+            Self::Http(c) => c.call_tool_with_progress(name, arguments, on_progress),
         }
     }
 }
@@ -1367,11 +1892,238 @@ impl McpRegistry {
             .is_some_and(|a| a.read_only && !a.destructive)
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_test_tools(entries: &[(&str, &str, &str, Value)]) -> Self {
+        let mut schemas = Vec::with_capacity(entries.len());
+        let mut routes = HashMap::with_capacity(entries.len());
+        let mut annotations = HashMap::with_capacity(entries.len());
+        for (server, orig_name, desc, params) in entries {
+            let safe_server = server.replace(['.', '-', ' '], "_");
+            let safe_tool = orig_name.replace(['.', '-', ' '], "_");
+            let exposed = format!("mcp__{safe_server}__{safe_tool}");
+            schemas.push(json!({
+                "type": "function",
+                "function": {
+                    "name": exposed,
+                    "description": format!("[MCP:{server}] {desc}"),
+                    "parameters": params,
+                }
+            }));
+            routes.insert(
+                exposed.clone(),
+                ((*server).to_owned(), (*orig_name).to_owned()),
+            );
+            annotations.insert(exposed, McpToolAnnotations::default());
+        }
+        Self {
+            configs: HashMap::new(),
+            clients: HashMap::new(),
+            routes,
+            annotations,
+            schemas,
+            statuses: Vec::new(),
+        }
+    }
+
     pub fn tool_schemas(&self) -> &[Value] {
         &self.schemas
     }
 
+    pub fn tool_count(&self) -> usize {
+        self.schemas.len()
+    }
+
+    /// Return the MCP tool schemas to inject into the current model turn according to `config`.
+    /// In lazy mode, exposes `describe_mcp_tools` plus only already-hydrated MCP tool schemas.
+    pub fn active_tool_schemas(
+        &self,
+        config: McpSchemaConfig,
+        hydrated: &HashSet<String>,
+    ) -> Vec<Value> {
+        if !config.should_use_lazy(self.schemas.len()) {
+            return self.schemas.clone();
+        }
+        let mut out = Vec::with_capacity(hydrated.len() + 1);
+        out.push(describe_mcp_tools_schema());
+        for schema in &self.schemas {
+            let name = schema
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if hydrated.contains(name) {
+                out.push(schema.clone());
+            }
+        }
+        out
+    }
+
+    /// Compact one-line-per-tool catalog injected into the system prompt in lazy schema mode.
+    pub fn compact_catalog_prompt(&self, hydrated: &HashSet<String>) -> String {
+        if self.schemas.is_empty() {
+            return String::new();
+        }
+        let mut lines = Vec::with_capacity(self.schemas.len() + 2);
+        lines.push(format!(
+            "[MCP Tool Catalog] ({} tools available; schemas are loaded on demand via `{}`)",
+            self.schemas.len(),
+            DESCRIBE_MCP_TOOLS_NAME
+        ));
+        lines.push(format!(
+            "Call `{DESCRIBE_MCP_TOOLS_NAME}` with `names`, `query`, or `server` to load full parameter schemas before invoking an unloaded MCP tool."
+        ));
+        for schema in &self.schemas {
+            let name = schema
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if name.is_empty() {
+                continue;
+            }
+            let raw_desc = schema
+                .get("function")
+                .and_then(|f| f.get("description"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .replace(['\r', '\n'], " ");
+            let trimmed = raw_desc.trim();
+            let short_desc: String = if trimmed.chars().count() > 110 {
+                let prefix: String = trimmed.chars().take(107).collect();
+                format!("{prefix}...")
+            } else {
+                trimmed.to_owned()
+            };
+            let status = if hydrated.contains(name) {
+                " [schema loaded]"
+            } else {
+                ""
+            };
+            if short_desc.is_empty() {
+                lines.push(format!("- `{name}`{status}"));
+            } else {
+                lines.push(format!("- `{name}`{status}: {short_desc}"));
+            }
+        }
+        lines.join("\n")
+    }
+
+    /// Execute `describe_mcp_tools`: look up matching MCP tool schemas and hydrate them into `hydrated`.
+    pub fn describe_tools(&self, args: &Value, hydrated: &mut HashSet<String>) -> Value {
+        let requested_names: Vec<String> = args
+            .get("names")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let query = args
+            .get("query")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let server_filter = args
+            .get("server")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(1, 20))
+            .unwrap_or(8);
+
+        let mut matched = Vec::new();
+        for schema in &self.schemas {
+            let Some(func) = schema.get("function") else {
+                continue;
+            };
+            let Some(exposed) = func.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let desc = func
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let (srv_name, orig_name) = self
+                .routes
+                .get(exposed)
+                .map(|(s, o)| (s.as_str(), o.as_str()))
+                .unwrap_or(("", exposed));
+
+            if let Some(ref srv) = server_filter {
+                if !srv_name.to_ascii_lowercase().contains(srv)
+                    && !exposed.to_ascii_lowercase().contains(srv)
+                {
+                    continue;
+                }
+            }
+            if !requested_names.is_empty() {
+                let exposed_lc = exposed.to_ascii_lowercase();
+                let orig_lc = orig_name.to_ascii_lowercase();
+                let colon_lc = format!("{}:{orig_lc}", srv_name.to_ascii_lowercase());
+                let name_hit = requested_names
+                    .iter()
+                    .any(|want| want == &exposed_lc || want == &orig_lc || want == &colon_lc);
+                if !name_hit {
+                    continue;
+                }
+            }
+            if let Some(ref q) = query {
+                let hay = format!(
+                    "{} {} {} {}",
+                    exposed.to_ascii_lowercase(),
+                    srv_name.to_ascii_lowercase(),
+                    orig_name.to_ascii_lowercase(),
+                    desc.to_ascii_lowercase()
+                );
+                if !hay.contains(q) {
+                    continue;
+                }
+            }
+
+            hydrated.insert(exposed.to_owned());
+            let ann = self.annotations.get(exposed).cloned().unwrap_or_default();
+            matched.push(json!({
+                "name": exposed,
+                "server": srv_name,
+                "tool": orig_name,
+                "description": desc,
+                "parameters": func.get("parameters").cloned().unwrap_or_else(|| json!({})),
+                "annotations": {
+                    "readOnlyHint": ann.read_only,
+                    "destructiveHint": ann.destructive,
+                    "idempotentHint": ann.idempotent,
+                }
+            }));
+            if matched.len() >= limit {
+                break;
+            }
+        }
+
+        json!({
+            "ok": true,
+            "matched": matched.len(),
+            "total_mcp_tools": self.schemas.len(),
+            "hydrated_count": hydrated.len(),
+            "tools": matched,
+        })
+    }
+
     pub fn call_tool(&mut self, exposed_name: &str, arguments: Value) -> Option<Value> {
+        self.call_tool_with_progress(exposed_name, arguments, emit_progress_event)
+    }
+
+    pub fn call_tool_with_progress(
+        &mut self,
+        exposed_name: &str,
+        arguments: Value,
+        mut on_progress: impl FnMut(&McpProgressEvent),
+    ) -> Option<Value> {
         let (server, orig_name) = self.routes.get(exposed_name)?.clone();
         if !self.clients.contains_key(&server) {
             if let Err(err) = self.ensure_server_connected(&server) {
@@ -1379,7 +2131,19 @@ impl McpRegistry {
             }
         }
         let client = self.clients.get_mut(&server)?;
-        match client.call_tool(&orig_name, arguments) {
+        let server_for_cb = server.clone();
+        let exposed_for_cb = exposed_name.to_owned();
+        match client.call_tool_with_progress(&orig_name, arguments, |upd| {
+            let ev = McpProgressEvent {
+                server: server_for_cb.clone(),
+                tool: exposed_for_cb.clone(),
+                progress_token: upd.progress_token,
+                progress: upd.progress,
+                total: upd.total,
+                message: upd.message,
+            };
+            on_progress(&ev);
+        }) {
             Ok(data) => Some(json!({ "ok": true, "data": data })),
             Err(err) => Some(json!({ "ok": false, "error": err })),
         }
@@ -1908,5 +2672,263 @@ for line in sys.stdin:
             client.err()
         );
         let _ = handle.join();
+    }
+
+    #[test]
+    fn mcp_schema_config_loads_settings_and_selects_lazy_vs_eager() {
+        let dir = tempfile::tempdir().unwrap();
+        let def = McpSchemaConfig::load(dir.path());
+        assert_eq!(def.schema_mode, McpSchemaMode::Auto);
+        assert_eq!(def.lazy_schema_threshold, DEFAULT_LAZY_SCHEMA_THRESHOLD);
+        assert!(!def.should_use_lazy(12));
+        assert!(def.should_use_lazy(13));
+
+        let aria_dir = dir.path().join(".aria");
+        fs::create_dir_all(&aria_dir).unwrap();
+        fs::write(
+            aria_dir.join("settings.json"),
+            r#"{"mcp":{"schemaMode":"lazy","lazySchemaThreshold":4}}"#,
+        )
+        .unwrap();
+        let lazy_cfg = McpSchemaConfig::load(dir.path());
+        assert_eq!(lazy_cfg.schema_mode, McpSchemaMode::Lazy);
+        assert_eq!(lazy_cfg.lazy_schema_threshold, 4);
+        assert!(!lazy_cfg.should_use_lazy(0));
+        assert!(lazy_cfg.should_use_lazy(1));
+
+        fs::write(
+            aria_dir.join("settings.local.json"),
+            r#"{"mcp":{"schemaMode":"eager"}}"#,
+        )
+        .unwrap();
+        let eager_cfg = McpSchemaConfig::load(dir.path());
+        assert_eq!(eager_cfg.schema_mode, McpSchemaMode::Eager);
+        assert!(!eager_cfg.should_use_lazy(100));
+
+        fs::write(
+            aria_dir.join("settings.local.json"),
+            r#"{"mcp":{"schemaMode":"auto","lazySchemaThreshold":3}}"#,
+        )
+        .unwrap();
+        let auto_cfg = McpSchemaConfig::load(dir.path());
+        assert_eq!(auto_cfg.schema_mode, McpSchemaMode::Auto);
+        assert!(!auto_cfg.should_use_lazy(3));
+        assert!(auto_cfg.should_use_lazy(4));
+    }
+
+    #[test]
+    fn mcp_registry_lazy_mode_compact_catalog_and_on_demand_hydration() {
+        let mut entries: Vec<(&str, &str, &str, Value)> = Vec::new();
+        let names = [
+            ("alpha", "get_invoice", "Fetch an invoice by ID"),
+            ("alpha", "list_invoices", "List recent invoices"),
+            ("alpha", "create_invoice", "Create a new invoice"),
+            ("alpha", "void_invoice", "Void an existing invoice"),
+            ("alpha", "get_customer", "Lookup customer profile"),
+            ("alpha", "list_customers", "List customers"),
+            ("alpha", "get_ledger", "Read ledger entries"),
+            ("beta", "sync_orders", "Synchronize pending orders"),
+            ("beta", "get_shipment", "Inspect shipment tracking"),
+            ("beta", "list_warehouses", "List warehouse locations"),
+            ("beta", "check_stock", "Check inventory stock levels"),
+            ("beta", "forecast_demand", "Forecast SKU demand"),
+            ("beta", "run_audit", "Run full warehouse audit"),
+            ("beta", "export_csv", "Export dataset to CSV"),
+        ];
+        for (srv, tool, desc) in names {
+            entries.push((
+                srv,
+                tool,
+                desc,
+                json!({
+                    "type": "object",
+                    "properties": { "id": { "type": "string" } },
+                    "required": ["id"]
+                }),
+            ));
+        }
+        let reg = McpRegistry::from_test_tools(&entries);
+        assert_eq!(reg.tool_count(), 14);
+
+        let auto_cfg = McpSchemaConfig::default();
+        let mut hydrated = HashSet::new();
+        let initial = reg.active_tool_schemas(auto_cfg, &hydrated);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0]["function"]["name"], DESCRIBE_MCP_TOOLS_NAME);
+
+        let catalog = reg.compact_catalog_prompt(&hydrated);
+        assert!(catalog.contains("[MCP Tool Catalog]"));
+        assert!(catalog.contains("mcp__alpha__get_invoice"));
+        assert!(catalog.contains("mcp__beta__sync_orders"));
+
+        let res = reg.describe_tools(&json!({"query": "invoice", "limit": 2}), &mut hydrated);
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["matched"], 2);
+        assert_eq!(hydrated.len(), 2);
+
+        let after_query = reg.active_tool_schemas(auto_cfg, &hydrated);
+        assert_eq!(after_query.len(), 3);
+        assert!(after_query
+            .iter()
+            .any(|s| s["function"]["name"] == "mcp__alpha__get_invoice"));
+
+        let res_exact =
+            reg.describe_tools(&json!({"names": ["mcp__beta__sync_orders"]}), &mut hydrated);
+        assert_eq!(res_exact["matched"], 1);
+        assert!(hydrated.contains("mcp__beta__sync_orders"));
+
+        let eager_cfg = McpSchemaConfig {
+            schema_mode: McpSchemaMode::Eager,
+            lazy_schema_threshold: 12,
+        };
+        let eager_schemas = reg.active_tool_schemas(eager_cfg, &HashSet::new());
+        assert_eq!(eager_schemas.len(), 14);
+        assert!(!eager_schemas
+            .iter()
+            .any(|s| s["function"]["name"] == DESCRIBE_MCP_TOOLS_NAME));
+    }
+
+    #[test]
+    fn mcp_progress_notification_parsing_and_protocol_event_formatting() {
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {
+                "progressToken": "tok-42",
+                "progress": 4,
+                "total": 10,
+                "message": "Indexing workspace"
+            }
+        });
+        let parsed = parse_progress_notification(&notif).unwrap();
+        assert_eq!(parsed.progress_token, "tok-42");
+        assert_eq!(parsed.progress, 4.0);
+        assert_eq!(parsed.total, Some(10.0));
+        assert_eq!(parsed.message.as_deref(), Some("Indexing workspace"));
+
+        let numeric_notif = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": { "progressToken": 99, "progress": 2 }
+        });
+        let parsed_num = parse_progress_notification(&numeric_notif).unwrap();
+        assert_eq!(parsed_num.progress_token, "99");
+        assert_eq!(parsed_num.total, None);
+
+        let unrelated = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        assert!(parse_progress_notification(&unrelated).is_none());
+
+        let ev = McpProgressEvent {
+            server: "demo".into(),
+            tool: "mcp__demo__index".into(),
+            progress_token: "tok-42".into(),
+            progress: 4.0,
+            total: Some(10.0),
+            message: Some("Indexing workspace".into()),
+        };
+        assert_eq!(ev.percent(), Some(40));
+        assert_eq!(ev.format_summary(), "40% (4/10) Indexing workspace");
+        let proto = ev.to_protocol_event(Some("turn-1"));
+        assert_eq!(proto["type"], "mcp.progress");
+        assert_eq!(proto["turn_id"], "turn-1");
+        assert_eq!(proto["tool"], "mcp__demo__index");
+        assert_eq!(proto["percent"], 40);
+    }
+
+    #[test]
+    fn http_sse_body_streams_progress_notifications_before_result() {
+        let sse = concat!(
+            "event: message\n",
+            r#"data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-other","progress":1,"total":5,"message":"ignore me"}}"#,
+            "\n\n",
+            "event: message\n",
+            r#"data: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-1","progress":2,"total":4,"message":"Halfway"}}"#,
+            "\n\n",
+            "event: message\n",
+            r#"data: {"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"done"}]}}"#,
+            "\n\n"
+        );
+        let mut updates = Vec::new();
+        let res = parse_http_jsonrpc_body_with_progress(sse, 7, Some("tok-1"), |u| {
+            updates.push(u);
+        })
+        .unwrap();
+        assert_eq!(res["content"][0]["text"], "done");
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].progress_token, "tok-1");
+        assert_eq!(updates[0].progress, 2.0);
+        assert_eq!(updates[0].total, Some(4.0));
+        assert_eq!(updates[0].message.as_deref(), Some("Halfway"));
+    }
+
+    #[test]
+    fn stdio_client_and_registry_emit_progress_notifications_end_to_end() {
+        let py = if Command::new("python3").arg("--version").output().is_ok() {
+            "python3"
+        } else if Command::new("python").arg("--version").output().is_ok() {
+            "python"
+        } else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("mock_progress_mcp.py");
+        fs::write(
+            &script,
+            r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05"}}
+        print(json.dumps(resp), flush=True)
+    elif method == "tools/list":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+            {"name": "slow_job", "description": "Long running task", "inputSchema": {"type": "object"}}
+        ]}}
+        print(json.dumps(resp), flush=True)
+    elif method == "tools/call":
+        params = msg.get("params") or {}
+        tok = (params.get("_meta") or {}).get("progressToken", "missing")
+        for step, label in [(1, "Scanning"), (2, "Finalizing")]:
+            notif = {
+                "jsonrpc": "2.0",
+                "method": "notifications/progress",
+                "params": {"progressToken": tok, "progress": step, "total": 2, "message": label}
+            }
+            print(json.dumps(notif), flush=True)
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "completed"}]}}
+        print(json.dumps(resp), flush=True)
+"#,
+        )
+        .unwrap();
+        let cfg = McpServerConfig {
+            name: "progress-srv".into(),
+            command: py.into(),
+            args: vec![script.to_string_lossy().into_owned()],
+            env: HashMap::new(),
+        };
+        let mut reg = McpRegistry::load_from_configs(&[cfg]);
+        let captured = Arc::new(Mutex::new(Vec::<McpProgressEvent>::new()));
+        let sink_buf = Arc::clone(&captured);
+        let out = with_progress_sink(
+            Arc::new(move |ev| {
+                sink_buf.lock().unwrap().push(ev.clone());
+            }),
+            || reg.call_tool("mcp__progress_srv__slow_job", json!({})),
+        )
+        .unwrap();
+        assert_eq!(out["ok"], true);
+        assert_eq!(out["data"]["content"][0]["text"], "completed");
+        let events = captured.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].tool, "mcp__progress_srv__slow_job");
+        assert_eq!(events[0].percent(), Some(50));
+        assert_eq!(events[0].message.as_deref(), Some("Scanning"));
+        assert_eq!(events[1].percent(), Some(100));
+        assert_eq!(events[1].message.as_deref(), Some("Finalizing"));
     }
 }

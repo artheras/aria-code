@@ -192,6 +192,8 @@ pub fn with_allowed_tools_scope<R>(allow_tools: &[String], f: impl FnOnce() -> R
 struct ToolLoopGuard {
     state: ToolLoopState,
     mcp: mcp::McpRegistry,
+    mcp_schema_config: mcp::McpSchemaConfig,
+    hydrated_mcp_tools: std::collections::HashSet<String>,
     hooks: hooks::HookRegistry,
     permissions: permissions::PermissionPolicy,
     contract: crate::contract::ContractRuntime,
@@ -219,6 +221,7 @@ impl ToolLoopGuard {
                     .map(str::to_string)
             })
             .collect();
+        allowed_tools.insert(mcp::DESCRIBE_MCP_TOOLS_NAME.to_string());
         for s in mcp.tool_schemas() {
             if let Some(name) = s
                 .get("function")
@@ -229,6 +232,15 @@ impl ToolLoopGuard {
             }
         }
         let explicit_allowlist = EXPLICIT_ALLOW_TOOLS.with(|cell| cell.borrow().clone());
+        let mcp_schema_config = mcp::McpSchemaConfig::load(workspace);
+        let mut hydrated_mcp_tools = mcp::load_session_hydrated_tools(workspace);
+        if let Some(ref allow) = explicit_allowlist {
+            for name in allow {
+                if name.starts_with("mcp__") {
+                    hydrated_mcp_tools.insert(name.clone());
+                }
+            }
+        }
         let hooks = hooks::HookRegistry::load(workspace);
         let (_, skipped_mcp) = mcp::load_mcp_server_configs_with_notice(workspace);
         let approval_ctx = approval::current_approval_context();
@@ -256,6 +268,8 @@ impl ToolLoopGuard {
         Self {
             state: ToolLoopState::default(),
             mcp,
+            mcp_schema_config,
+            hydrated_mcp_tools,
             hooks,
             permissions: permissions::PermissionPolicy::load(workspace),
             contract: crate::contract::ContractRuntime::load_workspace(workspace),
@@ -316,12 +330,30 @@ impl ToolLoopGuard {
         answer
     }
 
+    fn mcp_catalog_prompt_section(&self) -> Option<String> {
+        if !self
+            .mcp_schema_config
+            .should_use_lazy(self.mcp.tool_count())
+        {
+            return None;
+        }
+        let block = self.mcp.compact_catalog_prompt(&self.hydrated_mcp_tools);
+        if block.is_empty() {
+            None
+        } else {
+            Some(block)
+        }
+    }
+
     fn all_tool_schemas(&self) -> Value {
         let mut arr = tools::tool_schemas()
             .as_array()
             .cloned()
             .unwrap_or_default();
-        arr.extend(self.mcp.tool_schemas().iter().cloned());
+        arr.extend(
+            self.mcp
+                .active_tool_schemas(self.mcp_schema_config, &self.hydrated_mcp_tools),
+        );
         self.filter_by_explicit_allowlist(Value::Array(arr))
     }
 
@@ -390,7 +422,10 @@ impl ToolLoopGuard {
                 }
             })
             .collect();
-        arr.extend(self.mcp.tool_schemas().iter().cloned());
+        arr.extend(
+            self.mcp
+                .active_tool_schemas(self.mcp_schema_config, &self.hydrated_mcp_tools),
+        );
         self.filter_by_explicit_allowlist(Value::Array(arr))
     }
 
@@ -896,17 +931,25 @@ impl ToolLoopGuard {
         }
         aria_core::execution::ensure_running(should_cancel())?;
         let tool_started = std::time::Instant::now();
-        let output = self
-            .mcp
-            .call_tool(&call.name, call.arguments.clone())
-            .unwrap_or_else(|| {
-                tools::execute_tool(
-                    workspace,
-                    &call.name,
-                    &call.arguments,
-                    effective_allow_write,
-                )
-            });
+        let output = if call.name == mcp::DESCRIBE_MCP_TOOLS_NAME {
+            let res = self
+                .mcp
+                .describe_tools(&call.arguments, &mut self.hydrated_mcp_tools);
+            mcp::save_session_hydrated_tools(workspace, &self.hydrated_mcp_tools);
+            res
+        } else if let Some(mcp_res) = self.mcp.call_tool(&call.name, call.arguments.clone()) {
+            if self.hydrated_mcp_tools.insert(call.name.clone()) {
+                mcp::save_session_hydrated_tools(workspace, &self.hydrated_mcp_tools);
+            }
+            mcp_res
+        } else {
+            tools::execute_tool(
+                workspace,
+                &call.name,
+                &call.arguments,
+                effective_allow_write,
+            )
+        };
         self.ui.completed(
             &call.name,
             output.get("ok").and_then(Value::as_bool) == Some(true),
@@ -1499,33 +1542,14 @@ pub fn run_native_agent_with_history_streaming_steerable(
     let url = format!("{}/api/chat", base_url.trim_end_matches('/'));
     let mut guard = ToolLoopGuard::new(workspace);
     guard.local_model_only = local_model_only;
-    let raw_schemas = guard.tool_schemas_for_mode(allow_write, is_home_workspace(workspace));
-    let schemas = if super::turn_recovery::should_use_lite_tool_profile(model) {
-        if let Some(arr) = raw_schemas.as_array() {
-            let filtered: Vec<Value> = arr
-                .iter()
-                .filter(|item| {
-                    item.get("function")
-                        .and_then(|f| f.get("name"))
-                        .and_then(Value::as_str)
-                        .or_else(|| item.get("name").and_then(Value::as_str))
-                        .is_some_and(|n| super::turn_recovery::LITE_CORE_TOOLS.contains(&n))
-                })
-                .cloned()
-                .collect();
-            if filtered.is_empty() {
-                raw_schemas
-            } else {
-                Value::Array(filtered)
-            }
-        } else {
-            raw_schemas
-        }
-    } else {
-        raw_schemas
-    };
-    let system_prompt = build_system_prompt_for_turn(workspace, prompt);
+    let mut system_prompt = build_system_prompt_for_turn(workspace, prompt);
+    if let Some(mcp_catalog) = guard.mcp_catalog_prompt_section() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(&mcp_catalog);
+    }
     let mut messages = build_agent_messages(system_prompt, history, prompt);
+    let is_home = is_home_workspace(workspace);
+    let use_lite = super::turn_recovery::should_use_lite_tool_profile(model);
     let agent = super::ollama::http_agent(base_url, timeout);
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
@@ -1576,6 +1600,35 @@ pub fn run_native_agent_with_history_streaming_steerable(
                 }),
             );
         }
+        let raw_schemas = guard.tool_schemas_for_mode(allow_write, is_home);
+        let schemas = if use_lite {
+            if let Some(arr) = raw_schemas.as_array() {
+                let filtered: Vec<Value> = arr
+                    .iter()
+                    .filter(|item| {
+                        item.get("function")
+                            .and_then(|f| f.get("name"))
+                            .and_then(Value::as_str)
+                            .or_else(|| item.get("name").and_then(Value::as_str))
+                            .is_some_and(|n| {
+                                super::turn_recovery::LITE_CORE_TOOLS.contains(&n)
+                                    || n == mcp::DESCRIBE_MCP_TOOLS_NAME
+                                    || n.starts_with("mcp__")
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                if filtered.is_empty() {
+                    raw_schemas
+                } else {
+                    Value::Array(filtered)
+                }
+            } else {
+                raw_schemas
+            }
+        } else {
+            raw_schemas
+        };
         let (content, calls) = stream_ollama_agent_turn_cancelable(
             &agent,
             &url,
@@ -3030,5 +3083,78 @@ for line in sys.stdin:
             .blocked_calls
             .iter()
             .any(|b| b.source == "credential-guard" && b.tool == "mcp__filesystem__read_file"));
+    }
+
+    #[test]
+    fn tool_loop_guard_hydrates_mcp_tools_and_persists_across_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        mcp::clear_session_hydrated_tools(dir.path());
+        std::fs::create_dir_all(dir.path().join(".aria")).unwrap();
+        std::fs::write(
+            dir.path().join(".aria").join("settings.json"),
+            r#"{"mcp":{"schemaMode":"lazy"}}"#,
+        )
+        .unwrap();
+
+        let entries = [
+            (
+                "docs",
+                "search_docs",
+                "Search documentation index",
+                json!({"type": "object", "properties": {"q": {"type": "string"}}}),
+            ),
+            (
+                "docs",
+                "read_page",
+                "Read a documentation page",
+                json!({"type": "object", "properties": {"id": {"type": "string"}}}),
+            ),
+        ];
+
+        let mut guard = ToolLoopGuard::new(dir.path());
+        guard.mcp = mcp::McpRegistry::from_test_tools(&entries);
+        assert!(guard.mcp_catalog_prompt_section().is_some());
+
+        let before = guard.tool_schemas_for_mode(false, false);
+        let before_names: Vec<&str> = before
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["function"]["name"].as_str())
+            .collect();
+        assert!(before_names.contains(&mcp::DESCRIBE_MCP_TOOLS_NAME));
+        assert!(!before_names.contains(&"mcp__docs__search_docs"));
+
+        let call = ToolCall {
+            name: mcp::DESCRIBE_MCP_TOOLS_NAME.into(),
+            arguments: json!({"query": "search"}),
+        };
+        let raw_out = guard.execute(dir.path(), &call, false, &mut |_, _, _| {});
+        let parsed: Value = serde_json::from_str(&raw_out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["matched"], 1);
+
+        let after = guard.tool_schemas_for_mode(false, false);
+        let after_names: Vec<&str> = after
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["function"]["name"].as_str())
+            .collect();
+        assert!(after_names.contains(&"mcp__docs__search_docs"));
+        assert!(!after_names.contains(&"mcp__docs__read_page"));
+
+        // Hydrated schemas persist into the next turn's ToolLoopGuard for the same workspace.
+        let mut next_guard = ToolLoopGuard::new(dir.path());
+        next_guard.mcp = mcp::McpRegistry::from_test_tools(&entries);
+        let next_turn = next_guard.tool_schemas_for_mode(false, false);
+        let next_names: Vec<&str> = next_turn
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["function"]["name"].as_str())
+            .collect();
+        assert!(next_names.contains(&"mcp__docs__search_docs"));
+        mcp::clear_session_hydrated_tools(dir.path());
     }
 }
