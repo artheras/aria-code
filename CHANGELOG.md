@@ -4,6 +4,71 @@ All notable changes to Aria Code are documented here.
 
 ---
 
+## [0.172.0] — 2026-12-28
+
+- Per-action approvals, fail-closed .aria/policy.yaml change contracts, post-compaction session anchors, workspace hooks/MCP trust gate, turn receipts, destructive git guard, --worktree, and multi-provider reasoning controls.
+- Merge pull request #567 from artheras/feat/safety-approvals-contracts-receipts
+- chore(ci): allowlist synthetic receipt redaction test fixtures in gitleaks
+- feat(cli): add per-action approvals, change contracts, compaction anchor, trust gate, receipts, and worktree launch
+- Merge pull request #566 from artheras/feat/multi-provider-reasoning-controls
+- feat(policy): guide terminal replies to use readable Unicode/code formulas
+- feat(cli): extend reasoning controls to Anthropic and Gemini, add --reasoning-summary
+- Merge pull request #565 from artheras/feat/wire-reasoning-effort-cli
+- Merge pull request #564 from artheras/fix/cloud-loops-test-module-order
+- fix(cli): apply --reasoning-effort from stream, app and exec
+- fix(cli): move gemini compact test module to end of cloud_loops.rs
+- feat(markdown): render LaTeX formulas as terminal Unicode and dim code comments
+- feat(tui): surface compaction notices, offline finance hint, and extract ui_sections.rs
+- feat(compact): add safe auto-compaction to Gemini cloud agent loop
+- fix(chat): keep persisted native-* sessions routed on turn 2+
+- style(tui): add crisp hairline border, info steer badge, ctx tint, and remove double bullet
+- feat(tui): add Tab live steer, Up queued edit recall, and refresh demo-coding.gif
+- test(cloud): read full Content-Length body in Windows mock SSE server
+- feat(evals): add --suite trace-regression and --provider/--model flags to run_evals.py
+- feat(providers): enforce user-level config, wire CLI agent/ask, add custom endpoint test and docs
+- feat(providers): route custom model_providers through /model and native chat/agent turns
+- feat(providers): add custom model_providers config and native /status command
+- refactor(agent): extract cloud_loops.rs, test TurnBudget, add eval trace importer
+- chore(naming): finish aria CLI naming in active docs and proof labels
+- test(harness): verify cloud RepeatCallGuard has no orphan calls; update public docs to aria
+- feat(harness): wire RepeatCallGuard and TurnBudget into cloud agent loops
+- feat(eval): add export-trace command and finish aria CLI naming cleanup
+- Merge pull request #563 from artheras/refactor/remove-aria-native-alias
+- fix(runtime): locate _internal/aria beside frozen aria-code-worker
+- chore(buildtools): include ready/closed/stderr details on verificationSession timeout
+- fix(cli): include run, tool, exec, review, setup, update in has_native_subcommand
+- fix(cli): handle --version/--help natively when --python is passed
+- fix(buildtools,runtime): bundle aria binary and isolate runtime command test
+- fix(cli): extract has_native_subcommand for clippy and isolate frozen worker lookup
+- fix(cli): route native subcommands directly for aria binary and update test bin env
+- fix(runtime): recognize aria binary name alongside aria-native and aria-runtime
+- refactor(cli): remove aria-native alias binary and switch workflows/Docker to aria
+- Merge pull request #562 from artheras/refactor/rename-binary-to-aria
+- test(app_mode): drain mock HTTP request body to avoid Windows TCP RST
+- fix(ci): restore aria-native compat bin and update wheel test assertions
+- refactor(cli): rename primary Rust binary to aria (keep aria-native fallback)
+- fix(chat): prevent stuck turn ownership; wire harness guards and trace eval export
+- feat(harness): add lite tool profile, repeat-call guard, and turn budget
+- feat(tui): add ctx usage badge, error recovery hints, and clear warnings
+- docs(readme): update demo-coding.gif with optical monochrome TUI palette
+- style(tui): switch panels to optical monochrome palette and full-width selection
+- docs(readme): re-record demo-coding.gif with new minimal optical TUI and live Ollama
+- refactor(tui): extract chat/native_routes.rs from chat/mod.rs
+- refactor(tui): extract pure formatting helpers into chat/format.rs
+- refactor(tui): extract chat/keys.rs and chat/model_routing.rs from chat/mod.rs
+- feat(tui): cycle permission mode with Shift+Tab and sync status label
+- feat(tui): add user message tinted band, error placeholder, and warning badge
+- feat(tui): add collapsible thought summary and 3-line error folding
+- style(tui): remove 5-dot cross completely; keep clean dot header everywhere
+- style(tui): restore hairline horizontal rules on composer
+- style(tui): remove header box for minimal two-line Codex/Claude layout
+- style(tui): Codex-style tinted composer, split status bar, and hairline hint
+- feat(tui): add zero-dep Kitty/iTerm2 inline 2B optical mark encoder
+- feat(tui): match approved B rounded info card and collapse startup hint
+- style(tui): frameless optical dot emblem and calm muted status bar
+- docs: use fresh aria-code-mark SVG URLs to bypass GitHub CDN cache
+- …and 212 more commits
+
 ## [0.171.0] — 2026-12-07
 
 - Guides first-run cloud auth and keeps --local on Ollama; migrates undo/regen/fork plans to Rust and removes leftover Go oracles.
