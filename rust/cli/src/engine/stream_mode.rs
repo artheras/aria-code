@@ -30,6 +30,7 @@ pub struct StreamOptions {
     pub read_dirs: Vec<String>,
     pub write_dirs: Vec<String>,
     pub approval: Option<String>,
+    pub max_retry_wait: Option<u64>,
     pub trust_workspace_config: bool,
     pub worktree: Option<Option<String>>,
 }
@@ -50,6 +51,7 @@ pub fn parse_stream_args(
     let mut read_dirs = Vec::new();
     let mut write_dirs = Vec::new();
     let mut approval: Option<String> = None;
+    let mut max_retry_wait: Option<u64> = None;
     let mut trust_workspace_config = false;
     let mut worktree: Option<Option<String>> = None;
 
@@ -85,6 +87,10 @@ pub fn parse_stream_args(
                 let raw = next_val(flag, inline, &mut iter)?;
                 let mode = crate::engine::approval::ApprovalPolicyMode::parse_cli(&raw)?;
                 approval = Some(mode.as_str().to_string());
+            }
+            "--max-retry-wait" => {
+                let raw = next_val(flag, inline, &mut iter)?;
+                max_retry_wait = Some(crate::engine::rate_limit::parse_max_retry_wait(&raw)?);
             }
             "--worktree" => {
                 if let Some(v) = inline {
@@ -150,6 +156,7 @@ pub fn parse_stream_args(
         read_dirs,
         write_dirs,
         approval,
+        max_retry_wait,
         trust_workspace_config,
         worktree,
     })
@@ -312,8 +319,15 @@ pub fn run_stream_with_writer<W: Write>(
         false,
         workspace,
     )?;
+    let (max_retry_wait_secs, max_retry_wait_source) =
+        crate::engine::rate_limit::resolve_max_retry_wait(opts.max_retry_wait)?;
     // P1-3: Always emit effective approval policy & source as the first JSONL event.
-    emit_event(out, &eff_policy.to_jsonl_event())?;
+    let mut policy_evt = eff_policy.to_jsonl_event();
+    if let Some(obj) = policy_evt.as_object_mut() {
+        obj.insert("max_retry_wait_secs".into(), json!(max_retry_wait_secs));
+        obj.insert("max_retry_wait_source".into(), json!(max_retry_wait_source));
+    }
+    emit_event(out, &policy_evt)?;
 
     // P1-1: Report any untrusted workspace hooks/MCP configs skipped in headless mode.
     if !opts.trust_workspace_config {
@@ -398,29 +412,45 @@ pub fn run_stream_with_writer<W: Write>(
     cloud::apply_cli_reasoning_summary(opts.reasoning_summary.as_deref());
 
     let answer_res =
-        crate::engine::trust::with_trust_workspace_config(opts.trust_workspace_config, || {
-            crate::engine::approval::with_approval_scope(headless_approval_ctx, || {
-                agent::with_allowed_tools_scope(&opts.allow_tools, || {
-                    if !opts.local {
-                        if let Some(cloud_provider) = cloud::CloudProvider::from_id(&provider_id) {
-                            let api_key = cloud_provider.resolve_api_key().ok_or_else(|| {
-                                format!(
-                                    "Missing API key for {} ({})",
-                                    cloud_provider.display_name(),
-                                    cloud_provider.api_key_env().join(" or ")
+        crate::engine::rate_limit::with_max_retry_wait_scope(Some(max_retry_wait_secs), || {
+            crate::engine::trust::with_trust_workspace_config(opts.trust_workspace_config, || {
+                crate::engine::approval::with_approval_scope(headless_approval_ctx, || {
+                    agent::with_allowed_tools_scope(&opts.allow_tools, || {
+                        if !opts.local {
+                            if let Some(cloud_provider) =
+                                cloud::CloudProvider::from_id(&provider_id)
+                            {
+                                let api_key =
+                                    cloud_provider.resolve_api_key().ok_or_else(|| {
+                                        format!(
+                                            "Missing API key for {} ({})",
+                                            cloud_provider.display_name(),
+                                            cloud_provider.api_key_env().join(" or ")
+                                        )
+                                    })?;
+                                agent::run_cloud_agent(
+                                    cloud_provider,
+                                    &api_key,
+                                    &model,
+                                    workspace,
+                                    &opts.prompt,
+                                    opts.allow_write,
+                                    8,
+                                    Duration::from_secs(120),
+                                    log_tool,
                                 )
-                            })?;
-                            agent::run_cloud_agent(
-                                cloud_provider,
-                                &api_key,
-                                &model,
-                                workspace,
-                                &opts.prompt,
-                                opts.allow_write,
-                                8,
-                                Duration::from_secs(120),
-                                log_tool,
-                            )
+                            } else {
+                                agent::run_native_agent(
+                                    &resolved_url,
+                                    &model,
+                                    workspace,
+                                    &opts.prompt,
+                                    opts.allow_write,
+                                    8,
+                                    Duration::from_secs(120),
+                                    log_tool,
+                                )
+                            }
                         } else {
                             agent::run_native_agent(
                                 &resolved_url,
@@ -433,18 +463,7 @@ pub fn run_stream_with_writer<W: Write>(
                                 log_tool,
                             )
                         }
-                    } else {
-                        agent::run_native_agent(
-                            &resolved_url,
-                            &model,
-                            workspace,
-                            &opts.prompt,
-                            opts.allow_write,
-                            8,
-                            Duration::from_secs(120),
-                            log_tool,
-                        )
-                    }
+                    })
                 })
             })
         });
@@ -487,6 +506,89 @@ pub fn run_stream_with_writer<W: Write>(
             Ok(if succeeded { 0 } else { 1 })
         }
         Err(err) => {
+            if let Some(abort) = crate::engine::rate_limit::take_last_abort() {
+                let handoff_input = json!({
+                    "handoff_id": "rate-limit-checkpoint",
+                    "platform": "aria-exec",
+                    "goal": opts.prompt,
+                    "decisions": [
+                        format!(
+                            "Aborted on HTTP {} from {} ({}) because Retry-After ({}s) exceeded --max-retry-wait ({}s)",
+                            abort.status_code,
+                            abort.provider,
+                            abort.model,
+                            abort.retry_after_secs,
+                            abort.max_retry_wait_secs
+                        )
+                    ],
+                    "next_steps": [
+                        "Resume later with: aria handoff load",
+                        r#"Or switch explicitly to local Ollama: aria exec --local --model <ollama-model> "<prompt>""#,
+                        r#"Or switch explicitly to another model: aria exec --model <provider/model> "<prompt>""#
+                    ],
+                });
+                let checkpoint_path =
+                    crate::engine::compact::save_context_handoff(workspace, &handoff_input)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("latest_path")
+                                .or_else(|| v.get("path"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .unwrap_or_else(|| {
+                            workspace
+                                .join(".aria")
+                                .join("handoffs")
+                                .join("latest.json")
+                                .display()
+                                .to_string()
+                        });
+                let message = abort.format_message(Some(&checkpoint_path));
+                let fallback_options = vec![
+                    "Resume later after inspecting saved state: aria handoff load".to_owned(),
+                    r#"Switch explicitly to local Ollama: aria exec --local --model <ollama-model> "<prompt>""#.to_owned(),
+                    r#"Switch explicitly to another model: aria exec --model <provider/model> "<prompt>""#.to_owned(),
+                ];
+                eprintln!("[aria rate-limit] {message}");
+                emit_event(
+                    w,
+                    &json!({
+                        "protocol": 1,
+                        "type": "rate_limit.aborted",
+                        "provider": abort.provider,
+                        "model": abort.model,
+                        "status_code": abort.status_code,
+                        "retry_after_secs": abort.retry_after_secs,
+                        "max_retry_wait_secs": abort.max_retry_wait_secs,
+                        "checkpoint_path": checkpoint_path,
+                        "fallback_options": fallback_options,
+                        "message": message,
+                    }),
+                )?;
+                emit_event(
+                    w,
+                    &json!({
+                        "protocol": 1,
+                        "type": "turn.completed",
+                        "turn_id": "turn-1",
+                        "status": "failed",
+                        "success": false,
+                        "reason": "rate_limit_exceeded",
+                        "exit_code": crate::engine::rate_limit::RATE_LIMIT_EXIT_CODE,
+                        "checkpoint_path": checkpoint_path,
+                        "error": message,
+                    }),
+                )?;
+                emit_event(
+                    w,
+                    &json!({
+                        "protocol": 1,
+                        "type": "session.closed"
+                    }),
+                )?;
+                return Ok(crate::engine::rate_limit::RATE_LIMIT_EXIT_CODE);
+            }
             emit_event(
                 w,
                 &json!({
@@ -867,6 +969,24 @@ mod tests {
             OsString::from("--format=jsonl"),
             OsString::from("--prompt=hi"),
             OsString::from("--approval=auto"),
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn parse_stream_args_supports_max_retry_wait_and_rejects_invalid_values() {
+        let parsed = parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--max-retry-wait=45"),
+            OsString::from("--prompt=Check status"),
+        ])
+        .unwrap();
+        assert_eq!(parsed.max_retry_wait, Some(45));
+
+        assert!(parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--max-retry-wait=not-a-number"),
+            OsString::from("--prompt=Check status"),
         ])
         .is_err());
     }

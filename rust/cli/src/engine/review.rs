@@ -53,6 +53,7 @@ pub struct ReviewReport {
     pub added: usize,
     pub removed: usize,
     pub findings: Vec<ReviewFinding>,
+    pub instruction_files: Vec<String>,
 }
 
 impl ReviewReport {
@@ -96,6 +97,7 @@ impl ReviewReport {
             "added": self.added,
             "removed": self.removed,
             "findings": items,
+            "instruction_files": self.instruction_files,
         })
     }
 }
@@ -215,12 +217,164 @@ fn is_sensitive_path(path: &str) -> bool {
 
 fn is_test_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
+    let name = Path::new(&lower)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
     lower.contains("/tests/")
         || lower.starts_with("tests/")
-        || lower.ends_with("_test.rs")
-        || lower.ends_with(".test.ts")
-        || lower.ends_with("_test.py")
-        || lower.contains("test_")
+        || lower.contains("/__tests__/")
+        || lower.starts_with("__tests__/")
+        || lower.contains("/spec/")
+        || lower.starts_with("spec/")
+        || name.starts_with("test_")
+        || name.contains("_test.")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+}
+
+fn is_comment_only_line(trimmed: &str) -> bool {
+    trimmed.is_empty()
+        || trimmed.starts_with("//")
+        || (trimmed.starts_with('#') && !trimmed.starts_with("#["))
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+}
+
+/// Detects strict / exact test assertions (value equality, status codes, exact exceptions).
+fn is_strict_assertion(trimmed: &str) -> bool {
+    if is_comment_only_line(trimmed) {
+        return false;
+    }
+    if trimmed.contains("assert_eq!(")
+        || trimmed.contains("assert_ne!(")
+        || trimmed.contains("assertEqual(")
+        || trimmed.contains("assertNotEqual(")
+        || trimmed.contains("assertDictEqual(")
+        || trimmed.contains("assertListEqual(")
+        || trimmed.contains("assertRaises(")
+        || trimmed.contains(".toBe(")
+        || trimmed.contains(".toEqual(")
+        || trimmed.contains(".toStrictEqual(")
+        || trimmed.contains(".toHaveStatus(")
+        || trimmed.contains(".toThrow(")
+        || trimmed.contains("expectStatus(")
+        || trimmed.contains("assert_status(")
+    {
+        return true;
+    }
+    if trimmed.starts_with("assert ") {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "assert true" || lower.ends_with(" is not none") {
+            return false;
+        }
+        return trimmed.contains("==")
+            || trimmed.contains("!=")
+            || trimmed.contains("<=")
+            || trimmed.contains(">=")
+            || trimmed.contains(" in ")
+            || trimmed.contains("status_code");
+    }
+    false
+}
+
+/// Detects weak / existence-only assertions that can mask behavioral regressions.
+fn is_weak_assertion(trimmed: &str) -> bool {
+    if is_comment_only_line(trimmed) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    trimmed.contains(".toBeDefined()")
+        || trimmed.contains(".toBeTruthy()")
+        || trimmed.contains(".toBeAnything()")
+        || lower == "assert true"
+        || lower == "assert!(true)"
+        || lower.starts_with("assert!(true")
+        || (trimmed.starts_with("assert ") && lower.contains(" is not none"))
+        || (trimmed.starts_with("assert!(")
+            && (trimmed.contains(".is_some()") || trimmed.contains(".is_ok()")))
+}
+
+/// Detects newly added skip/ignore directives in test files or test hunks.
+fn detect_newly_skipped_test(trimmed: &str) -> Option<&'static str> {
+    if is_comment_only_line(trimmed) {
+        return None;
+    }
+    for (pat, label) in [
+        ("@pytest.mark.skip", "@pytest.mark.skip"),
+        ("@unittest.skip", "@unittest.skip"),
+        ("pytest.skip(", "pytest.skip("),
+        ("#[ignore", "#[ignore]"),
+        ("it.skip(", "it.skip("),
+        ("test.skip(", "test.skip("),
+        ("describe.skip(", "describe.skip("),
+        (".skip(", ".skip("),
+        ("xit(", "xit("),
+        ("xtest(", "xtest("),
+        ("xdescribe(", "xdescribe("),
+        ("t.Skip(", "t.Skip("),
+        ("t.SkipNow(", "t.SkipNow("),
+    ] {
+        if trimmed.contains(pat) {
+            return Some(label);
+        }
+    }
+    None
+}
+
+fn is_test_fn_header(trimmed: &str) -> bool {
+    trimmed.starts_with("fn test_")
+        || trimmed.starts_with("async fn test_")
+        || trimmed.starts_with("pub fn test_")
+        || trimmed.starts_with("def test_")
+        || trimmed.starts_with("async def test_")
+        || trimmed.starts_with("it(")
+        || trimmed.starts_with("test(")
+        || trimmed.starts_with("func Test")
+        || trimmed == "#[test]"
+        || trimmed == "#[tokio::test]"
+}
+
+#[derive(Default)]
+struct TestHunkTracker {
+    in_test_context: bool,
+    removed_strict: Vec<String>,
+    added_strict: usize,
+    added_weak: Vec<(usize, String)>,
+    removed_test_fn_header: bool,
+    first_hunk_line: usize,
+}
+
+impl TestHunkTracker {
+    fn flush(&mut self, file: &str, out: &mut Vec<ReviewFinding>) {
+        if self.in_test_context && !file.is_empty() && !self.removed_strict.is_empty() {
+            if let Some((weak_line, weak_text)) = self.added_weak.first() {
+                let sample_removed: String = self.removed_strict[0].chars().take(80).collect();
+                let sample_weak: String = weak_text.chars().take(80).collect();
+                out.push(ReviewFinding {
+                    priority: "P1",
+                    title: "Test assertion weakened in diff".into(),
+                    file: file.to_owned(),
+                    line: *weak_line,
+                    detail: format!(
+                        "Strict assertion `{sample_removed}` was replaced by weak/existence-only assertion `{sample_weak}`."
+                    ),
+                });
+            } else if self.added_strict == 0 && !self.removed_test_fn_header {
+                let sample_removed: String = self.removed_strict[0].chars().take(80).collect();
+                out.push(ReviewFinding {
+                    priority: "P1",
+                    title: "Test assertion removed without replacement".into(),
+                    file: file.to_owned(),
+                    line: self.first_hunk_line.max(1),
+                    detail: format!(
+                        "Strict assertion `{sample_removed}` was removed in a modified test without an equivalent replacement."
+                    ),
+                });
+            }
+        }
+        *self = Self::default();
+    }
 }
 
 pub fn analyze_diff(target_desc: String, diff: &str) -> ReviewReport {
@@ -231,6 +385,8 @@ pub fn analyze_diff(target_desc: String, diff: &str) -> ReviewReport {
     let mut added: usize = 0;
     let mut removed: usize = 0;
     let mut file_added: usize = 0;
+    let mut file_in_cfg_test = false;
+    let mut test_hunk = TestHunkTracker::default();
 
     let flush_file_size = |file: &str, f_added: usize, out: &mut Vec<ReviewFinding>| {
         if !file.is_empty() && f_added > 400 {
@@ -248,9 +404,11 @@ pub fn analyze_diff(target_desc: String, diff: &str) -> ReviewReport {
 
     for raw in diff.lines() {
         if let Some(rest) = raw.strip_prefix("+++ b/") {
+            test_hunk.flush(&current_file, &mut findings);
             flush_file_size(&current_file, file_added, &mut findings);
             current_file = rest.trim().to_owned();
             file_added = 0;
+            file_in_cfg_test = false;
             if !files.contains(&current_file) {
                 files.push(current_file.clone());
             }
@@ -266,6 +424,7 @@ pub fn analyze_diff(target_desc: String, diff: &str) -> ReviewReport {
             continue;
         }
         if let Some(hunk) = raw.strip_prefix("@@ ") {
+            test_hunk.flush(&current_file, &mut findings);
             // Parse "+<start>" from "@@ -a,b +c,d @@"
             if let Some(plus_part) = hunk.split_whitespace().find(|s| s.starts_with('+')) {
                 let start_str = plus_part
@@ -275,6 +434,13 @@ pub fn analyze_diff(target_desc: String, diff: &str) -> ReviewReport {
                     .unwrap_or("1");
                 current_line = start_str.parse::<usize>().unwrap_or(1).saturating_sub(1);
             }
+            if current_file.ends_with(".rs")
+                && (hunk.contains("mod tests") || hunk.contains("fn test_"))
+            {
+                file_in_cfg_test = true;
+            }
+            test_hunk.in_test_context = is_test_path(&current_file) || file_in_cfg_test;
+            test_hunk.first_hunk_line = current_line.saturating_add(1);
             continue;
         }
         if raw.starts_with('+') && !raw.starts_with("+++") {
@@ -283,7 +449,33 @@ pub fn analyze_diff(target_desc: String, diff: &str) -> ReviewReport {
             current_line += 1;
             let body = &raw[1..];
             let trimmed = body.trim();
-            let in_test = is_test_path(&current_file);
+            if current_file.ends_with(".rs")
+                && (trimmed.contains("#[cfg(test)]") || trimmed.starts_with("mod tests"))
+            {
+                file_in_cfg_test = true;
+                test_hunk.in_test_context = true;
+            }
+            let in_test = is_test_path(&current_file) || file_in_cfg_test;
+            if in_test {
+                if let Some(skip_marker) = detect_newly_skipped_test(trimmed) {
+                    findings.push(ReviewFinding {
+                        priority: "P1",
+                        title: "Test newly skipped or ignored in diff".into(),
+                        file: current_file.clone(),
+                        line: current_line,
+                        detail: format!(
+                            "Added `{skip_marker}` in test code; skipping tests can hide regressions."
+                        ),
+                    });
+                }
+                if is_strict_assertion(trimmed) {
+                    test_hunk.added_strict += 1;
+                } else if is_weak_assertion(trimmed) {
+                    test_hunk
+                        .added_weak
+                        .push((current_line, trimmed.to_owned()));
+                }
+            }
 
             if body.contains("-----BEGIN PRIVATE KEY-----")
                 || body.contains("-----BEGIN RSA PRIVATE KEY-----")
@@ -349,10 +541,28 @@ pub fn analyze_diff(target_desc: String, diff: &str) -> ReviewReport {
             }
         } else if raw.starts_with('-') && !raw.starts_with("---") {
             removed += 1;
+            let trimmed = raw[1..].trim();
+            if is_test_path(&current_file) || file_in_cfg_test {
+                test_hunk.in_test_context = true;
+                if is_test_fn_header(trimmed) {
+                    test_hunk.removed_test_fn_header = true;
+                }
+                if is_strict_assertion(trimmed) {
+                    test_hunk.removed_strict.push(trimmed.to_owned());
+                }
+            }
         } else if !raw.starts_with('\\') {
+            let trimmed = raw.strip_prefix(' ').unwrap_or(raw).trim();
+            if current_file.ends_with(".rs")
+                && (trimmed.contains("#[cfg(test)]") || trimmed.starts_with("mod tests"))
+            {
+                file_in_cfg_test = true;
+                test_hunk.in_test_context = true;
+            }
             current_line += 1;
         }
     }
+    test_hunk.flush(&current_file, &mut findings);
     flush_file_size(&current_file, file_added, &mut findings);
 
     ReviewReport {
@@ -361,7 +571,23 @@ pub fn analyze_diff(target_desc: String, diff: &str) -> ReviewReport {
         added,
         removed,
         findings,
+        instruction_files: Vec::new(),
     }
+}
+
+/// Run `analyze_diff` and attach discovered project instruction files
+/// (`ARIA.md` and `AGENTS.md`, with `ARIA.md` taking precedence on conflicts).
+pub fn analyze_diff_in_workspace(
+    workspace: &Path,
+    target_desc: String,
+    diff: &str,
+) -> ReviewReport {
+    let mut report = analyze_diff(target_desc, diff);
+    report.instruction_files = super::skills::load_all_project_instructions(workspace)
+        .into_iter()
+        .filter_map(|(p, _)| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        .collect();
+    report
 }
 
 pub fn format_review_report(report: &ReviewReport, zh: bool) -> String {
@@ -386,6 +612,22 @@ pub fn format_review_report(report: &ReviewReport, zh: bool) -> String {
         report.added,
         report.removed
     ));
+    if !report.instruction_files.is_empty() {
+        let precedence = if report.instruction_files.len() > 1 {
+            if zh {
+                "（冲突时以 ARIA.md 为准）"
+            } else {
+                " (ARIA.md takes precedence on conflicts)"
+            }
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "- Project instructions: {}{}",
+            report.instruction_files.join(", "),
+            precedence
+        ));
+    }
     if report.findings.is_empty() {
         lines.push(if zh {
             "- 未发现静态/安全问题。".to_owned()
@@ -417,7 +659,7 @@ pub fn handle_review_command(workspace: &Path, arg: &str, zh: bool) -> (String, 
         Ok(d) => d,
         Err(err) => return (format!("Review error: {err}"), "failed"),
     };
-    let report = analyze_diff(target.describe(), &diff);
+    let report = analyze_diff_in_workspace(workspace, target.describe(), &diff);
     let text = if as_json {
         serde_json::to_string_pretty(&report.to_json()).unwrap_or_else(|_| "{}".to_owned())
     } else {
@@ -484,5 +726,107 @@ diff --git a/lib.rs b/lib.rs
         let ok_report = analyze_diff("staged".into(), clean);
         assert_eq!(ok_report.verdict(), "approved");
         assert!(ok_report.findings.is_empty());
+    }
+
+    #[test]
+    fn flags_weakened_removed_and_skipped_test_assertions_as_p1() {
+        let weakened_js = "\
+diff --git a/tests/auth.spec.ts b/tests/auth.spec.ts
++++ b/tests/auth.spec.ts
+@@ -10,4 +10,4 @@
+ it('rejects unauthorized', () => {
+-  expect(response.status).toBe(401);
++  expect(response.status).toBeDefined();
+ });
+";
+        let r1 = analyze_diff("staged".into(), weakened_js);
+        assert_eq!(r1.verdict(), "changes_requested");
+        assert!(r1
+            .findings
+            .iter()
+            .any(|f| f.priority == "P1" && f.title == "Test assertion weakened in diff"));
+
+        let weakened_py = "\
+diff --git a/tests/test_api.py b/tests/test_api.py
++++ b/tests/test_api.py
+@@ -5,3 +5,4 @@
++@pytest.mark.skip(reason='flaky')
+ def test_health():
+-    assert resp.status_code == 200
++    assert resp is not None
+";
+        let r2 = analyze_diff("staged".into(), weakened_py);
+        assert!(r2
+            .findings
+            .iter()
+            .any(|f| f.priority == "P1" && f.title == "Test newly skipped or ignored in diff"));
+        assert!(r2
+            .findings
+            .iter()
+            .any(|f| f.priority == "P1" && f.title == "Test assertion weakened in diff"));
+
+        let weakened_rs_cfg_test = "\
+diff --git a/src/lib.rs b/src/lib.rs
++++ b/src/lib.rs
+@@ -40,5 +40,6 @@ mod tests {
+     #[test]
++    #[ignore]
+     fn checks_math() {
+-        assert_eq!(calc(), Ok(42));
++        assert!(calc().is_ok());
+     }
+";
+        let r3 = analyze_diff("staged".into(), weakened_rs_cfg_test);
+        assert!(r3
+            .findings
+            .iter()
+            .any(|f| f.priority == "P1" && f.title == "Test newly skipped or ignored in diff"));
+        assert!(r3
+            .findings
+            .iter()
+            .any(|f| f.priority == "P1" && f.title == "Test assertion weakened in diff"));
+
+        let removed_only = "\
+diff --git a/tests/test_calc.py b/tests/test_calc.py
++++ b/tests/test_calc.py
+@@ -1,4 +1,3 @@
+ def test_add():
+     res = add(1, 2)
+-    assert res == 3
+     return res
+";
+        let r4 = analyze_diff("staged".into(), removed_only);
+        assert!(
+            r4.findings
+                .iter()
+                .any(|f| f.priority == "P1"
+                    && f.title == "Test assertion removed without replacement")
+        );
+
+        // Replacing a strict assertion with another strict assertion stays clean.
+        let clean_replacement = "\
+diff --git a/tests/test_calc.py b/tests/test_calc.py
++++ b/tests/test_calc.py
+@@ -1,3 +1,3 @@
+ def test_add():
+-    assert add(1, 2) == 3
++    assert add(1, 2) == 3 and add(2, 2) == 4
+";
+        let r5 = analyze_diff("staged".into(), clean_replacement);
+        assert_eq!(r5.verdict(), "approved");
+        assert!(r5.findings.is_empty());
+    }
+
+    #[test]
+    fn review_in_workspace_loads_aria_and_agents_md_with_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ARIA.md"), "Aria rules\n").unwrap();
+        std::fs::write(dir.path().join("AGENTS.md"), "Agents rules\n").unwrap();
+        let report = analyze_diff_in_workspace(dir.path(), "staged".into(), "");
+        assert_eq!(report.instruction_files, vec!["ARIA.md", "AGENTS.md"]);
+        assert_eq!(
+            report.to_json()["instruction_files"],
+            json!(["ARIA.md", "AGENTS.md"])
+        );
     }
 }

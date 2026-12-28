@@ -28,20 +28,33 @@ impl SandboxMode {
     }
 }
 
-/// Generate a macOS Seatbelt (SBPL) profile that restricts writes to `workspace` (and `/tmp`).
+/// Generate a macOS Seatbelt (SBPL) profile that restricts writes to `workspace` (and `/tmp`)
+/// and hides local credential paths (`~/.ssh`, `~/.aws`, etc.) unless allowlisted in `.aria/settings.json`.
 #[allow(dead_code)]
 pub fn build_macos_seatbelt_profile(workspace: &Path, mode: SandboxMode) -> String {
     let ws = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.to_path_buf());
     let ws_str = ws.to_string_lossy().replace('"', "\\\"");
+    let policy = super::permissions::PermissionPolicy::load(workspace);
+    let mut cred_denies = String::new();
+    if mode != SandboxMode::Off {
+        for p in policy.hidden_credential_paths_for_sandbox() {
+            let escaped = p.to_string_lossy().replace('"', "\\\"");
+            cred_denies.push_str(&format!(
+                "(deny file-read* (subpath \"{escaped}\"))\n(deny file-read* (literal \"{escaped}\"))\n"
+            ));
+        }
+    }
     match mode {
         SandboxMode::Off => "(version 1)\n(allow default)\n".to_owned(),
-        SandboxMode::ReadOnly => "(version 1)\n\
+        SandboxMode::ReadOnly => format!(
+            "(version 1)\n\
 (allow default)\n\
 (deny file-write*)\n\
-(allow file-write* (subpath \"/dev/null\"))\n"
-            .to_owned(),
+(allow file-write* (subpath \"/dev/null\"))\n\
+{cred_denies}"
+        ),
         SandboxMode::WorkspaceWrite => format!(
             "(version 1)\n\
 (allow default)\n\
@@ -50,7 +63,8 @@ pub fn build_macos_seatbelt_profile(workspace: &Path, mode: SandboxMode) -> Stri
   (subpath \"{ws_str}\")\n\
   (subpath \"/tmp\")\n\
   (subpath \"/private/tmp\")\n\
-  (subpath \"/dev/null\"))\n"
+  (subpath \"/dev/null\"))\n\
+{cred_denies}"
         ),
     }
 }
@@ -84,6 +98,14 @@ pub fn build_sandboxed_shell_command(
                 cmd.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
                 if mode == SandboxMode::WorkspaceWrite {
                     cmd.args(["--bind", &ws_str, &ws_str]);
+                }
+                let policy = super::permissions::PermissionPolicy::load(workspace);
+                for cred in policy.hidden_credential_paths_for_sandbox() {
+                    if cred.is_dir() {
+                        cmd.args(["--tmpfs", &cred.to_string_lossy()]);
+                    } else if cred.is_file() {
+                        cmd.args(["--ro-bind", "/dev/null", &cred.to_string_lossy()]);
+                    }
                 }
                 cmd.args(["--chdir", &ws_str, "/bin/sh", "-c", command]);
                 return cmd;
@@ -182,5 +204,27 @@ mod tests {
 
         let outside = PathBuf::from("/etc/passwd");
         assert!(ensure_within_workspace(tmp.path(), &outside).is_err());
+    }
+
+    #[test]
+    fn seatbelt_profile_hides_credentials_unless_allowlisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = build_macos_seatbelt_profile(dir.path(), SandboxMode::WorkspaceWrite);
+        if crate::engine::permissions::user_home_dir().is_some() {
+            assert!(profile.contains(".ssh"));
+            assert!(profile.contains(".aws"));
+        }
+
+        std::fs::create_dir_all(dir.path().join(".aria")).unwrap();
+        std::fs::write(
+            dir.path().join(".aria").join("settings.json"),
+            r#"{"permissions":{"allowCredentialPaths":[".ssh"]}}"#,
+        )
+        .unwrap();
+        let profile2 = build_macos_seatbelt_profile(dir.path(), SandboxMode::WorkspaceWrite);
+        assert!(!profile2.contains("/.ssh\""));
+        if crate::engine::permissions::user_home_dir().is_some() {
+            assert!(profile2.contains(".aws"));
+        }
     }
 }

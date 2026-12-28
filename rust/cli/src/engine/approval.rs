@@ -296,6 +296,27 @@ pub fn tool_approval_specifier(tool: &str, args: &Value) -> String {
             .unwrap_or("")
             .trim()
             .to_owned(),
+        _ if tool.starts_with("mcp__") || tool.starts_with("mcp:") => {
+            if let Some(obj) = args.as_object() {
+                let mut pairs: Vec<String> = obj
+                    .iter()
+                    .filter_map(|(k, v)| match v {
+                        Value::String(s) => {
+                            let clipped: String = s.trim().chars().take(80).collect();
+                            Some(format!("{k}={clipped}"))
+                        }
+                        Value::Number(n) => Some(format!("{k}={n}")),
+                        Value::Bool(b) => Some(format!("{k}={b}")),
+                        _ => None,
+                    })
+                    .collect();
+                pairs.sort();
+                if !pairs.is_empty() {
+                    return format!("{tool}({})", pairs.join(", "));
+                }
+            }
+            tool.to_owned()
+        }
         _ => args
             .get("path")
             .or_else(|| args.get("command"))

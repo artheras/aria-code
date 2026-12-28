@@ -345,21 +345,49 @@ pub fn load_skill_content(workspace: &Path, name: &str) -> Result<(SkillInfo, St
     Err(format!("Skill `{target}` not found"))
 }
 
-/// Load `<workspace>/ARIA.md`, `AGENTS.md`, or `CLAUDE.md` if present.
-#[allow(dead_code)]
-pub fn load_project_instructions(workspace: &Path) -> Option<(PathBuf, String)> {
-    for fname in ["ARIA.md", "AGENTS.md", "CLAUDE.md"] {
+/// Load project instructions from `<workspace>/ARIA.md` and `<workspace>/AGENTS.md`
+/// in precedence order (`ARIA.md` takes precedence over `AGENTS.md` on conflicts).
+/// Symlinks pointing to the same canonical file are deduplicated so instructions are never loaded twice.
+/// Falls back to `CLAUDE.md` only if neither `ARIA.md` nor `AGENTS.md` is present.
+pub fn load_all_project_instructions(workspace: &Path) -> Vec<(PathBuf, String)> {
+    let mut loaded: Vec<(PathBuf, String)> = Vec::new();
+    let mut seen_canonical: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+
+    for fname in ["ARIA.md", "AGENTS.md"] {
         let p = workspace.join(fname);
+        if !p.is_file() {
+            continue;
+        }
+        let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+        if !seen_canonical.insert(canon) {
+            continue;
+        }
+        if let Ok(raw) = fs::read_to_string(&p) {
+            let text: String = raw.chars().take(8000).collect();
+            if !text.trim().is_empty() {
+                loaded.push((p, text));
+            }
+        }
+    }
+
+    if loaded.is_empty() {
+        let p = workspace.join("CLAUDE.md");
         if p.is_file() {
             if let Ok(raw) = fs::read_to_string(&p) {
                 let text: String = raw.chars().take(8000).collect();
                 if !text.trim().is_empty() {
-                    return Some((p, text));
+                    loaded.push((p, text));
                 }
             }
         }
     }
-    None
+    loaded
+}
+
+/// Load the highest-precedence project instruction file (`ARIA.md`, `AGENTS.md`, or `CLAUDE.md`).
+#[allow(dead_code)]
+pub fn load_project_instructions(workspace: &Path) -> Option<(PathBuf, String)> {
+    load_all_project_instructions(workspace).into_iter().next()
 }
 
 /// Generate a concise `ARIA.md` for `workspace` unless it exists and `force` is false.
@@ -593,5 +621,32 @@ mod tests {
         )
         .unwrap();
         assert!(!read_skill_policy(&skill_md).read_only);
+    }
+
+    #[test]
+    fn loads_aria_and_agents_md_in_precedence_order_and_deduplicates_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("ARIA.md"), "Primary ARIA instructions\n").unwrap();
+        fs::write(
+            tmp.path().join("AGENTS.md"),
+            "Secondary AGENTS instructions\n",
+        )
+        .unwrap();
+
+        let all = load_all_project_instructions(tmp.path());
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].0.file_name().unwrap(), "ARIA.md");
+        assert_eq!(all[1].0.file_name().unwrap(), "AGENTS.md");
+
+        #[cfg(unix)]
+        {
+            let sym_dir = tempfile::tempdir().unwrap();
+            let aria_path = sym_dir.path().join("ARIA.md");
+            fs::write(&aria_path, "Shared instructions\n").unwrap();
+            std::os::unix::fs::symlink(&aria_path, sym_dir.path().join("AGENTS.md")).unwrap();
+            let deduped = load_all_project_instructions(sym_dir.path());
+            assert_eq!(deduped.len(), 1);
+            assert_eq!(deduped[0].0.file_name().unwrap(), "ARIA.md");
+        }
     }
 }

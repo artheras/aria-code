@@ -34,3 +34,15 @@ The native Rust CLI (`aria`) enforces layered controls below the prompt:
 
 7. **Isolated worktree sessions (`--worktree [name]`).**
    - `aria --worktree [name]`, `aria chat --worktree [name]`, and `aria exec --worktree [name] "prompt"` create or reuse `.aria/worktrees/<name>` on branch `aria-wt/<name>`, run directly inside it, and print the worktree path and branch at exit.
+
+8. **Bounded headless 429 rate-limit waits (`--max-retry-wait <sec>`).**
+   - Headless runs (`aria exec`, `aria stream`) cap HTTP 429 `Retry-After` waits to `--max-retry-wait` (or `ARIA_MAX_RETRY_WAIT`, default `300` seconds) so unattended jobs never hang for hours.
+   - When an upstream `Retry-After` exceeds the cap, Aria aborts cleanly with exit code `75`, emits a structured `rate_limit.aborted` JSONL event, persists a resumable checkpoint to `.aria/handoffs/latest.json`, and prints explicit fallback commands (`--local --model <ollama-model>` or `--model <provider/model>`) without ever silently switching models.
+
+9. **MCP argument-level rules and default local credential hiding.**
+   - `.aria/settings.json` `deny`, `ask`, and `allow` rules support argument-level matching for MCP tool calls in both `mcp:server:tool(key=pattern)` and `mcp__server__tool(key=pattern)` syntax (as well as structured `{"tool": "...", "args": {"key": "pattern"}}` entries), with `~/` and `$HOME/` path normalization. Blocked or prompted MCP calls are recorded in turn receipts.
+   - Common local credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.azure`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`) are hidden and blocked by default across file tools, MCP path arguments, and OS sandboxes (`bwrap` tmpfs/devnull overlays on Linux, Seatbelt `file-read*` denies on macOS) unless explicitly allowlisted via `permissions.allowCredentialPaths` or a matching `allow` rule in `.aria/settings.json`.
+
+10. **Deterministic test-assertion weakening review rule and `AGENTS.md` support.**
+    - `/review` and `aria review` flag deleted or weakened test assertions (for example replacing `toBe(401)` with `toBeDefined()`, `assert resp.status_code == 200` with `assert resp is not None`, or adding `@pytest.mark.skip` / `#[ignore]` / `.skip(`) in the same diff as **P1** findings.
+    - Both the agent loop and `/review` / `aria review` automatically load `AGENTS.md` alongside `ARIA.md` (with `ARIA.md` taking precedence on conflicts, and symlinked duplicates loaded only once).
