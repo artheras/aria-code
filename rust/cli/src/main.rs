@@ -53,7 +53,9 @@ Usage:
   aria bridge [--workspace DIR] [--approve-tool TOOL]
   aria stream --format=jsonl --prompt=TEXT [--model M] [--provider P] [--local]
   aria app [--model M] [--provider P] [--local]
-  aria providers [--json]
+  aria providers [list] [--json]
+  aria providers add <id> --base-url URL [--protocol openai|anthropic|gemini|ollama] [--name NAME] [--api-key-env ENV] [--default-model MODEL]
+  aria providers remove <id>
   aria daemon [ARG...]
   aria backtest --input FILE.json
   aria contract < REQUEST.json
@@ -191,6 +193,97 @@ enum PackAction {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProvidersCmd {
+    List { json: bool },
+    Add(engine::cloud::CustomProviderConfig),
+    Remove(String),
+}
+
+fn parse_providers_args(args: &[String]) -> Result<ProvidersCmd, String> {
+    let usage = "Usage:\n  aria providers [list] [--json]\n  aria providers add <id> --base-url URL [--protocol openai|anthropic|gemini|ollama] [--name NAME] [--api-key-env ENV] [--default-model MODEL]\n  aria providers remove <id>";
+    match args.first().map(String::as_str) {
+        None => Ok(ProvidersCmd::List { json: false }),
+        Some("--json") if args.len() == 1 => Ok(ProvidersCmd::List { json: true }),
+        Some("list") => {
+            let mut json = false;
+            for arg in &args[1..] {
+                if arg == "--json" {
+                    json = true;
+                } else {
+                    return Err(usage.to_owned());
+                }
+            }
+            Ok(ProvidersCmd::List { json })
+        }
+        Some("add") => {
+            let Some(id) = args.get(1).filter(|s| !s.starts_with('-')) else {
+                return Err(usage.to_owned());
+            };
+            let mut base_url: Option<String> = None;
+            let mut protocol = "openai".to_owned();
+            let mut name: Option<String> = None;
+            let mut api_key_env: Option<String> = None;
+            let mut default_model: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--base-url" => {
+                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
+                        base_url = Some(val.clone());
+                        i += 2;
+                    }
+                    "--protocol" => {
+                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
+                        protocol = engine::cloud::validate_custom_provider_protocol(val)?;
+                        i += 2;
+                    }
+                    "--name" => {
+                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
+                        name = Some(val.clone());
+                        i += 2;
+                    }
+                    "--api-key-env" => {
+                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
+                        api_key_env = Some(engine::cloud::validate_env_var_name(val)?);
+                        i += 2;
+                    }
+                    "--default-model" => {
+                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
+                        default_model = Some(val.clone());
+                        i += 2;
+                    }
+                    "--api-key" => {
+                        return Err(
+                            "Refusing to store a literal API key in config.json; use --api-key-env ENV_NAME instead"
+                                .to_owned(),
+                        );
+                    }
+                    _ => return Err(usage.to_owned()),
+                }
+            }
+            let Some(base_url) = base_url else {
+                return Err(format!("Missing required --base-url.\n{usage}"));
+            };
+            Ok(ProvidersCmd::Add(engine::cloud::CustomProviderConfig {
+                id: id.trim().to_ascii_lowercase(),
+                name: name.unwrap_or_else(|| id.trim().to_owned()),
+                base_url,
+                protocol,
+                api_key_env,
+                default_model,
+            }))
+        }
+        Some("remove" | "rm") => {
+            if args.len() != 2 || args[1].trim().is_empty() {
+                return Err(usage.to_owned());
+            }
+            Ok(ProvidersCmd::Remove(args[1].trim().to_owned()))
+        }
+        _ => Err(usage.to_owned()),
+    }
+}
+
 #[derive(Debug)]
 enum Mode {
     Help,
@@ -298,7 +391,7 @@ enum Mode {
     },
     Stream(engine::stream_mode::StreamOptions),
     App(engine::app_mode::AppOptions),
-    Providers,
+    Providers(ProvidersCmd),
     Daemon(String),
     Backtest(PathBuf),
     Contract,
@@ -652,12 +745,14 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 break Mode::Contract;
             }
             Some("providers") => {
-                for arg in args {
-                    if arg.to_str() != Some("--json") {
-                        return Err("Usage: providers [--json]".into());
-                    }
-                }
-                break Mode::Providers;
+                let rest: Vec<String> = args
+                    .map(|a| {
+                        a.into_string()
+                            .map_err(|_| "providers arguments must be UTF-8".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let cmd = parse_providers_args(&rest)?;
+                break Mode::Providers(cmd);
             }
             Some("daemon") => {
                 let mut parts = Vec::new();
@@ -2314,31 +2409,94 @@ fn run(options: Options) -> Result<i32, String> {
                 true,
             )
         }
-        Mode::Providers => {
-            let rows: Vec<Value> = engine::provider_presets::PROVIDER_PRESETS
-                .iter()
-                .map(|p| {
-                    let key_set = p.env_key.is_empty()
-                        || env::var(p.env_key)
-                            .map(|v| !v.trim().is_empty())
-                            .unwrap_or(false);
-                    json!({
-                        "id": p.id,
-                        "name": p.name,
-                        "base_url": p.base_url,
-                        "model": p.model,
-                        "env_key": p.env_key,
-                        "key_set": key_set,
-                        "key_url": p.key_url,
+        Mode::Providers(cmd) => match cmd {
+            ProvidersCmd::List { json: _ } => {
+                let rows: Vec<Value> = engine::provider_presets::PROVIDER_PRESETS
+                    .iter()
+                    .map(|p| {
+                        let key_set = p.env_key.is_empty()
+                            || env::var(p.env_key)
+                                .map(|v| !v.trim().is_empty())
+                                .unwrap_or(false);
+                        json!({
+                            "id": p.id,
+                            "name": p.name,
+                            "base_url": p.base_url,
+                            "model": p.model,
+                            "env_key": p.env_key,
+                            "key_set": key_set,
+                            "key_url": p.key_url,
+                            "source": "preset",
+                        })
                     })
-                })
-                .collect();
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json!({ "providers": rows })).unwrap_or_default()
-            );
-            Ok(0)
-        }
+                    .collect();
+                let custom: Vec<Value> = engine::cloud::load_custom_providers(&options.workspace)
+                    .into_values()
+                    .map(|c| {
+                        let key_set = c.api_key_is_set().unwrap_or(true);
+                        json!({
+                            "id": c.id,
+                            "name": c.name,
+                            "base_url": c.base_url,
+                            "protocol": c.protocol,
+                            "api_key_env": c.api_key_env,
+                            "default_model": c.default_model,
+                            "key_set": key_set,
+                            "source": "custom",
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "providers": rows,
+                        "custom_providers": custom,
+                    }))
+                    .unwrap_or_default()
+                );
+                Ok(0)
+            }
+            ProvidersCmd::Add(cfg) => {
+                let path = state::root()?.join("config.json");
+                engine::cloud::save_custom_provider_to_file(&path, &cfg)?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "action": "add",
+                        "id": cfg.id.trim().to_ascii_lowercase(),
+                        "protocol": cfg.protocol,
+                        "base_url": cfg.base_url,
+                        "api_key_env": cfg.api_key_env,
+                        "default_model": cfg.default_model,
+                        "config": path.display().to_string(),
+                    }))
+                    .unwrap_or_default()
+                );
+                Ok(0)
+            }
+            ProvidersCmd::Remove(id) => {
+                let path = state::root()?.join("config.json");
+                let removed = engine::cloud::remove_custom_provider_from_file(&path, &id)?;
+                if !removed {
+                    return Err(format!(
+                        "Custom provider `{id}` not found in {}",
+                        path.display()
+                    ));
+                }
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "action": "remove",
+                        "id": id.trim().to_ascii_lowercase(),
+                        "config": path.display().to_string(),
+                    }))
+                    .unwrap_or_default()
+                );
+                Ok(0)
+            }
+        },
         Mode::Daemon(arg) => {
             let (msg, _status) = engine::daemon::handle_daemon_command(&arg, false);
             println!("{msg}");
@@ -2862,41 +3020,55 @@ fn run(options: Options) -> Result<i32, String> {
                     log_tool,
                 )?
             } else if let Some(cfg) = custom_providers.get(&provider.trim().to_ascii_lowercase()) {
-                let cp = cfg.cloud_provider().ok_or_else(|| {
-                    format!(
-                        "Custom provider `{}` uses protocol `{}`; expected openai, anthropic, or gemini",
-                        cfg.id, cfg.protocol
-                    )
-                })?;
-                if cfg.api_key_is_set() == Some(false) {
-                    return Err(format!(
-                        "Missing API key env var `{}` for custom provider `{}`",
-                        cfg.api_key_env.as_deref().unwrap_or(""),
-                        cfg.id
-                    ));
-                }
-                let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
                 let active_model = if model.trim().is_empty() {
                     cfg.default_model.as_deref().unwrap_or(&cfg.id)
                 } else {
                     &model
                 };
-                let endpoint = cp.agent_endpoint_with_base(&cfg.base_url, active_model, &api_key);
-                engine::agent::run_cloud_agent_at_custom_endpoint(
-                    cp,
-                    &endpoint,
-                    &api_key,
-                    active_model,
-                    &options.workspace,
-                    &[],
-                    &prompt,
-                    allow_write,
-                    8,
-                    Duration::from_secs(120),
-                    || false,
-                    |_, _| {},
-                    log_tool,
-                )?
+                if cfg.protocol == "ollama" {
+                    engine::agent::run_native_agent(
+                        &cfg.base_url,
+                        active_model,
+                        &options.workspace,
+                        &prompt,
+                        allow_write,
+                        8,
+                        Duration::from_secs(120),
+                        log_tool,
+                    )?
+                } else {
+                    let cp = cfg.cloud_provider().ok_or_else(|| {
+                        format!(
+                            "Custom provider `{}` uses protocol `{}`; expected openai, anthropic, gemini, or ollama",
+                            cfg.id, cfg.protocol
+                        )
+                    })?;
+                    if cfg.api_key_is_set() == Some(false) {
+                        return Err(format!(
+                            "Missing API key env var `{}` for custom provider `{}`",
+                            cfg.api_key_env.as_deref().unwrap_or(""),
+                            cfg.id
+                        ));
+                    }
+                    let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
+                    let endpoint =
+                        cp.agent_endpoint_with_base(&cfg.base_url, active_model, &api_key);
+                    engine::agent::run_cloud_agent_at_custom_endpoint(
+                        cp,
+                        &endpoint,
+                        &api_key,
+                        active_model,
+                        &options.workspace,
+                        &[],
+                        &prompt,
+                        allow_write,
+                        8,
+                        Duration::from_secs(120),
+                        || false,
+                        |_, _| {},
+                        log_tool,
+                    )?
+                }
             } else {
                 engine::agent::run_native_agent(
                     &ollama_url,
@@ -2937,40 +3109,54 @@ fn run(options: Options) -> Result<i32, String> {
                     },
                 )?;
             } else if let Some(cfg) = custom_providers.get(&provider.trim().to_ascii_lowercase()) {
-                let cp = cfg.cloud_provider().ok_or_else(|| {
-                    format!(
-                        "Custom provider `{}` uses protocol `{}`; expected openai, anthropic, or gemini",
-                        cfg.id, cfg.protocol
-                    )
-                })?;
-                if cfg.api_key_is_set() == Some(false) {
-                    return Err(format!(
-                        "Missing API key env var `{}` for custom provider `{}`",
-                        cfg.api_key_env.as_deref().unwrap_or(""),
-                        cfg.id
-                    ));
-                }
-                let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
                 let active_model = if model.trim().is_empty() {
                     cfg.default_model.as_deref().unwrap_or(&cfg.id)
                 } else {
                     &model
                 };
-                let endpoint = cp.endpoint_with_base(&cfg.base_url, active_model, &api_key);
-                engine::cloud::stream_cloud_chat_at_endpoint_cancelable(
-                    cp,
-                    &endpoint,
-                    &api_key,
-                    active_model,
-                    &sys,
-                    &prompt,
-                    Duration::from_secs(120),
-                    || false,
-                    |delta| {
-                        let _ = out.write_all(delta.as_bytes());
-                        let _ = out.flush();
-                    },
-                )?;
+                if cfg.protocol == "ollama" {
+                    engine::ollama::stream_chat(
+                        &cfg.base_url,
+                        active_model,
+                        &sys,
+                        &prompt,
+                        Duration::from_secs(120),
+                        |delta| {
+                            let _ = out.write_all(delta.as_bytes());
+                            let _ = out.flush();
+                        },
+                    )?;
+                } else {
+                    let cp = cfg.cloud_provider().ok_or_else(|| {
+                        format!(
+                            "Custom provider `{}` uses protocol `{}`; expected openai, anthropic, gemini, or ollama",
+                            cfg.id, cfg.protocol
+                        )
+                    })?;
+                    if cfg.api_key_is_set() == Some(false) {
+                        return Err(format!(
+                            "Missing API key env var `{}` for custom provider `{}`",
+                            cfg.api_key_env.as_deref().unwrap_or(""),
+                            cfg.id
+                        ));
+                    }
+                    let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
+                    let endpoint = cp.endpoint_with_base(&cfg.base_url, active_model, &api_key);
+                    engine::cloud::stream_cloud_chat_at_endpoint_cancelable(
+                        cp,
+                        &endpoint,
+                        &api_key,
+                        active_model,
+                        &sys,
+                        &prompt,
+                        Duration::from_secs(120),
+                        || false,
+                        |delta| {
+                            let _ = out.write_all(delta.as_bytes());
+                            let _ = out.flush();
+                        },
+                    )?;
+                }
             } else {
                 engine::ollama::stream_chat(
                     &ollama_url,
@@ -3697,7 +3883,45 @@ mod tests {
     fn providers_and_daemon_subcommands_parse() {
         assert!(matches!(
             options(&["providers", "--json"]).unwrap().mode,
-            Mode::Providers
+            Mode::Providers(ProvidersCmd::List { json: true })
+        ));
+        assert!(matches!(
+            options(&["providers", "list"]).unwrap().mode,
+            Mode::Providers(ProvidersCmd::List { json: false })
+        ));
+        assert!(matches!(
+            options(&[
+                "providers",
+                "add",
+                "lan-ollama",
+                "--base-url",
+                "http://127.0.0.1:11434",
+                "--protocol",
+                "ollama",
+                "--default-model",
+                "qwen2.5:7b"
+            ])
+            .unwrap()
+            .mode,
+            Mode::Providers(ProvidersCmd::Add(ref cfg))
+                if cfg.id == "lan-ollama"
+                    && cfg.protocol == "ollama"
+                    && cfg.base_url == "http://127.0.0.1:11434"
+                    && cfg.default_model.as_deref() == Some("qwen2.5:7b")
+        ));
+        assert!(options(&[
+            "providers",
+            "add",
+            "bad",
+            "--base-url",
+            "https://api.example.com/v1",
+            "--api-key",
+            "sk-nope"
+        ])
+        .is_err());
+        assert!(matches!(
+            options(&["providers", "remove", "lan-ollama"]).unwrap().mode,
+            Mode::Providers(ProvidersCmd::Remove(ref id)) if id == "lan-ollama"
         ));
         assert!(matches!(
             options(&["daemon", "status"]).unwrap().mode,

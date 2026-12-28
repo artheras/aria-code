@@ -2620,12 +2620,186 @@ pub(super) fn try_dispatch_native_turn(
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
             }
             NativeRoute::CustomCloudChat(cfg) => {
+                if cfg.protocol == "ollama" {
+                    let _ = tx.send(json!({
+                        "protocol": 1,
+                        "type": "turn.phase",
+                        "phase": "plan",
+                        "label": if zh {
+                            format!("等待 {model} 响应…")
+                        } else {
+                            format!("Waiting for {model}…")
+                        }
+                    }));
+                    let use_agent = !crate::engine::policy::is_conversation_only_message(&prompt);
+                    if use_agent {
+                        let ws_path = Path::new(&workspace).to_path_buf();
+                        let turn_started_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        prompt_workspace_config_trust_if_needed(
+                            &ws_path,
+                            &tx,
+                            &cancel,
+                            &pending_approvals,
+                        );
+                        let approval_ctx = make_tui_approval_context(
+                            &ws_path,
+                            allow_write,
+                            &permission_label,
+                            &tx,
+                            &cancel,
+                            &session_grants,
+                            &pending_approvals,
+                        );
+                        let mut streamed = String::new();
+                        let res = with_tui_mcp_progress(&tx, || {
+                            crate::engine::approval::with_approval_scope(approval_ctx, || {
+                                crate::engine::agent::run_native_agent_with_history_streaming_steerable(
+                                    &cfg.base_url,
+                                    &model,
+                                    &ws_path,
+                                    &history,
+                                    &prompt,
+                                    allow_write,
+                                    local_only,
+                                    6,
+                                    timeout,
+                                    || cancel.is_cancelled(),
+                                    || {
+                                        steer
+                                            .lock()
+                                            .map(|mut q| q.drain(..).collect())
+                                            .unwrap_or_default()
+                                    },
+                                    |tool, args| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.started",
+                                            "tool": tool,
+                                            "params": args
+                                        }));
+                                    },
+                                    |tool, _args, result| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.completed",
+                                            "tool": tool,
+                                            "success": result["ok"].as_bool().unwrap_or(false),
+                                            "output": result.to_string()
+                                        }));
+                                    },
+                                    |delta| {
+                                        streamed.push_str(delta);
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "answer.delta",
+                                            "text": delta
+                                        }));
+                                    },
+                                )
+                            })
+                        });
+                        let status = match res {
+                            Ok(answer) => {
+                                if streamed.is_empty() {
+                                    let _ = tx.send(json!({
+                                        "protocol": 1,
+                                        "type": "answer.delta",
+                                        "text": answer
+                                    }));
+                                } else if let Some(tail) = answer.strip_prefix(&streamed) {
+                                    if !tail.is_empty() {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "answer.delta",
+                                            "text": tail
+                                        }));
+                                    }
+                                }
+                                emit_compact_receipt_if_enabled(&ws_path, &tx, turn_started_ms);
+                                persist_native_turn(
+                                    &tx,
+                                    &session_id,
+                                    &workspace,
+                                    &model,
+                                    &prompt,
+                                    &answer,
+                                );
+                                "ok"
+                            }
+                            Err(e) if e == "cancelled" => "cancelled",
+                            Err(e) => {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "answer.delta",
+                                    "text": format!("[{e}]")
+                                }));
+                                "failed"
+                            }
+                        };
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                        return;
+                    }
+                    let sys = format!(
+                        "{}\nCurrent workspace path: `{}`.",
+                        crate::engine::policy::general_system_prompt("today"),
+                        workspace
+                    );
+                    let mut reply = String::new();
+                    let res = crate::engine::ollama::stream_chat_with_history_cancelable(
+                        &cfg.base_url,
+                        &model,
+                        &sys,
+                        &history,
+                        &prompt,
+                        local_only,
+                        timeout,
+                        || cancel.is_cancelled(),
+                        |delta| {
+                            reply.push_str(delta);
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "answer.delta",
+                                "text": delta
+                            }));
+                        },
+                    );
+                    let status = match res {
+                        Ok(_) => {
+                            persist_native_turn(
+                                &tx,
+                                &session_id,
+                                &workspace,
+                                &model,
+                                &prompt,
+                                &reply,
+                            );
+                            "ok"
+                        }
+                        Err(e) if e == "cancelled" => "cancelled",
+                        Err(e) => {
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "answer.delta",
+                                "text": format!("\n[{e}]")
+                            }));
+                            "failed"
+                        }
+                    };
+                    let _ =
+                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
+                    return;
+                }
                 let Some(cp) = cfg.cloud_provider() else {
                     let _ = tx.send(json!({
                         "protocol": 1,
                         "type": "answer.delta",
                         "text": format!(
-                            "[Custom provider `{}` uses protocol `{}`; only openai/anthropic/gemini are routed here.]",
+                            "[Custom provider `{}` uses protocol `{}`; only openai/anthropic/gemini/ollama are routed here.]",
                             cfg.id, cfg.protocol
                         )
                     }));

@@ -726,6 +726,186 @@ pub fn load_custom_providers_from_file(
     out
 }
 
+/// Validates a custom provider wire protocol.
+pub fn validate_custom_provider_protocol(raw: &str) -> Result<String, String> {
+    let norm = raw.trim().to_ascii_lowercase();
+    if matches!(norm.as_str(), "openai" | "anthropic" | "gemini" | "ollama") {
+        Ok(norm)
+    } else {
+        Err(format!(
+            "Unsupported protocol `{raw}`; expected openai, anthropic, gemini, or ollama"
+        ))
+    }
+}
+
+/// Validates that `api_key_env` is an environment variable name rather than a literal secret.
+pub fn validate_env_var_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("api_key_env cannot be empty".to_owned());
+    }
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return Err("api_key_env cannot be empty".to_owned());
+    };
+    let valid_first = first.is_ascii_alphabetic() || first == '_';
+    let valid_rest = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid_first || !valid_rest {
+        return Err(format!(
+            "Invalid env var name `{trimmed}`; pass an environment variable name (e.g. OPENAI_API_KEY), never a literal API key"
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn atomic_write_json(path: &std::path::Path, value: &serde_json::Value) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| {
+        format!(
+            "Failed to create config directory {}: {e}",
+            parent.display()
+        )
+    })?;
+    let body = serde_json::to_string_pretty(value)
+        .map_err(|e| format!("Failed to serialize config JSON: {e}"))?;
+    let tmp_name = format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.json"),
+        std::process::id()
+    );
+    let tmp_path = parent.join(tmp_name);
+    {
+        let mut file = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("Failed to create temp config {}: {e}", tmp_path.display()))?;
+        file.write_all(body.as_bytes())
+            .and_then(|_| file.write_all(b"\n"))
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("Failed to write temp config {}: {e}", tmp_path.display()))?;
+    }
+    std::fs::rename(&tmp_path, path)
+        .map_err(|e| format!("Failed to update config {}: {e}", path.display()))
+}
+
+/// Inserts or updates a custom provider under `model_providers` in the given config file,
+/// preserving all unrelated keys. Never writes literal API keys — only `api_key_env` names.
+pub fn save_custom_provider_to_file(
+    path: &std::path::Path,
+    cfg: &CustomProviderConfig,
+) -> Result<(), String> {
+    let id = cfg.id.trim().to_ascii_lowercase();
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err(format!(
+            "Invalid provider id `{}`; use letters, digits, '-', '_', or '.'",
+            cfg.id
+        ));
+    }
+    let base_url = cfg.base_url.trim();
+    if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
+        return Err(format!(
+            "Invalid base_url `{base_url}`; must start with http:// or https://"
+        ));
+    }
+    let protocol = validate_custom_provider_protocol(&cfg.protocol)?;
+    let api_key_env = match cfg.api_key_env.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => Some(validate_env_var_name(s)?),
+        _ => None,
+    };
+
+    let mut root = match std::fs::read_to_string(path) {
+        Ok(text) if !text.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|e| format!("Failed to parse {}: {e}", path.display()))?,
+        _ => serde_json::json!({}),
+    };
+    let Some(root_obj) = root.as_object_mut() else {
+        return Err(format!(
+            "Config file {} must contain a JSON object",
+            path.display()
+        ));
+    };
+    let entry_map = root_obj
+        .entry("model_providers")
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(providers_obj) = entry_map.as_object_mut() else {
+        return Err("Config field `model_providers` must be a JSON object".to_owned());
+    };
+
+    let mut entry = serde_json::Map::new();
+    let name = cfg.name.trim();
+    if !name.is_empty() && name != id {
+        entry.insert(
+            "name".to_owned(),
+            serde_json::Value::String(name.to_owned()),
+        );
+    }
+    entry.insert(
+        "base_url".to_owned(),
+        serde_json::Value::String(base_url.to_owned()),
+    );
+    entry.insert("protocol".to_owned(), serde_json::Value::String(protocol));
+    if let Some(env_name) = api_key_env {
+        entry.insert(
+            "api_key_env".to_owned(),
+            serde_json::Value::String(env_name),
+        );
+    }
+    if let Some(model) = cfg
+        .default_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        entry.insert(
+            "default_model".to_owned(),
+            serde_json::Value::String(model.to_owned()),
+        );
+    }
+    providers_obj.insert(id, serde_json::Value::Object(entry));
+    atomic_write_json(path, &root)
+}
+
+/// Removes a custom provider entry from `model_providers` in the given config file,
+/// preserving all unrelated keys. Returns `Ok(true)` if an entry was removed.
+pub fn remove_custom_provider_from_file(path: &std::path::Path, id: &str) -> Result<bool, String> {
+    let key = id.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return Err("Provider id cannot be empty".to_owned());
+    }
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("Failed to read {}: {e}", path.display())),
+    };
+    let mut root: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;
+    let Some(providers_obj) = root
+        .get_mut("model_providers")
+        .and_then(|v| v.as_object_mut())
+    else {
+        return Ok(false);
+    };
+    let removed = providers_obj.remove(&key).is_some()
+        || providers_obj
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&key))
+            .cloned()
+            .is_some_and(|orig| providers_obj.remove(&orig).is_some());
+    if !removed {
+        return Ok(false);
+    }
+    atomic_write_json(path, &root)?;
+    Ok(true)
+}
+
 /// Loads `model_providers` strictly from the user-level config file
 /// (`~/.aria-code/config.json`). Workspace configs are intentionally ignored
 /// so untrusted cloned repositories cannot redirect prompts or API keys.
@@ -1383,5 +1563,64 @@ mod tests {
         assert!(req.contains("aria-coder-7b"));
         assert_eq!(streamed, "Hello Aria");
         assert_eq!(result, "Hello Aria");
+    }
+
+    #[test]
+    fn save_and_remove_custom_provider_preserves_config_and_rejects_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(&cfg_path, r#"{"theme": "light", "language": "zh"}"#).unwrap();
+
+        let ollama_cfg = CustomProviderConfig {
+            id: "lan-ollama".to_owned(),
+            name: "LAN Ollama".to_owned(),
+            base_url: "http://192.168.1.50:11434".to_owned(),
+            protocol: "ollama".to_owned(),
+            api_key_env: None,
+            default_model: Some("qwen2.5:7b".to_owned()),
+        };
+        save_custom_provider_to_file(&cfg_path, &ollama_cfg).unwrap();
+
+        let loaded = load_custom_providers_from_file(&cfg_path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded["lan-ollama"].protocol, "ollama");
+        assert_eq!(loaded["lan-ollama"].base_url, "http://192.168.1.50:11434");
+        assert_eq!(
+            loaded["lan-ollama"].default_model.as_deref(),
+            Some("qwen2.5:7b")
+        );
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(raw["theme"], "light");
+        assert_eq!(raw["language"], "zh");
+
+        let bad_key = CustomProviderConfig {
+            id: "bad".to_owned(),
+            name: "Bad".to_owned(),
+            base_url: "https://api.example.com/v1".to_owned(),
+            protocol: "openai".to_owned(),
+            api_key_env: Some("sk-secret-123".to_owned()),
+            default_model: None,
+        };
+        assert!(save_custom_provider_to_file(&cfg_path, &bad_key).is_err());
+
+        let bad_url = CustomProviderConfig {
+            id: "bad-url".to_owned(),
+            name: "Bad URL".to_owned(),
+            base_url: "ftp://example.com".to_owned(),
+            protocol: "openai".to_owned(),
+            api_key_env: None,
+            default_model: None,
+        };
+        assert!(save_custom_provider_to_file(&cfg_path, &bad_url).is_err());
+
+        assert!(remove_custom_provider_from_file(&cfg_path, "lan-ollama").unwrap());
+        assert!(!remove_custom_provider_from_file(&cfg_path, "lan-ollama").unwrap());
+        let after = load_custom_providers_from_file(&cfg_path);
+        assert!(after.is_empty());
+        let raw_after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(raw_after["theme"], "light");
     }
 }
