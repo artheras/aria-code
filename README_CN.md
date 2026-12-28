@@ -155,6 +155,9 @@ aria-code -p "修复失败的测试并运行" --format jsonl --allow-tools edit_
 | --- | --- |
 | 源码目录、部署文件和文档放置规则 | [仓库目录说明](docs/development/repository-layout.md) · [文档索引](docs/README.md) |
 | 跨平台抗上下文腐化代理（`aria proxy`）与 MCP 交接（`aria mcp-serve`） | [上下文保鲜指南](docs/context-hygiene.md) |
+| 自定义 `model_providers`（第三方、Ollama、自建 / Aria 模型）与 `/status` | [模型接入指南](docs/model-providers.md) |
+| 代码化 3D 建模（`/skill 3d-modeling`：OpenSCAD/CadQuery、Blender `bpy`、Three.js HTML） | [3D 建模指南](docs/3d-modeling.md) |
+| 插件与技能仓库规范（`aria-skills`、`aria-plugins`、独立 MCP 仓库） | [插件仓库规范](docs/plugin-repository-spec.md) |
 | 架构与运行时 | [架构](docs/architecture.md) |
 | 工具权限与数据边界 | [安全说明](docs/aria-code-safety.md) |
 | Rust CLI 试验入口与分阶段迁移 | [Rust CLI 迁移说明](docs/migrations/rust-cli-migration.md) |

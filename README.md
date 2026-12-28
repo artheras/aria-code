@@ -164,6 +164,9 @@ Install extras only for features you use; see [pyproject.toml](pyproject.toml) f
 | --- | --- |
 | Source tree, deployment files and documentation placement | [Repository layout](docs/development/repository-layout.md) · [Documentation index](docs/README.md) |
 | Cross-platform Anti-Context-Rot Proxy (`aria proxy`) & MCP Handoff (`aria mcp-serve`) | [Context Hygiene Guide](docs/context-hygiene.md) |
+| Custom `model_providers` (third-party, Ollama, self-hosted / Aria models) & `/status` | [Model Providers](docs/model-providers.md) |
+| Code-first 3D modeling (`/skill 3d-modeling`: OpenSCAD/CadQuery, Blender `bpy`, Three.js HTML) | [3D Modeling Guide](docs/3d-modeling.md) |
+| Plugin & Skill repository specification (`aria-skills`, `aria-plugins`, MCP repos) | [Plugin Repository Spec](docs/plugin-repository-spec.md) |
 | Architecture and runtime | [Architecture](docs/architecture.md) |
 | Opt-in Rust CLI prototype and migration stages | [Rust CLI migration](docs/migrations/rust-cli-migration.md) |
 | Tool permissions and data boundaries | [Safety notes](docs/aria-code-safety.md) |
