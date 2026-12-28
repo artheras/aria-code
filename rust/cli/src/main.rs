@@ -3282,6 +3282,22 @@ fn run(options: Options) -> Result<i32, String> {
             params,
             approved,
         } => {
+            if matches!(
+                name.as_str(),
+                "inspect_3d_asset"
+                    | "solve_spatial_constraints"
+                    | "smooth_trajectory"
+                    | "validate_velocity"
+            ) {
+                let response =
+                    engine::tools::execute_tool(&options.workspace, &name, &params, approved);
+                println!("{response}");
+                return Ok(if response.get("ok") == Some(&Value::Bool(true)) {
+                    0
+                } else {
+                    1
+                });
+            }
             let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools.call", "params":{"name":name, "arguments":params}});
             let response = worker::call(
                 &options.python,
@@ -3376,6 +3392,9 @@ fn has_native_subcommand(args: &[OsString]) -> bool {
                 | "render"
                 | "config"
                 | "sessions"
+                | "agent"
+                | "ask"
+                | "version"
         )
     })
 }
@@ -3399,6 +3418,10 @@ fn main() {
             .is_some_and(|p| frontend::formal_executable(&p));
     if formal && (args == [OsString::from("--version")] || args == [OsString::from("-V")]) {
         println!("aria-code {}", env!("ARIA_PRODUCT_VERSION"));
+        return;
+    }
+    if formal && (args == [OsString::from("--help")] || args == [OsString::from("-h")]) {
+        println!("{HELP}");
         return;
     }
     if args.first().is_some_and(|arg| arg == "ci-check") {

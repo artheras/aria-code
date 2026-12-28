@@ -3018,11 +3018,45 @@ fn execute_tool_with_xlsx_write_mode(
             let glob = args.get("glob").and_then(Value::as_str);
             search_code(workspace, query, 50, scope, glob).map(|hits| json!({ "hits": hits }))
         }
-        "write_file" => {
+        "write_file" => (|| -> Result<Value, String> {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
             let content = args.get("content").and_then(Value::as_str).unwrap_or("");
-            write_file(workspace, rel, content, allow_write)
-        }
+            let mut result = write_file(workspace, rel, content, allow_write)?;
+            let lower = rel.trim().to_ascii_lowercase();
+            if [".obj", ".stl", ".gltf", ".glb"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+            {
+                if let Ok(path) = resolve_read_path(workspace, rel) {
+                    match aria_physical::asset_3d::inspect_3d_asset_json(&path) {
+                        Ok(info) => {
+                            let tris = info
+                                .get("triangle_count")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0);
+                            let watertight = info.get("is_watertight").and_then(Value::as_bool);
+                            if tris == 0 {
+                                result["mesh_warning"] = json!(
+                                    "3D mesh has 0 triangles. For .obj files, faces must use 'f v1 v2 v3' with 1-based vertex indices (not 'e' or 0-based indices)."
+                                );
+                            } else if watertight == Some(false) {
+                                result["mesh_warning"] = json!(format!(
+                                    "3D mesh is not watertight (boundary_edges={}, non_manifold_edges={}). Repair winding/edges before 3D printing or volume estimation.",
+                                    info.get("boundary_edge_count").and_then(Value::as_u64).unwrap_or(0),
+                                    info.get("non_manifold_edge_count").and_then(Value::as_u64).unwrap_or(0)
+                                ));
+                            }
+                            result["mesh_check"] = info;
+                        }
+                        Err(e) => {
+                            result["mesh_warning"] =
+                                json!(format!("3D mesh inspection failed: {e}"));
+                        }
+                    }
+                }
+            }
+            Ok(result)
+        })(),
         "edit_file" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
             let old_s = args.get("old_string").and_then(Value::as_str).unwrap_or("");
