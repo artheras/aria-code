@@ -400,10 +400,26 @@ pub fn run_stream_with_writer<W: Write>(
 
     let out_cell = std::cell::RefCell::new(out);
     let checks_cell = std::cell::RefCell::new(CommandChecks::default());
+    let progress_events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let progress_sink_buf = std::sync::Arc::clone(&progress_events);
+    let progress_sink = std::sync::Arc::new(move |ev: &super::mcp::McpProgressEvent| {
+        let event = ev.to_protocol_event(Some("turn-1"));
+        if let Ok(mut buf) = progress_sink_buf.lock() {
+            buf.push(event);
+        }
+    });
+    let flush_progress = |w: &mut W| {
+        if let Ok(mut buf) = progress_events.lock() {
+            for ev in buf.drain(..) {
+                let _ = emit_event(w, &ev);
+            }
+        }
+    };
     let log_tool = |tool: &str, args: &Value, result: &Value| {
         let event =
             tool_completed_event(workspace, &mut checks_cell.borrow_mut(), tool, args, result);
         if let Ok(mut w) = out_cell.try_borrow_mut() {
+            flush_progress(*w);
             let _ = emit_event(*w, &event);
         }
     };
@@ -411,7 +427,7 @@ pub fn run_stream_with_writer<W: Write>(
     cloud::apply_cli_reasoning_effort(opts.reasoning_effort.as_deref());
     cloud::apply_cli_reasoning_summary(opts.reasoning_summary.as_deref());
 
-    let answer_res =
+    let answer_res = super::mcp::with_progress_sink(progress_sink, || {
         crate::engine::rate_limit::with_max_retry_wait_scope(Some(max_retry_wait_secs), || {
             crate::engine::trust::with_trust_workspace_config(opts.trust_workspace_config, || {
                 crate::engine::approval::with_approval_scope(headless_approval_ctx, || {
@@ -466,9 +482,11 @@ pub fn run_stream_with_writer<W: Write>(
                     })
                 })
             })
-        });
+        })
+    });
 
     let w = out_cell.into_inner();
+    flush_progress(w);
     if let Some(ref wt) = managed_wt {
         emit_event(
             w,

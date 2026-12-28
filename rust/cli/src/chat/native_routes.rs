@@ -582,6 +582,16 @@ fn prompt_workspace_config_trust_if_needed(
     }
 }
 
+fn with_tui_mcp_progress<T>(tx: &NativeEvents, f: impl FnOnce() -> T) -> T {
+    let tx_progress = tx.clone();
+    crate::engine::mcp::with_progress_sink(
+        Arc::new(move |ev| {
+            let _ = tx_progress.send(ev.to_protocol_event(None));
+        }),
+        f,
+    )
+}
+
 fn emit_compact_receipt_if_enabled(ws_path: &Path, tx: &NativeEvents, before_ts: u64) {
     if !crate::engine::receipt::receipts_enabled_in_config(ws_path) {
         return;
@@ -1011,7 +1021,7 @@ pub(super) fn try_dispatch_native_turn(
                      - `/health` | `/doctor` — 检查服务与环境健康状态\n\
                      - `/config` | `/permissions [init]` — 查看运行配置与 `.aria/settings.json` 权限规则（含 MCP 参数级 `deny`/`ask` 与默认凭据路径保护）\n\
                      - `/hooks [init|trust]` | `/sandbox` — 管理生命周期 Hook、仓库配置信任门与 OS 沙箱\n\
-                     - `/mcp [connect|connect --uvx|probe]` | `/ecosystem [probe]` — 连接或探测外部垂直 MCP 生态服务\n\
+                     - `/mcp [connect|connect --uvx|probe|trust]` | `/ecosystem [probe]` — 连接、信任或探测外部 MCP 服务（支持按需加载 schema 与长任务进度上报）\n\
                      - `/skills` | `/init [--force]` — 查看工作区技能或初始化 `ARIA.md`（自动联合读取 `AGENTS.md`，冲突以 `ARIA.md` 为准）\n\
                      - `/scan` | `/map` | `/diff` | `/log` | `/review` | `/verify` | `/eval [smoke|list]` — 代码检查、验证与评测\n\
                      - `/roi` | `/cost` | `/privacy` | `/feedback` — ROI 计分卡、本地隐私与反馈记录\n\
@@ -1027,7 +1037,7 @@ pub(super) fn try_dispatch_native_turn(
                      - `/health` | `/doctor` — Check services and workspace diagnostics\n\
                      - `/config` | `/permissions [init]` — Inspect config and `.aria/settings.json` rules (incl. MCP arg-level `deny`/`ask` and default credential hiding)\n\
                      - `/hooks [init|trust]` | `/sandbox` — Manage lifecycle hooks, repo config trust gate, and OS sandbox\n\
-                     - `/mcp [connect|connect --uvx|probe]` | `/ecosystem [probe]` — Connect or probe vertical MCP ecosystem\n\
+                     - `/mcp [connect|connect --uvx|probe|trust]` | `/ecosystem [probe]` — Connect, trust, or probe MCP servers (with lazy schema loading and progress reporting)\n\
                      - `/skills` | `/init [--force]` — List workspace skills or initialize `ARIA.md` (auto-loads `AGENTS.md` alongside `ARIA.md`)\n\
                      - `/scan` | `/map` | `/diff` | `/log` | `/review` | `/verify` | `/eval [smoke|list]` — Inspection, verification, and evals\n\
                      - `/roi` | `/cost` | `/privacy` | `/feedback` — AI ROI scorecard, local-first privacy, and feedback\n\
@@ -2330,50 +2340,52 @@ pub(super) fn try_dispatch_native_turn(
                     &pending_approvals,
                 );
                 let mut streamed = String::new();
-                let res = crate::engine::approval::with_approval_scope(approval_ctx, || {
-                    crate::engine::agent::run_native_agent_with_history_streaming_steerable(
-                        &url,
-                        &model,
-                        &ws_path,
-                        &history,
-                        &prompt,
-                        allow_write,
-                        local_only,
-                        6,
-                        timeout,
-                        || cancel.is_cancelled(),
-                        || {
-                            steer
-                                .lock()
-                                .map(|mut q| q.drain(..).collect())
-                                .unwrap_or_default()
-                        },
-                        |tool, args| {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "tool.started",
-                                "tool": tool,
-                                "params": args
-                            }));
-                        },
-                        |tool, _args, result| {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "tool.completed",
-                                "tool": tool,
-                                "success": result["ok"].as_bool().unwrap_or(false),
-                                "output": result.to_string()
-                            }));
-                        },
-                        |delta| {
-                            streamed.push_str(delta);
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "answer.delta",
-                                "text": delta
-                            }));
-                        },
-                    )
+                let res = with_tui_mcp_progress(&tx, || {
+                    crate::engine::approval::with_approval_scope(approval_ctx, || {
+                        crate::engine::agent::run_native_agent_with_history_streaming_steerable(
+                            &url,
+                            &model,
+                            &ws_path,
+                            &history,
+                            &prompt,
+                            allow_write,
+                            local_only,
+                            6,
+                            timeout,
+                            || cancel.is_cancelled(),
+                            || {
+                                steer
+                                    .lock()
+                                    .map(|mut q| q.drain(..).collect())
+                                    .unwrap_or_default()
+                            },
+                            |tool, args| {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "tool.started",
+                                    "tool": tool,
+                                    "params": args
+                                }));
+                            },
+                            |tool, _args, result| {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "tool.completed",
+                                    "tool": tool,
+                                    "success": result["ok"].as_bool().unwrap_or(false),
+                                    "output": result.to_string()
+                                }));
+                            },
+                            |delta| {
+                                streamed.push_str(delta);
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "answer.delta",
+                                    "text": delta
+                                }));
+                            },
+                        )
+                    })
                 });
                 let status = match res {
                     Ok(answer) => {
@@ -2506,7 +2518,7 @@ pub(super) fn try_dispatch_native_turn(
                             &session_grants,
                             &pending_approvals,
                         );
-                        let res =
+                        let res = with_tui_mcp_progress(&tx, || {
                             crate::engine::approval::with_approval_scope(approval_ctx, || {
                                 crate::engine::agent::run_cloud_agent_with_history_cancelable(
                                     cloud,
@@ -2537,7 +2549,8 @@ pub(super) fn try_dispatch_native_turn(
                                         }));
                                     },
                                 )
-                            });
+                            })
+                        });
                         let status = match res {
                             Ok(answer) => {
                                 let _ = tx.send(json!({
@@ -2646,36 +2659,38 @@ pub(super) fn try_dispatch_native_turn(
                 if use_agent {
                     let endpoint = cp.agent_endpoint_with_base(&cfg.base_url, &model, &api_key);
                     let ws_path = Path::new(&workspace).to_path_buf();
-                    let res = crate::engine::agent::run_cloud_agent_at_custom_endpoint(
-                        cp,
-                        &endpoint,
-                        &api_key,
-                        &model,
-                        &ws_path,
-                        &history,
-                        &prompt,
-                        allow_write,
-                        6,
-                        timeout,
-                        || cancel.is_cancelled(),
-                        |tool, args| {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "tool.started",
-                                "tool": tool,
-                                "params": args
-                            }));
-                        },
-                        |tool, _args, result| {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "tool.completed",
-                                "tool": tool,
-                                "success": result["ok"].as_bool().unwrap_or(false),
-                                "output": result.to_string()
-                            }));
-                        },
-                    );
+                    let res = with_tui_mcp_progress(&tx, || {
+                        crate::engine::agent::run_cloud_agent_at_custom_endpoint(
+                            cp,
+                            &endpoint,
+                            &api_key,
+                            &model,
+                            &ws_path,
+                            &history,
+                            &prompt,
+                            allow_write,
+                            6,
+                            timeout,
+                            || cancel.is_cancelled(),
+                            |tool, args| {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "tool.started",
+                                    "tool": tool,
+                                    "params": args
+                                }));
+                            },
+                            |tool, _args, result| {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "tool.completed",
+                                    "tool": tool,
+                                    "success": result["ok"].as_bool().unwrap_or(false),
+                                    "output": result.to_string()
+                                }));
+                            },
+                        )
+                    });
                     let status = match res {
                         Ok(answer) => {
                             let _ = tx.send(json!({

@@ -144,6 +144,13 @@ impl Renderer {
                     return Err("rate_limit.aborted requires message".into());
                 }
             }
+            "mcp.progress" | "tool.progress" => {
+                if event["tool"].as_str().is_none_or(str::is_empty)
+                    || !event["progress"].is_number()
+                {
+                    return Err("Invalid progress event".into());
+                }
+            }
             "tool.started" | "tool.completed" => {
                 if event["tool"].as_str().is_none_or(str::is_empty)
                     || (kind == "tool.started" && !event["params"].is_object())
@@ -203,6 +210,34 @@ impl Renderer {
                     event["message"].as_str().unwrap_or("")
                 )
                 .map_err(|e| e.to_string())?;
+            }
+            "mcp.progress" | "tool.progress" => {
+                self.line_end(out)?;
+                let tool_name = label(event["tool"].as_str().unwrap_or("mcp"));
+                let progress = event["progress"].as_f64().unwrap_or(0.0);
+                let total = event["total"].as_f64();
+                let pct = event["percent"].as_u64().or_else(|| {
+                    total
+                        .filter(|t| *t > 0.0 && t.is_finite())
+                        .map(|t| ((progress / t) * 100.0).round().clamp(0.0, 100.0) as u64)
+                });
+                let metric = match (pct, total) {
+                    (Some(p), Some(t)) => format!("{p}% ({progress:.0}/{t:.0})"),
+                    (Some(p), None) => format!("{p}%"),
+                    (None, Some(t)) => format!("{progress:.0}/{t:.0}"),
+                    (None, None) => format!("{progress:.0}"),
+                };
+                let msg = event["message"]
+                    .as_str()
+                    .map(label)
+                    .filter(|s| !s.is_empty());
+                if let Some(msg) = msg {
+                    writeln!(diagnostics, "[progress] {tool_name} {metric}: {msg}")
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    writeln!(diagnostics, "[progress] {tool_name} {metric}")
+                        .map_err(|e| e.to_string())?;
+                }
             }
             "tool.started" | "tool.completed" => {
                 self.line_end(out)?;
@@ -521,5 +556,43 @@ mod tests {
         assert!(err.contains("[summary] tools: 2 ok, 0 failed"));
         assert!(err.contains("[files] src/lib.rs"));
         assert!(err.contains("[artifacts] out/model.xlsx"));
+    }
+
+    #[test]
+    fn renders_mcp_progress_events_in_human_and_jsonl_modes() {
+        let events = vec![
+            start(),
+            json!({
+                "type": "mcp.progress",
+                "server": "docs",
+                "tool": "mcp__docs__index",
+                "progress_token": "aria-progress-1",
+                "progress": 5,
+                "total": 10,
+                "percent": 50,
+                "message": "Indexing files"
+            }),
+            end("Indexed."),
+        ];
+        let (res_human, out_human, err_human) = run(&events, false);
+        assert_eq!(res_human.unwrap(), 0);
+        assert_eq!(out_human, "Indexed.\n");
+        assert!(err_human.contains("[progress] mcp__docs__index 50% (5/10): Indexing files"));
+
+        let (res_jsonl, out_jsonl, _) = run(&events, true);
+        assert_eq!(res_jsonl.unwrap(), 0);
+        assert!(out_jsonl.contains(r#""type":"mcp.progress""#));
+        assert!(out_jsonl.contains(r#""tool":"mcp__docs__index""#));
+
+        let invalid = vec![
+            start(),
+            json!({
+                "type": "mcp.progress",
+                "tool": "mcp__docs__index"
+            }),
+            end("done"),
+        ];
+        let (res_bad, _, _) = run(&invalid, false);
+        assert!(res_bad.is_err());
     }
 }

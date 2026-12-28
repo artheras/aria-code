@@ -49,6 +49,7 @@ pub fn is_read_only_tool(name: &str, args: &Value) -> bool {
             | "web_search"
             | "web_fetch"
             | "read_skill"
+            | "describe_mcp_tools"
     ) || (name == "git_worktree"
         && args.get("action").and_then(Value::as_str).unwrap_or("list") == "list")
         || (name == "process"
