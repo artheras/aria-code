@@ -85,4 +85,5 @@ pub mod ui_sequence;
 pub mod usage;
 mod workbook;
 pub mod workflow;
+pub mod worktree;
 pub mod world_model;
