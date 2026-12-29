@@ -34,9 +34,24 @@ pub struct Asset3DInfo {
     pub surface_area_m2: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_m3: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub robot_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joints: Option<Vec<RobotJointInfo>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recommendations: Vec<String>,
     pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RobotJointInfo {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 const MAX_QUALITY_TRIANGLES: usize = 100_000;
@@ -154,9 +169,10 @@ fn inspect_asset(ext: &str, size: u64, input: impl Read + Seek) -> Result<Asset3
         ".stl" => inspect_stl(input, size)?,
         ".gltf" => inspect_gltf(input, size)?,
         ".glb" => inspect_glb(input, size)?,
+        ".urdf" | ".mjcf" | ".xml" => return inspect_robot_xml(ext, input, size),
         _ => {
             return Err(format!(
-                "unsupported 3D asset format '{ext}'; supported: .gltf, .glb, .obj, .stl"
+                "unsupported 3D asset format '{ext}'; supported: .gltf, .glb, .obj, .stl, .urdf, .mjcf, .xml"
             ))
         }
     };
@@ -245,9 +261,105 @@ fn new_info(format: &str, size: u64) -> Asset3DInfo {
         is_watertight: None,
         surface_area_m2: None,
         volume_m3: None,
+        robot_name: None,
+        link_count: None,
+        joint_count: None,
+        joints: None,
         recommendations: Vec::new(),
         summary: String::new(),
     }
+}
+
+fn xml_attr(tag: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}=");
+    let pos = tag.find(&needle)?;
+    let after = tag[pos + needle.len()..].trim_start();
+    let mut chars = after.chars();
+    let quote = chars.next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let rest = &after[quote.len_utf8()..];
+    let end = rest.find(quote)?;
+    Some(rest[..end].to_owned())
+}
+
+fn inspect_robot_xml(ext: &str, file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
+    let mut raw = Vec::new();
+    file.take(16 * 1024 * 1024)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("failed to inspect robot XML: {e}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let is_urdf = text.contains("<robot");
+    let is_mjcf = text.contains("<mujoco");
+    if !is_urdf && !is_mjcf {
+        return Err(format!(
+            "unsupported XML robot description '{ext}': expected <robot> (URDF) or <mujoco> (MJCF)"
+        ));
+    }
+
+    let mut info = new_info(ext, size);
+    info.bounding_box_min = [0.0; 3];
+    info.bounding_box_max = [0.0; 3];
+    let mut robot_name: Option<String> = None;
+    let mut link_count = 0usize;
+    let mut joints: Vec<RobotJointInfo> = Vec::new();
+
+    let mut cursor = text.as_ref();
+    while let Some(start) = cursor.find('<') {
+        let rest = &cursor[start + 1..];
+        if rest.starts_with("!--") {
+            cursor = rest.find("-->").map(|end| &rest[end + 3..]).unwrap_or("");
+            continue;
+        }
+        let Some(end) = rest.find('>') else {
+            break;
+        };
+        let tag = rest[..end].trim();
+        cursor = &rest[end + 1..];
+        if tag.starts_with('/') || tag.starts_with('?') || tag.starts_with('!') {
+            continue;
+        }
+        let tag_name = tag
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
+        match tag_name {
+            "robot" => {
+                if robot_name.is_none() {
+                    robot_name = xml_attr(tag, "name");
+                }
+            }
+            "mujoco" => {
+                if robot_name.is_none() {
+                    robot_name = xml_attr(tag, "model");
+                }
+            }
+            "link" | "body" => {
+                link_count += 1;
+            }
+            "joint" => {
+                let name =
+                    xml_attr(tag, "name").unwrap_or_else(|| format!("joint_{}", joints.len()));
+                let kind = xml_attr(tag, "type");
+                joints.push(RobotJointInfo { name, kind });
+            }
+            _ => {}
+        }
+    }
+
+    let label = if is_urdf { "URDF" } else { "MJCF" };
+    let display_name = robot_name.clone().unwrap_or_else(|| "unnamed".into());
+    let joint_count = joints.len();
+    info.robot_name = robot_name;
+    info.link_count = Some(link_count);
+    info.joint_count = Some(joint_count);
+    info.joints = Some(joints);
+    info.summary = format!(
+        "{label} robot '{display_name}' | {link_count} links/bodies | {joint_count} joints | Size: {:.1} KB",
+        size as f64 / 1024.0
+    );
+    Ok(info)
 }
 
 fn inspect_obj(file: impl Read, size: u64) -> Result<Asset3DInfo, String> {
@@ -692,6 +804,41 @@ f 4 1 5\nf 4 5 8
         let mut f = File::create(&glb_path).unwrap();
         f.write_all(b"NOPE00000000").unwrap();
         assert!(inspect_3d_asset(&glb_path).is_err());
+
+        let urdf_path = dir.join("arm.urdf");
+        fs::write(
+            &urdf_path,
+            r#"<?xml version="1.0"?>
+<robot name="aria_arm">
+  <link name="base_link"/>
+  <link name="link_1"/>
+  <link name="link_2"/>
+  <joint name="shoulder" type="revolute"/>
+  <joint name="elbow" type="revolute"/>
+</robot>"#,
+        )
+        .unwrap();
+        let urdf = inspect_3d_asset(&urdf_path).unwrap();
+        assert_eq!(urdf.robot_name.as_deref(), Some("aria_arm"));
+        assert_eq!(urdf.link_count, Some(3));
+        assert_eq!(urdf.joint_count, Some(2));
+        assert_eq!(urdf.joints.as_ref().unwrap()[0].name, "shoulder");
+        assert_eq!(
+            urdf.joints.as_ref().unwrap()[0].kind.as_deref(),
+            Some("revolute")
+        );
+
+        let mjcf_path = dir.join("bot.mjcf");
+        fs::write(
+            &mjcf_path,
+            r#"<mujoco model="mini_bot"><worldbody><body name="torso"><joint name="hip" type="hinge"/></body></worldbody></mujoco>"#,
+        )
+        .unwrap();
+        let mjcf = inspect_3d_asset(&mjcf_path).unwrap();
+        assert_eq!(mjcf.robot_name.as_deref(), Some("mini_bot"));
+        assert_eq!(mjcf.link_count, Some(1));
+        assert_eq!(mjcf.joint_count, Some(1));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -702,6 +702,42 @@ fn serve_n(
                 200,
                 "application/json",
             )
+        } else if req.method() == &tiny_http::Method::Get && req.url() == "/capabilities" {
+            (
+                json!({
+                    "ok": true,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "backend": "rust-grid-v1",
+                    "simulation_only": true,
+                    "coordinate_convention": {
+                        "default_frame_id": "world",
+                        "up_axis": "z",
+                        "units": "meters"
+                    },
+                    "spatial_operations": [
+                        "collision_check",
+                        "distance_matrix",
+                        "reachability_check",
+                        "inverse_kinematics_2d",
+                        "trajectory_check"
+                    ],
+                    "asset_formats": [".obj", ".stl", ".gltf", ".glb", ".urdf", ".mjcf", ".xml"],
+                    "endpoints": [
+                        "/health",
+                        "/capabilities",
+                        "/telemetry/snapshot",
+                        "/api",
+                        "/estop",
+                        "/mode",
+                        "/velocity/validate",
+                        "/joints/validate",
+                        "/spatial/solve"
+                    ]
+                })
+                .to_string(),
+                200,
+                "application/json",
+            )
         } else if req.method() == &tiny_http::Method::Get && req.url() == "/telemetry/snapshot" {
             let result = engine.handle(Request::TelemetrySnapshot);
             (result.to_string(), 200, "application/json")
@@ -1153,7 +1189,7 @@ mod tests {
     fn http_server_routes_and_host_guard_end_to_end() {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let addr = server.server_addr().to_ip().unwrap();
-        let handle = std::thread::spawn(move || serve_n(server, addr, Some(6)).unwrap());
+        let handle = std::thread::spawn(move || serve_n(server, addr, Some(7)).unwrap());
 
         let send = |method: &str, path: &str, host: &str, body: Option<&str>| -> String {
             let mut stream = std::net::TcpStream::connect(addr).unwrap();
@@ -1170,6 +1206,11 @@ mod tests {
 
         let host = addr.to_string();
         assert!(send("GET", "/health", &host, None).starts_with("HTTP/1.1 200"));
+        let caps = send("GET", "/capabilities", &host, None);
+        assert!(caps.starts_with("HTTP/1.1 200"));
+        assert!(caps.contains("\"collision_check\""));
+        assert!(caps.contains("\".urdf\""));
+        assert!(caps.contains("\"up_axis\":\"z\""));
         assert!(send("POST", "/mode", &host, Some(r#"{"mode":"teleop"}"#)).contains("\"teleop\""));
         assert!(send(
             "POST",
