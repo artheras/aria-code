@@ -713,6 +713,141 @@ pub fn inspect_3d_asset_json(path: &Path) -> Result<Value, String> {
     serde_json::to_value(info).map_err(|e| e.to_string())
 }
 
+fn parse_vec3_default(val: Option<&Value>, default: [f64; 3]) -> Result<[f64; 3], String> {
+    let Some(v) = val else {
+        return Ok(default);
+    };
+    let arr = v
+        .as_array()
+        .filter(|a| a.len() == 3)
+        .ok_or_else(|| "expected 3-element numeric array".to_owned())?;
+    let mut out = [0.0; 3];
+    for (i, item) in arr.iter().enumerate() {
+        let n = item
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| "array entries must be finite numbers".to_owned())?;
+        out[i] = n;
+    }
+    Ok(out)
+}
+
+/// Generate a guaranteed watertight, outward-wound `.obj` primitive (`box` or `cylinder`).
+pub fn generate_primitive_obj(
+    shape: &str,
+    size_xyz: [f64; 3],
+    origin: [f64; 3],
+    segments: usize,
+) -> Result<(String, Asset3DInfo), String> {
+    let [sx, sy, sz] = size_xyz;
+    if sx <= 0.0 || sy <= 0.0 || sz <= 0.0 {
+        return Err("size dimensions must all be > 0".into());
+    }
+    let [ox, oy, oz] = origin;
+    let obj = match shape.trim().to_ascii_lowercase().as_str() {
+        "box" | "cube" => {
+            let verts = [
+                [ox, oy, oz],
+                [ox + sx, oy, oz],
+                [ox + sx, oy + sy, oz],
+                [ox, oy + sy, oz],
+                [ox, oy, oz + sz],
+                [ox + sx, oy, oz + sz],
+                [ox + sx, oy + sy, oz + sz],
+                [ox, oy + sy, oz + sz],
+            ];
+            let faces = [
+                [1, 3, 2],
+                [1, 4, 3],
+                [5, 6, 7],
+                [5, 7, 8],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 4, 8],
+                [3, 8, 7],
+                [4, 1, 5],
+                [4, 5, 8],
+            ];
+            let mut out = String::from("# Generated watertight box OBJ\n");
+            for v in verts {
+                out.push_str(&format!("v {:.6} {:.6} {:.6}\n", v[0], v[1], v[2]));
+            }
+            for f in faces {
+                out.push_str(&format!("f {} {} {}\n", f[0], f[1], f[2]));
+            }
+            out
+        }
+        "cylinder" => {
+            let segs = segments.clamp(6, 128);
+            let rx = sx / 2.0;
+            let ry = sy / 2.0;
+            let cx = ox + rx;
+            let cy = oy + ry;
+            let mut out = String::from("# Generated watertight cylinder OBJ\n");
+            // 1: bottom center, 2: top center
+            out.push_str(&format!("v {:.6} {:.6} {:.6}\n", cx, cy, oz));
+            out.push_str(&format!("v {:.6} {:.6} {:.6}\n", cx, cy, oz + sz));
+            // bottom ring: 3..=2+segs, top ring: 3+segs..=2+2*segs
+            for i in 0..segs {
+                let a = std::f64::consts::TAU * (i as f64) / (segs as f64);
+                out.push_str(&format!(
+                    "v {:.6} {:.6} {:.6}\n",
+                    cx + rx * a.cos(),
+                    cy + ry * a.sin(),
+                    oz
+                ));
+            }
+            for i in 0..segs {
+                let a = std::f64::consts::TAU * (i as f64) / (segs as f64);
+                out.push_str(&format!(
+                    "v {:.6} {:.6} {:.6}\n",
+                    cx + rx * a.cos(),
+                    cy + ry * a.sin(),
+                    oz + sz
+                ));
+            }
+            for i in 0..segs {
+                let next = (i + 1) % segs;
+                let b0 = 3 + i;
+                let b1 = 3 + next;
+                let t0 = 3 + segs + i;
+                let t1 = 3 + segs + next;
+                // Bottom cap (outward -Z)
+                out.push_str(&format!("f 1 {b1} {b0}\n"));
+                // Top cap (outward +Z)
+                out.push_str(&format!("f 2 {t0} {t1}\n"));
+                // Side quad
+                out.push_str(&format!("f {b0} {b1} {t1}\n"));
+                out.push_str(&format!("f {b0} {t1} {t0}\n"));
+            }
+            out
+        }
+        other => {
+            return Err(format!(
+                "unsupported primitive shape '{other}'; supported: box, cylinder"
+            ))
+        }
+    };
+    let info = inspect_asset(".obj", obj.len() as u64, Cursor::new(obj.as_bytes()))?;
+    Ok((obj, info))
+}
+
+/// JSON entrypoint for generating a deterministic watertight primitive OBJ mesh.
+pub fn generate_primitive_mesh_json(params: &Value) -> Result<Value, String> {
+    let shape = params.get("shape").and_then(Value::as_str).unwrap_or("box");
+    let size = parse_vec3_default(params.get("size"), [1.0, 1.0, 1.0])?;
+    let origin = parse_vec3_default(params.get("origin"), [0.0, 0.0, 0.0])?;
+    let segments = params.get("segments").and_then(Value::as_u64).unwrap_or(16) as usize;
+    let (obj, info) = generate_primitive_obj(shape, size, origin, segments)?;
+    Ok(serde_json::json!({
+        "shape": shape,
+        "obj_content": obj,
+        "mesh_check": info,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -840,5 +975,24 @@ f 4 1 5\nf 4 5 8
         assert_eq!(mjcf.joint_count, Some(1));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn generates_watertight_box_and_cylinder_primitives() {
+        let (box_obj, box_info) =
+            generate_primitive_obj("box", [1.0, 1.0, 1.0], [0.0, 0.0, 0.0], 16).unwrap();
+        assert!(box_obj.contains("f 1 3 2"));
+        assert_eq!(box_info.triangle_count, 12);
+        assert_eq!(box_info.is_watertight, Some(true));
+        assert_eq!(box_info.non_manifold_edge_count, Some(0));
+        assert_eq!(box_info.surface_area_m2, Some(6.0));
+        assert_eq!(box_info.volume_m3, Some(1.0));
+
+        let (_cyl_obj, cyl_info) =
+            generate_primitive_obj("cylinder", [2.0, 2.0, 1.0], [0.0, 0.0, 0.0], 24).unwrap();
+        assert_eq!(cyl_info.is_watertight, Some(true));
+        assert_eq!(cyl_info.non_manifold_edge_count, Some(0));
+        assert_eq!(cyl_info.boundary_edge_count, Some(0));
+        assert!(cyl_info.volume_m3.unwrap() > 3.0 && cyl_info.volume_m3.unwrap() < 3.2);
     }
 }

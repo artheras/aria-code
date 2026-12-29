@@ -148,15 +148,21 @@ pub(super) fn update_pending_asset_warning(
         return;
     };
     let mut found = Vec::new();
-    if let Some(w) = parsed.get("mesh_warning").and_then(Value::as_str) {
-        found.push(w.to_owned());
-    }
-    if let Some(w) = parsed.get("json_warning").and_then(Value::as_str) {
-        found.push(w.to_owned());
-    }
-    if let Some(arr) = parsed.get("html_warnings").and_then(Value::as_array) {
+    if let Some(arr) = parsed.get("warnings").and_then(Value::as_array) {
         for item in arr.iter().filter_map(Value::as_str) {
             found.push(item.to_owned());
+        }
+    } else {
+        if let Some(w) = parsed.get("mesh_warning").and_then(Value::as_str) {
+            found.push(w.to_owned());
+        }
+        if let Some(w) = parsed.get("json_warning").and_then(Value::as_str) {
+            found.push(w.to_owned());
+        }
+        if let Some(arr) = parsed.get("html_warnings").and_then(Value::as_array) {
+            for item in arr.iter().filter_map(Value::as_str) {
+                found.push(item.to_owned());
+            }
         }
     }
     if !found.is_empty() {

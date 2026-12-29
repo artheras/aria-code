@@ -2810,6 +2810,25 @@ fn execute_tool_with_xlsx_write_mode(
                     .and_then(|path| super::physical_tools::execute_inspect_3d_asset(&path))
             }
         }
+        "generate_primitive_mesh" => {
+            let rel = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match rel {
+                Some(r) => resolve_workspace_path(workspace, r).and_then(|p| {
+                    super::physical_tools::execute_generate_primitive_mesh(
+                        args,
+                        Some(&p),
+                        allow_write,
+                    )
+                }),
+                None => {
+                    super::physical_tools::execute_generate_primitive_mesh(args, None, allow_write)
+                }
+            }
+        }
         "smooth_trajectory" => super::physical_tools::execute_smooth_trajectory(args),
         "validate_velocity" => super::physical_tools::execute_validate_velocity(args),
         "price_option" => super::quant_tools::execute_price_option(args),

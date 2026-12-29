@@ -3130,6 +3130,7 @@ fn run(options: Options) -> Result<i32, String> {
             let always_native = matches!(
                 name.as_str(),
                 "inspect_3d_asset"
+                    | "generate_primitive_mesh"
                     | "solve_spatial_constraints"
                     | "smooth_trajectory"
                     | "validate_velocity"

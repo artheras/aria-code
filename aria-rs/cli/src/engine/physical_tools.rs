@@ -40,6 +40,24 @@ pub fn tool_schemas() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "generate_primitive_mesh",
+                "description": "Deterministically generate a guaranteed watertight, outward-wound .obj primitive (box or cylinder) and optionally write it to a workspace-relative path.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "shape": { "type": "string", "enum": ["box", "cylinder"] },
+                        "size": { "type": "array", "items": { "type": "number" }, "description": "[sx, sy, sz] dimensions in meters" },
+                        "origin": { "type": "array", "items": { "type": "number" }, "description": "Optional [ox, oy, oz] min corner" },
+                        "segments": { "type": "integer", "description": "Radial segments for cylinder (default 16)" },
+                        "path": { "type": "string", "description": "Optional workspace-relative .obj path to write" }
+                    },
+                    "required": ["shape"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "smooth_trajectory",
                 "description": "Smooth a 3D waypoint trajectory under kinematic speed/acceleration limits and report peak speed, peak acceleration, and obstacle clearance.",
                 "parameters": {
@@ -104,6 +122,31 @@ pub fn execute_solve_spatial_constraints(args: &Value) -> Result<Value, String> 
 
 pub fn execute_inspect_3d_asset(path: &Path) -> Result<Value, String> {
     aria_physical::asset_3d::inspect_3d_asset_json(path)
+}
+
+pub fn execute_generate_primitive_mesh(
+    args: &Value,
+    target_path: Option<&Path>,
+    allow_write: bool,
+) -> Result<Value, String> {
+    let mut out = aria_physical::asset_3d::generate_primitive_mesh_json(args)?;
+    if let Some(path) = target_path {
+        if !allow_write {
+            return Err("Refusing to write mesh file without --allow-write".into());
+        }
+        let obj = out
+            .get("obj_content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating parent directory: {e}"))?;
+        }
+        std::fs::write(path, obj).map_err(|e| format!("Failed writing mesh file: {e}"))?;
+        out["written"] = json!(true);
+        out["path"] = json!(path.display().to_string());
+    }
+    Ok(out)
 }
 
 pub fn execute_smooth_trajectory(args: &Value) -> Result<Value, String> {
@@ -175,7 +218,8 @@ pub fn check_html_canvas_sanity(content: &str) -> Vec<String> {
     warnings
 }
 
-/// Attaches `mesh_check` / `mesh_warning` or `html_warnings` to a `write_file` tool result.
+/// Unified post-write validator attaching `warnings[]` plus legacy `mesh_check` /
+/// `mesh_warning` / `html_warnings` / `json_warning` fields to a `write_file` tool result.
 pub fn attach_post_write_asset_checks(
     rel: &str,
     content: &str,
@@ -183,49 +227,61 @@ pub fn attach_post_write_asset_checks(
     result: &mut Value,
 ) {
     let lower = rel.trim().to_ascii_lowercase();
-    if [".obj", ".stl", ".gltf", ".glb"]
+    let mut warnings: Vec<String> = Vec::new();
+    if [".obj", ".stl", ".gltf", ".glb", ".urdf", ".mjcf"]
         .iter()
         .any(|ext| lower.ends_with(ext))
     {
         if let Some(path) = resolved_path {
             match aria_physical::asset_3d::inspect_3d_asset_json(path) {
                 Ok(info) => {
-                    let tris = info
-                        .get("triangle_count")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let watertight = info.get("is_watertight").and_then(Value::as_bool);
-                    if tris == 0 {
-                        result["mesh_warning"] = json!(
-                            "3D mesh has 0 triangles. For .obj files, faces must use 'f v1 v2 v3' with 1-based vertex indices (not 'e' or 0-based indices)."
-                        );
-                    } else if watertight == Some(false) {
-                        result["mesh_warning"] = json!(format!(
-                            "3D mesh is not watertight (boundary_edges={}, non_manifold_edges={}). Repair winding/edges before 3D printing or volume estimation.",
-                            info.get("boundary_edge_count").and_then(Value::as_u64).unwrap_or(0),
-                            info.get("non_manifold_edge_count").and_then(Value::as_u64).unwrap_or(0)
-                        ));
+                    let is_robot_xml = lower.ends_with(".urdf") || lower.ends_with(".mjcf");
+                    if !is_robot_xml {
+                        let tris = info
+                            .get("triangle_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let watertight = info.get("is_watertight").and_then(Value::as_bool);
+                        if tris == 0 {
+                            let w = "3D mesh has 0 triangles. For .obj files, faces must use 'f v1 v2 v3' with 1-based vertex indices (not 'e' or 0-based indices).".to_owned();
+                            result["mesh_warning"] = json!(&w);
+                            warnings.push(w);
+                        } else if watertight == Some(false) {
+                            let w = format!(
+                                "3D mesh is not watertight (boundary_edges={}, non_manifold_edges={}). Repair winding/edges before 3D printing or volume estimation.",
+                                info.get("boundary_edge_count").and_then(Value::as_u64).unwrap_or(0),
+                                info.get("non_manifold_edge_count").and_then(Value::as_u64).unwrap_or(0)
+                            );
+                            result["mesh_warning"] = json!(&w);
+                            warnings.push(w);
+                        }
                     }
                     result["mesh_check"] = info;
                 }
                 Err(e) => {
-                    result["mesh_warning"] = json!(format!("3D mesh inspection failed: {e}"));
+                    let w = format!("3D/robot asset inspection failed: {e}");
+                    result["mesh_warning"] = json!(&w);
+                    warnings.push(w);
                 }
             }
         }
     }
     if lower.ends_with(".html") || lower.ends_with(".htm") {
-        let warnings = check_html_canvas_sanity(content);
-        if !warnings.is_empty() {
-            result["html_warnings"] = json!(warnings);
+        let html_w = check_html_canvas_sanity(content);
+        if !html_w.is_empty() {
+            warnings.extend(html_w.iter().cloned());
+            result["html_warnings"] = json!(html_w);
         }
     }
     if lower.ends_with(".json") {
         if let Err(e) = serde_json::from_str::<Value>(content) {
-            result["json_warning"] = json!(format!(
-                "Invalid JSON syntax: {e}. Fix the JSON before finishing."
-            ));
+            let w = format!("Invalid JSON syntax: {e}. Fix the JSON before finishing.");
+            result["json_warning"] = json!(&w);
+            warnings.push(w);
         }
+    }
+    if !warnings.is_empty() {
+        result["warnings"] = json!(warnings);
     }
 }
 
@@ -254,9 +310,11 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("Invalid JSON syntax"));
+        assert_eq!(bad["warnings"].as_array().unwrap().len(), 1);
 
         let mut good = json!({ "ok": true });
         attach_post_write_asset_checks("clearance.json", r#"{"ok":true}"#, None, &mut good);
         assert!(good.get("json_warning").is_none());
+        assert!(good.get("warnings").is_none());
     }
 }
