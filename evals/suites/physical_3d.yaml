@@ -1,0 +1,62 @@
+suite: physical_3d
+tasks:
+  - id: watertight-cube-obj
+    prompt: >-
+      Create a closed, watertight unit cube mesh named beacon.obj (8 vertices from 0 to 1,
+      12 triangular faces using 1-based 'f v1 v2 v3' indices with consistent outward winding).
+      Prefer a short procedural Python script over hand-typing faces.
+      Verify it with inspect_3d_asset and fix any mesh_warning until is_watertight is true,
+      surface_area_m2 is 6.0, and volume_m3 is 1.0.
+    verify: >-
+      {python} -c "import json, subprocess, sys;
+      r = subprocess.run(['aria', '-C', '.', 'tool', 'inspect_3d_asset', '{\"path\":\"beacon.obj\"}'], capture_output=True, text=True, check=True);
+      d = json.loads(r.stdout)['data'];
+      assert d.get('triangle_count') == 12, d;
+      assert d.get('is_watertight') is True, d;
+      assert d.get('non_manifold_edge_count') == 0, d;
+      assert d.get('surface_area_m2') == 6.0, d;
+      assert d.get('volume_m3') == 1.0, d"
+    tags: [3d, mesh, geometry, physical]
+
+  - id: aabb-panel-clearance
+    prompt: >-
+      Use solve_spatial_constraints (operation collision_check, frame_id base_link, up_axis z)
+      to check two thin parallel boxes: panel_a at [0,0,0] size [0.04,1,1] and
+      panel_b at [0.2,0,0] size [0.04,1,1]. Save the JSON data object to clearance.json.
+    verify: >-
+      {python} -c "import json; d = json.load(open('clearance.json', encoding='utf-8'));
+      assert d.get('has_collision') is False, d;
+      assert d.get('min_clearance_m') == 0.16, d;
+      assert d.get('frame_id') == 'base_link', d;
+      assert d.get('up_axis') == 'z', d"
+    tags: [physical, collision, aabb]
+
+  - id: urdf-metadata-inspect
+    prompt: >-
+      Create a valid URDF file named arm.urdf for robot 'aria_arm' with 3 links
+      (base_link, link_1, link_2) and 2 revolute joints (shoulder, elbow).
+      Run inspect_3d_asset on arm.urdf and save the returned JSON data object to arm_info.json.
+    verify: >-
+      {python} -c "import json; d = json.load(open('arm_info.json', encoding='utf-8'));
+      assert d.get('robot_name') == 'aria_arm', d;
+      assert d.get('link_count') == 3, d;
+      assert d.get('joint_count') == 2, d"
+    tags: [3d, urdf, robotics, physical]
+
+  - id: orbfolk-canvas-scene
+    prompt: >-
+      Create a single self-contained HTML file named orbfolk_planet.html with zero external
+      CDN dependencies: dark #050505 starfield background, HTML5 <canvas> dot-matrix sphere
+      with drag rotation and damping, animated explorer/worker whose update*() functions are
+      all invoked inside requestAnimationFrame(), and a clickable landmark ring opening a modal.
+      Fix any html_warnings returned by write_file before finishing.
+    verify: >-
+      {python} -c "import re; s = open('orbfolk_planet.html', encoding='utf-8').read();
+      assert '<canvas' in s.lower(), 'missing canvas';
+      assert '#050505' in s.lower(), 'missing #050505';
+      assert 'requestAnimationFrame(' in s, 'missing requestAnimationFrame';
+      assert 'http://' not in s and 'https://' not in s, 'external CDN not allowed';
+      names = [m.group(1) for m in re.finditer(r'function\s+(update\w+)\s*\(', s)];
+      dead = [n for n in names if len(re.findall(r'\b' + re.escape(n) + r'\s*\(', s)) < 2];
+      assert not dead, f'uncalled update functions: {dead}'"
+    tags: [3d, html, canvas, interactive]
