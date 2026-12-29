@@ -63,7 +63,7 @@ flowchart LR
 | **Career Copilot** | [`artheras/career-service`](https://github.com/artheras/career-service) | 简历解析、JD 匹配、Greenhouse/Lever/Ashby 与订阅邮件解析、SQLite 投递追踪 |
 | **Financial Service** | [`artheras/financial-service`](https://github.com/artheras/financial-service) | 财报指标、Piotroski F / Altman Z''、组合回测与 Bearer 鉴权 `streamable-http` |
 | **Computer Use** | [`artheras/aria-computer-use`](https://github.com/artheras/aria-computer-use) | 带宿主机审批门控的受控浏览器与 macOS 自动化 |
-| **Bots & Relay** | [`services/aria-bots`](services/aria-bots/README.md) & [`go/relay`](go/relay/README.md) | 飞书/Telegram 3PL 与行情机器人，支持多轮 `--resume` |
+| **Bots & Relay** | [`services/aria-bots`](services/aria-bots/README.md) & [`services/go/relay`](services/go/relay/README.md) | 飞书/Telegram 3PL 与行情机器人，支持多轮 `--resume` |
 
 ## 快速开始
 

@@ -64,7 +64,7 @@ flowchart LR
 | **Career Copilot** | [`artheras/career-service`](https://github.com/artheras/career-service) | Honest resume parsing, JD matching, Greenhouse/Lever/Ashby & job-alert ingestion, SQLite tracker |
 | **Financial Service** | [`artheras/financial-service`](https://github.com/artheras/financial-service) | Statements, Piotroski F / Altman Z'', portfolio backtests, and Bearer-protected `streamable-http` |
 | **Computer Use** | [`artheras/aria-computer-use`](https://github.com/artheras/aria-computer-use) | Controlled browser & macOS automation with host approval hooks |
-| **Bots & Relay** | [`services/aria-bots`](services/aria-bots/README.md) & [`go/relay`](go/relay/README.md) | Feishu/Telegram 3PL & market bots with multi-turn `--resume` |
+| **Bots & Relay** | [`services/aria-bots`](services/aria-bots/README.md) & [`services/go/relay`](services/go/relay/README.md) | Feishu/Telegram 3PL & market bots with multi-turn `--resume` |
 
 When many MCP tools are connected (above `mcp.lazySchemaThreshold`, default `12`, or when `mcp.schemaMode` is `"lazy"` in `.aria/settings.json`), Aria Code injects a compact MCP tool catalog instead of dumping every full JSON schema into every turn and loads full parameter schemas on demand via `describe_mcp_tools` (cached for the session; set `"eager"` to always send all schemas). Long-running MCP `tools/call` requests automatically attach a `progressToken` and stream `notifications/progress` updates live in the interactive TUI and as structured `mcp.progress` JSONL events in `aria exec` / `aria stream`.
 
