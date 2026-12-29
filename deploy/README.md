@@ -8,7 +8,7 @@ the repository root as their build context.
 | Local application, Ollama and optional bots | `deploy/compose.yaml` | `docker compose -f deploy/compose.yaml up --build` |
 | Relay and Caddy | `deploy/compose.prod.yaml` | `docker compose -f deploy/compose.prod.yaml up --build -d` |
 | Relay image | `deploy/Dockerfile.relay` | `docker build -f deploy/Dockerfile.relay -t aria-relay .` |
-| Project-review image | `go/projectreview/Dockerfile` | `docker build -f go/projectreview/Dockerfile -t aria-review .` |
+| Project-review image | `services/go/projectreview/Dockerfile` | `docker build -f services/go/projectreview/Dockerfile -t aria-review .` |
 | Application image | Root `Dockerfile` | `docker build -t aria-code .` |
 | Bot image | `services/aria-bots/Dockerfile` | `docker build -f services/aria-bots/Dockerfile -t aria-bots .` |
 
@@ -30,6 +30,6 @@ explicitly selected no-traffic candidate configuration. Moving files does not
 deploy an image or change an external trigger.
 
 The identical former `Dockerfile.review` and `Dockerfile.review-go` are consolidated
-into `go/projectreview/Dockerfile`. Update any external Dockerfile-path setting
+into `services/go/projectreview/Dockerfile`. Update any external Dockerfile-path setting
 to that canonical path before its next build. CI builds and health-checks the
 canonical image once.

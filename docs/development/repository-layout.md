@@ -6,9 +6,9 @@ than the date or migration batch that created a file.
 
 ```text
 aria-code/
-├── rust/                     # Cargo workspace: cli, core, protocol, session,
+├── aria-rs/                     # Cargo workspace: cli, core, protocol, session,
 │                             # graph, physical and quant
-├── go/                       # Runtime compatibility and independent programs
+├── services/go/                       # Runtime compatibility and independent programs
 │   ├── runtime/
 │   ├── buildtools/
 │   ├── projectreview/        # Service source and canonical Dockerfile
@@ -56,8 +56,8 @@ Published HTML pages, CNAME, sitemap and assets retain their existing locations.
 
 - Use the [script index](../../scripts/README.md) for maintainer commands. Keep
   test-input generators with their fixtures and preserve published installer URLs.
-- Add Rust execution contracts to the appropriate existing crate; CLI-specific
-  IO stays in the host. Do not rename the language roots just for appearance.
+- Add Rust execution contracts to the appropriate existing crate under `aria-rs/`;
+  CLI-specific IO stays in the host. Keep Go compatibility modules under `services/go/`.
 - Put a separately runnable service beside its own package/module manifest.
   Colocate its Dockerfile when that service owns the image; document its build
   context explicitly.

@@ -1,14 +1,14 @@
 """The relay's contract, black-box: what the deployed relay must do.
 
-The relay was Python until 2026-11 and is now Go (go/relay). These tests
+The relay was Python until 2026-11 and is now Go (services/go/relay). These tests
 pinned the Python relay's behaviour before it was removed, and now hold the Go
 relay to it. They start a real relay process, talk to it only over HTTP and
 WebSocket, and stand in for Feishu with a local fake:
 
-    (cd go/relay && go build -o aria-relay .) && pytest tests/test_relay_contract.py
+    (cd services/go/relay && go build -o aria-relay .) && pytest tests/test_relay_contract.py
 
 ARIA_RELAY_COMMAND names another build (CI uses a race-instrumented one);
-without it the tests use go/relay/aria-relay and skip when it is not built.
+without it the tests use services/go/relay/aria-relay and skip when it is not built.
 Each test gets a fresh process and database.
 """
 
@@ -45,7 +45,7 @@ REPO = Path(__file__).resolve().parents[1]
 TOKEN_A, TOKEN_B = "a" * 43, "b" * 43
 CODE_A, CODE_B = "ABCDEFGHJKLM", "NPQRSTUVWXYZ"
 VERIFY = "tok"
-GO_RELAY = REPO / "go" / "relay" / ("aria-relay.exe" if os.name == "nt" else "aria-relay")
+GO_RELAY = REPO / "services" / "go" / "relay" / ("aria-relay.exe" if os.name == "nt" else "aria-relay")
 
 
 def _relay_argv() -> list[str]:
@@ -55,7 +55,7 @@ def _relay_argv() -> list[str]:
     if not GO_RELAY.exists():
         # The general test jobs do not build Go; .github/workflows/go-relay.yml
         # builds the relay and runs this file with ARIA_RELAY_COMMAND set.
-        pytest.skip("build the Go relay first: cd go/relay && go build -o aria-relay .")
+        pytest.skip("build the Go relay first: cd services/go/relay && go build -o aria-relay .")
     return [str(GO_RELAY)]
 
 

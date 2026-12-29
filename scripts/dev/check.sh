@@ -10,22 +10,22 @@ if [ ! -x "$PY" ]; then
 fi
 
 echo "==> [1/6] Rust fmt + clippy"
-(cd "$ROOT/rust" && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings)
+(cd "$ROOT/aria-rs" && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings)
 
 echo "==> [2/6] Rust workspace tests (cli, graph, physical, quant)"
-(cd "$ROOT/rust" && cargo test --workspace)
+(cd "$ROOT/aria-rs" && cargo test --workspace)
 
 echo "==> [3/6] Go vet & unit tests"
 for mod in buildtools projectreview relay runtime; do
-  if [ -d "$ROOT/go/$mod" ]; then
-    (cd "$ROOT/go/$mod" && go vet ./... && go test ./...)
+  if [ -d "$ROOT/services/go/$mod" ]; then
+    (cd "$ROOT/services/go/$mod" && go vet ./... && go test ./...)
   fi
 done
 
 echo "==> [4/6] Ruff + Python architecture/contract tests"
 "$PY" -m ruff check . --select E9,F821,F823 --statistics
-if [ -z "${ARIA_NATIVE_BINARY:-}" ] && [ -x "$ROOT/rust/target/debug/aria-native" ]; then
-  export ARIA_NATIVE_BINARY="$ROOT/rust/target/debug/aria-native"
+if [ -z "${ARIA_NATIVE_BINARY:-}" ] && [ -x "$ROOT/aria-rs/target/debug/aria-native" ]; then
+  export ARIA_NATIVE_BINARY="$ROOT/aria-rs/target/debug/aria-native"
 fi
 "$PY" -m pytest -q \
   tests/test_container_entrypoints.py \

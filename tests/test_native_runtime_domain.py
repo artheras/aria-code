@@ -85,7 +85,7 @@ def command_for(kind):
     return [binary, command]
 
 
-FIXTURE_FILE = Path(__file__).resolve().parents[1] / "rust/quant/tests/fixtures/strategy-backtest.json"
+FIXTURE_FILE = Path(__file__).resolve().parents[1] / "aria-rs/quant/tests/fixtures/strategy-backtest.json"
 FIXTURES = json.loads(FIXTURE_FILE.read_text(encoding="utf-8"))
 
 

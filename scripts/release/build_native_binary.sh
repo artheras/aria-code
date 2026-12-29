@@ -95,10 +95,10 @@ if [[ "${SKIP_NATIVE_INDEXER:-}" != "1" ]]; then
   command -v go >/dev/null || { echo "Go is required to assemble native releases." >&2; exit 1; }
   echo "── Bundling the native indexer (aria-native) ──"
   if command -v rustup >/dev/null 2>&1; then
-    (cd "$PROJECT_ROOT/rust" && rustup show >/dev/null)   # the toolchain rust-toolchain.toml pins
+    (cd "$PROJECT_ROOT/aria-rs" && rustup show >/dev/null)   # the toolchain rust-toolchain.toml pins
   fi
-  go -C "$PROJECT_ROOT/go/buildtools" run . --root "$PROJECT_ROOT" --frontend "$BIN_DIR"
-  go -C "$PROJECT_ROOT/go/buildtools" run . verify "$BIN_DIR"
+  go -C "$PROJECT_ROOT/services/go/buildtools" run . --root "$PROJECT_ROOT" --frontend "$BIN_DIR"
+  go -C "$PROJECT_ROOT/services/go/buildtools" run . verify "$BIN_DIR"
 fi
 
 echo "── Running PyInstaller for the MCP server binary (--onedir) ──"
@@ -126,7 +126,7 @@ echo "── Running PyInstaller for the MCP server binary (--onedir) ──"
 # the signing loop below signs it with the rest of the folder.
 if [[ "${SKIP_NATIVE_INDEXER:-}" != "1" ]]; then
   echo "── Bundling the Rust engine for the MCP server ──"
-  go -C "$PROJECT_ROOT/go/buildtools" run . runtime --root "$PROJECT_ROOT" "$MCP_BIN_DIR"
+  go -C "$PROJECT_ROOT/services/go/buildtools" run . runtime --root "$PROJECT_ROOT" "$MCP_BIN_DIR"
   "$MCP_BIN_PATH" --version | grep -q "aria-native mcp" \
     || { echo "the MCP server did not hand over to the Rust engine" >&2; exit 1; }
 fi
@@ -175,7 +175,7 @@ fi
 archive_builds() {
   rm -rf "$RELEASE_DIR"
   for d in "${BIN_DIRS[@]}"; do
-    go -C "$PROJECT_ROOT/go/buildtools" run . pack "$d" "$RELEASE_DIR"
+    go -C "$PROJECT_ROOT/services/go/buildtools" run . pack "$d" "$RELEASE_DIR"
   done
 }
 

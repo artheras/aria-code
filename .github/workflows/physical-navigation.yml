@@ -2,7 +2,7 @@ name: Native navigation simulation
 on:
   pull_request:
     paths:
-      - 'rust/**'
+      - 'aria-rs/**'
       - 'tests/test_native_physical.py'
       - 'tests/test_warehouse_task_agent.py'
       - 'src/aria_code/agents/warehouse/**'
@@ -10,7 +10,7 @@ on:
   push:
     branches: [main]
     paths:
-      - 'rust/**'
+      - 'aria-rs/**'
       - 'tests/test_native_physical.py'
       - 'tests/test_warehouse_task_agent.py'
       - 'src/aria_code/agents/warehouse/**'
@@ -39,9 +39,9 @@ jobs:
           cache: 'pip'
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust
+          workspaces: aria-rs
       - name: Rust format and service tests
-        working-directory: rust
+        working-directory: aria-rs
         run: |
           rustup component add rustfmt
           cargo fmt --all --check

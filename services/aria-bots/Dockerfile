@@ -10,14 +10,14 @@
 # Saved session conversion and the bot engine are built from the Rust workspace.
 FROM rust:1-bookworm AS native-engine
 WORKDIR /src/rust
-COPY rust/Cargo.toml rust/Cargo.lock ./
-COPY rust/cli ./cli
-COPY rust/core ./core
-COPY rust/protocol ./protocol
-COPY rust/session ./session
-COPY rust/graph ./graph
-COPY rust/physical ./physical
-COPY rust/quant ./quant
+COPY aria-rs/Cargo.toml aria-rs/Cargo.lock ./
+COPY aria-rs/cli ./cli
+COPY aria-rs/core ./core
+COPY aria-rs/protocol ./protocol
+COPY aria-rs/session ./session
+COPY aria-rs/graph ./graph
+COPY aria-rs/physical ./physical
+COPY aria-rs/quant ./quant
 # aria-native build.rs resolves the shared product version from the repo root.
 COPY src/aria_code/_version.py /src/src/aria_code/_version.py
 RUN cargo build --release --locked -p aria-native -p aria-session --bin aria --bin aria-session-history \

@@ -16,7 +16,7 @@ name: Build Native Binaries
 on:
   pull_request:
     paths:
-      - 'rust/**'
+      - 'aria-rs/**'
       - 'src/aria_code/apps/cli/native_entry.py'
       - 'src/aria_code/apps/cli/native_branding.py'
       - 'src/aria_code/apps/cli/app_server.py'
@@ -24,7 +24,7 @@ on:
       - 'scripts/release/pyinstaller_collect_args.py'
       - 'src/aria_code/agents/warehouse/navigation.schema.json'
       - 'tests/test_native_mcp_contract.py'
-      - 'go/buildtools/**'
+      - 'services/go/buildtools/**'
       - '.github/workflows/build-native-binaries.yml'
   push:
     tags:
@@ -115,7 +115,7 @@ jobs:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go/buildtools/go.mod
+          go-version-file: services/go/buildtools/go.mod
           cache: false
       - uses: actions/setup-python@v7
         with:
@@ -178,7 +178,7 @@ jobs:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go/buildtools/go.mod
+          go-version-file: services/go/buildtools/go.mod
           cache: false
       - uses: actions/setup-python@v7
         with:
@@ -196,17 +196,17 @@ jobs:
           src/aria_code/apps/cli/main.py
       - name: Bundle the native indexer (aria-native)
         # The Rust project-graph indexer, in _internal/ where the frozen CLI
-        # looks for it (go/buildtools). Builds and runs it.
+        # looks for it (services/go/buildtools). Builds and runs it.
         shell: bash
         run: |
-          (cd rust && rustup show)   # installs the toolchain rust/rust-toolchain.toml pins
-          go -C go/buildtools run . --root "$GITHUB_WORKSPACE" --frontend "$GITHUB_WORKSPACE/dist-native/dist/${{ env.BIN_NAME }}"
-          go -C go/buildtools run . verify "$PWD/dist-native/dist/${{ env.BIN_NAME }}"
+          (cd aria-rs && rustup show)   # installs the toolchain aria-rs/rust-toolchain.toml pins
+          go -C services/go/buildtools run . --root "$GITHUB_WORKSPACE" --frontend "$GITHUB_WORKSPACE/dist-native/dist/${{ env.BIN_NAME }}"
+          go -C services/go/buildtools run . verify "$PWD/dist-native/dist/${{ env.BIN_NAME }}"
       - name: Smoke test
         run: dist-native\dist\${{ env.BIN_NAME }}\${{ env.BIN_NAME }}.exe --version
       - name: Archive build directory
         shell: bash
-        run: go -C go/buildtools run . pack "$PWD/dist-native/dist/${{ env.BIN_NAME }}" "$PWD/dist-native/release"
+        run: go -C services/go/buildtools run . pack "$PWD/dist-native/dist/${{ env.BIN_NAME }}" "$PWD/dist-native/release"
       - uses: actions/upload-artifact@v7
         with:
           name: aria-code-windows-x64
@@ -223,7 +223,7 @@ jobs:
       - name: Bundle the Rust engine for the MCP server
         # aria-code-mcp hands over to `aria-native mcp-serve` beside it.
         shell: bash
-        run: go -C go/buildtools run . runtime --root "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/dist-native/dist/${{ env.MCP_BIN_NAME }}"
+        run: go -C services/go/buildtools run . runtime --root "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/dist-native/dist/${{ env.MCP_BIN_NAME }}"
       - name: Smoke test (MCP server binary)
         shell: bash
         run: |
@@ -232,7 +232,7 @@ jobs:
           grep -q "aria-native mcp" <<< "$out" || { echo "::error::the MCP server did not hand over to the Rust engine"; exit 1; }
       - name: Archive the MCP server build directory
         shell: bash
-        run: go -C go/buildtools run . pack "$PWD/dist-native/dist/${{ env.MCP_BIN_NAME }}" "$PWD/dist-native/release"
+        run: go -C services/go/buildtools run . pack "$PWD/dist-native/dist/${{ env.MCP_BIN_NAME }}" "$PWD/dist-native/release"
       - uses: actions/upload-artifact@v7
         with:
           name: aria-code-mcp-windows-x64
@@ -266,7 +266,7 @@ jobs:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go/buildtools/go.mod
+          go-version-file: services/go/buildtools/go.mod
           cache: false
       - uses: actions/setup-python@v7
         with:
@@ -286,13 +286,13 @@ jobs:
           src/aria_code/apps/cli/main.py
       - name: Bundle the native indexer (aria-native)
         # The Rust project-graph indexer, in _internal/ where the frozen CLI
-        # looks for it (go/buildtools). Builds and runs it.
+        # looks for it (services/go/buildtools). Builds and runs it.
         env:
           ARIA_RUST_TARGET: ${{ matrix.rust_target }}
         run: |
-          (cd rust && rustup show)   # installs the toolchain rust/rust-toolchain.toml pins
-          go -C go/buildtools run . --root "$GITHUB_WORKSPACE" --frontend "$GITHUB_WORKSPACE/dist-native/dist/${{ env.BIN_NAME }}"
-          go -C go/buildtools run . verify "$PWD/dist-native/dist/${{ env.BIN_NAME }}"
+          (cd aria-rs && rustup show)   # installs the toolchain aria-rs/rust-toolchain.toml pins
+          go -C services/go/buildtools run . --root "$GITHUB_WORKSPACE" --frontend "$GITHUB_WORKSPACE/dist-native/dist/${{ env.BIN_NAME }}"
+          go -C services/go/buildtools run . verify "$PWD/dist-native/dist/${{ env.BIN_NAME }}"
       - name: The frontend needs no newer glibc than 2.17
         run: |
           python - "dist-native/dist/${{ env.BIN_NAME }}/_internal/aria" <<'CHECK'
@@ -306,7 +306,7 @@ jobs:
       - name: Smoke test
         run: dist-native/dist/${{ env.BIN_NAME }}/${{ env.BIN_NAME }} --version
       - name: Archive build directory
-        run: go -C go/buildtools run . pack "$PWD/dist-native/dist/${{ env.BIN_NAME }}" "$PWD/dist-native/release"
+        run: go -C services/go/buildtools run . pack "$PWD/dist-native/dist/${{ env.BIN_NAME }}" "$PWD/dist-native/release"
       - uses: actions/upload-artifact@v7
         with:
           name: aria-code-linux-${{ matrix.arch }}
@@ -322,14 +322,14 @@ jobs:
           src/aria_code/aria_mcp_server.py
       - name: Bundle the Rust engine for the MCP server
         # aria-code-mcp hands over to `aria-native mcp-serve` beside it.
-        run: go -C go/buildtools run . runtime --root "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/dist-native/dist/${{ env.MCP_BIN_NAME }}"
+        run: go -C services/go/buildtools run . runtime --root "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/dist-native/dist/${{ env.MCP_BIN_NAME }}"
       - name: Smoke test (MCP server binary)
         run: |
           out="$(dist-native/dist/${{ env.MCP_BIN_NAME }}/${{ env.MCP_BIN_NAME }} --version)"
           echo "$out"
           grep -q "aria-native mcp" <<< "$out" || { echo "::error::the MCP server did not hand over to the Rust engine"; exit 1; }
       - name: Archive the MCP server build directory
-        run: go -C go/buildtools run . pack "$PWD/dist-native/dist/${{ env.MCP_BIN_NAME }}" "$PWD/dist-native/release"
+        run: go -C services/go/buildtools run . pack "$PWD/dist-native/dist/${{ env.MCP_BIN_NAME }}" "$PWD/dist-native/release"
       - uses: actions/upload-artifact@v7
         with:
           name: aria-code-mcp-linux-${{ matrix.arch }}
@@ -410,10 +410,10 @@ jobs:
           ref: ${{ inputs.tag || github.event.pull_request.head.sha || github.ref_name }}
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go/buildtools/go.mod
+          go-version-file: services/go/buildtools/go.mod
           cache: false
       - name: Build native package assembler
-        run: go -C go/buildtools build -o "$RUNNER_TEMP/aria-bundle" .
+        run: go -C services/go/buildtools build -o "$RUNNER_TEMP/aria-bundle" .
       - uses: actions/setup-node@v7
         with:
           node-version: "20"

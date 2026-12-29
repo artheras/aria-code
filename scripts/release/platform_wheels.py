@@ -7,7 +7,7 @@ engine. This script takes that wheel and the five native release archives
 and writes one wheel per platform with ``aria-native``, ``aria-runtime``,
 and ``aria-quant`` in ``aria_code/_bin/``. pip
 picks the wheel for its platform; ``aria`` then starts the Rust frontend,
-which runs the Go engine beside it (``rust/cli/src/runtime.rs``).
+which runs the Go engine beside it (``aria-rs/cli/src/runtime.rs``).
 
 Each wheel's tag is read from its binaries, not assumed: the newest glibc
 symbol version on Linux, the minimum macOS version a Mach-O file declares.

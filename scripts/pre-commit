@@ -18,10 +18,10 @@ echo "▸ pre-commit checks"
 
 if printf '%s\n' "$STAGED" | grep -q '\.rs$'; then
   if command -v cargo >/dev/null 2>&1; then
-    if (cd rust && cargo fmt --check >/dev/null 2>&1); then
+    if (cd aria-rs && cargo fmt --check >/dev/null 2>&1); then
       say "✓ rustfmt"
     else
-      say "✗ cargo fmt --check failed (run: cd rust && cargo fmt)"
+      say "✗ cargo fmt --check failed (run: cd aria-rs && cargo fmt)"
       fail=1
     fi
   fi

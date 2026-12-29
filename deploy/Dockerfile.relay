@@ -1,16 +1,16 @@
 # deploy/Dockerfile.relay — Aria's Feishu relay (Go), the production image
 # (cloudbuild.yaml → Cloud Run; docker compose -f deploy/compose.prod.yaml).
 #
-# The relay moved from Python (aria_relay_server.py) to Go (go/relay). Same
+# The relay moved from Python (aria_relay_server.py) to Go (services/go/relay). Same
 # endpoints, environment (PORT, DB_PATH, RELAY_STORE, FEISHU_*, RELAY_SECRET,
 # MESSAGE_TIMEOUT) and SQLite/Firestore layout, so a deploy keeps every binding
 # and machine credential. tests/test_relay_contract.py holds it to the contract.
 
 FROM golang:1.27.3-alpine AS build
 WORKDIR /src
-COPY go/relay/go.mod go/relay/go.sum ./
+COPY services/go/relay/go.mod services/go/relay/go.sum ./
 RUN go mod download
-COPY go/relay/*.go ./
+COPY services/go/relay/*.go ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /aria-relay .
 RUN mkdir /data && chown 65532:65532 /data
 

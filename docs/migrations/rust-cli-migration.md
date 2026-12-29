@@ -24,11 +24,11 @@ cargo build --release --locked
 cd ..
 export ARIA_PYTHON="$PWD/.venv/bin/python"
 export PYTHONPATH="$PWD/src"
-rust/target/release/aria-native --help
-rust/target/release/aria-native run -- --version
-rust/target/release/aria-native run
-rust/target/release/aria-native -C ./my-project tool read_file '{"path":"README.md"}'
-rust/target/release/aria-native -C ./my-project tool --approve-write edit_file \
+aria-rs/target/release/aria-native --help
+aria-rs/target/release/aria-native run -- --version
+aria-rs/target/release/aria-native run
+aria-rs/target/release/aria-native -C ./my-project tool read_file '{"path":"README.md"}'
+aria-rs/target/release/aria-native -C ./my-project tool --approve-write edit_file \
   '{"path":"app.py","old_string":"old","new_string":"new"}'
 ```
 
@@ -121,7 +121,7 @@ other languages and the identifier scan for references, all in Python. The
 parser's grammar and Unicode tables grow the binary from 0.6 MB to 5.5 MB and
 `--version` by about 0.3 ms.
 
-Native releases ship it: `go/buildtools` builds
+Native releases ship it: `services/go/buildtools` builds
 `aria-native` on each release runner and copies it into the PyInstaller build's
 contents folder (`_internal/`, `sys._MEIPASS` at run time), runs it, and fails
 the build if it does not answer. On macOS it is signed and notarized with the
@@ -136,10 +136,10 @@ wire contract.
 
 Rust owns the CLI and local, per-repository work: entry points, tool bridging,
 indexing, stored-state commands and the opt-in TUI. The opt-in Go relay under
-`go/relay` implements the existing HTTP/WebSocket and storage contract, with
+`services/go/relay` implements the existing HTTP/WebSocket and storage contract, with
 race tests and shared Python/Go contract tests in its own CI workflow. Production
 still deploys the Python relay on Google Cloud. See
-[the Go relay guide](../../go/relay/README.md) for staging checks before a traffic switch.
+[the Go relay guide](../../services/go/relay/README.md) for staging checks before a traffic switch.
 
 The combined Rust entry point includes both project-graph indexing and the
 native state/update commands below. CI exercises both in one executable.
@@ -153,8 +153,8 @@ and process cleanup. The benchmark records binary size and first/warm entry-poin
 times against direct and delegated Python entry points under the same environment:
 
 ```sh
-python scripts/benchmarks/entrypoints.py --binary rust/target/release/aria-native \
-  --output rust/target/benchmark.json
+python scripts/benchmarks/entrypoints.py --binary aria-rs/target/release/aria-native \
+  --output aria-rs/target/benchmark.json
 ```
 
 This measures entry-point overhead only. Delegated chat still pays Python startup;
@@ -473,14 +473,14 @@ reminder after the runtime is ready. It respects offline mode and
 downloads or installs an update automatically. `/update` runs the existing
 explicit updater. The check does not delay startup or alter the active task.
 
-Each native release runs `go -C go/buildtools run . verify /absolute/path/to/onedir` against the frozen
+Each native release runs `go -C services/go/buildtools run . verify /absolute/path/to/onedir` against the frozen
 application before archiving. It checks product-version parity, the application
 handshake, canonical robot, real local file reads and shutdown. macOS signs the
 Python worker as well as the frontend and its libraries. Source tests also run
 paste, approvals, denial follow-up, cancellation, resize and terminal restoration
 through the prototype, formal default route and installed-console bootstrap.
 
-Go relay rollout now has `deploy/cloudbuild.go.yaml`: it builds `go/relay`, deploys a
+Go relay rollout now has `deploy/cloudbuild.go.yaml`: it builds `services/go/relay`, deploys a
 `go-candidate` revision with `--no-traffic`, preserves the existing service's
 environment/identity and probes `/status` on its production port 8080. Production
 traffic remains unchanged until the candidate's Firestore and client contracts

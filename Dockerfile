@@ -5,21 +5,21 @@
 # PORT (scripts/container-entrypoint.sh), while local containers use aria-native.
 FROM golang:1.27.3-bookworm AS go-binaries
 WORKDIR /src/relay
-COPY go/relay/go.mod go/relay/go.sum ./
+COPY services/go/relay/go.mod services/go/relay/go.sum ./
 RUN go mod download
-COPY go/relay/*.go ./
+COPY services/go/relay/*.go ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /aria-relay .
 
 FROM rust:1-bookworm AS native-cli
 WORKDIR /src/rust
-COPY rust/Cargo.toml rust/Cargo.lock ./
-COPY rust/cli ./cli
-COPY rust/core ./core
-COPY rust/protocol ./protocol
-COPY rust/session ./session
-COPY rust/graph ./graph
-COPY rust/physical ./physical
-COPY rust/quant ./quant
+COPY aria-rs/Cargo.toml aria-rs/Cargo.lock ./
+COPY aria-rs/cli ./cli
+COPY aria-rs/core ./core
+COPY aria-rs/protocol ./protocol
+COPY aria-rs/session ./session
+COPY aria-rs/graph ./graph
+COPY aria-rs/physical ./physical
+COPY aria-rs/quant ./quant
 # aria-native build.rs resolves the shared product version from the repo root.
 COPY src/aria_code/_version.py /src/src/aria_code/_version.py
 RUN cargo build --release --locked -p aria-native --bin aria \

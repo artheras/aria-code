@@ -17,7 +17,7 @@ def build_tool():
     atexit.register(shutil.rmtree, directory, True)
     binary = directory / ("aria-bundle.exe" if os.name == "nt" else "aria-bundle")
     subprocess.run(["go", "build", "-o", str(binary), "."],
-                   cwd=ROOT / "go/buildtools", check=True, capture_output=True, timeout=120)
+                   cwd=ROOT / "services/go/buildtools", check=True, capture_output=True, timeout=120)
     return binary
 
 def run_tool(*args):

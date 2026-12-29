@@ -65,7 +65,7 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go/buildtools/go.mod
+          go-version-file: services/go/buildtools/go.mod
           cache: false
 
       - name: Set up Python ${{ matrix.python-version }}
@@ -225,7 +225,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Build project-review image
-        run: docker build -f go/projectreview/Dockerfile -t aria-review:ci .
+        run: docker build -f services/go/projectreview/Dockerfile -t aria-review:ci .
 
       - name: Project-review service answers /health
         run: |

@@ -126,9 +126,9 @@ def main(argv: list[str] | None = None) -> int:
         ("", FG, False),
         ("> Review recent changes and check safety envelope tests", TEAL, True),
         ("[Aria] gemini-2.5-pro", MUTED, False),
-        ("[ok] edit_file -> rust/physical/src/safety.rs (+182/-0)", GREEN, False),
+        ("[ok] edit_file -> aria-rs/physical/src/safety.rs (+182/-0)", GREEN, False),
         ("[ok] run_command -> cargo test -p aria-physical (24 passed, 0 failed)", GREEN, False),
-        ("[summary] tools: 2 ok, 0 failed  |  files: rust/physical/src/safety.rs", TEAL_DARK, False),
+        ("[summary] tools: 2 ok, 0 failed  |  files: aria-rs/physical/src/safety.rs", TEAL_DARK, False),
         ("All 24 aria-physical tests pass with continuous Pose2D/Twist2D safety checks.", FG, False),
     ]
 

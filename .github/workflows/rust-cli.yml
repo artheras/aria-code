@@ -3,7 +3,7 @@ name: Rust CLI
 on:
   pull_request:
     paths:
-      - 'rust/**'
+      - 'aria-rs/**'
       - 'src/aria_code/apps/cli/native_bridge.py'
       - 'src/aria_code/apps/cli/app_server.py'
       - 'src/aria_code/apps/cli/conversation_policy.py'
@@ -33,14 +33,14 @@ on:
       - 'tests/test_conversation_policy.py'
       - 'tests/test_exec_events.py'
       - 'tests/test_native_index.py'
-      - 'go/buildtools/**'
+      - 'services/go/buildtools/**'
       - 'scripts/benchmarks/entrypoints.py'
       - 'scripts/benchmarks/quant_kernels.py'
       - '.github/workflows/rust-cli.yml'
   push:
     branches: [main]
     paths:
-      - 'rust/**'
+      - 'aria-rs/**'
       - 'src/aria_code/apps/cli/native_bridge.py'
       - 'src/aria_code/apps/cli/app_server.py'
       - 'src/aria_code/apps/cli/conversation_policy.py'
@@ -70,7 +70,7 @@ on:
       - 'tests/test_conversation_policy.py'
       - 'tests/test_exec_events.py'
       - 'tests/test_native_index.py'
-      - 'go/buildtools/**'
+      - 'services/go/buildtools/**'
       - 'scripts/benchmarks/entrypoints.py'
       - 'scripts/benchmarks/quant_kernels.py'
       - '.github/workflows/rust-cli.yml'
@@ -102,22 +102,22 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go/buildtools/go.mod
+          go-version-file: services/go/buildtools/go.mod
           cache: false
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
           cache: 'pip'
       - name: Install pinned Rust toolchain
-        working-directory: rust
+        working-directory: aria-rs
         run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust
+          workspaces: aria-rs
       - name: Install Python runtime and regression runner
         run: python -m pip install -e ".[finance]" pytest pytest-timeout pytest-asyncio pyinstaller pyte
       - name: Format, lint, test and build Rust
-        working-directory: rust
+        working-directory: aria-rs
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -126,9 +126,9 @@ jobs:
       - name: Bundle into a PyInstaller-style directory (what native releases do)
         run: |
           mkdir -p "$RUNNER_TEMP/onedir/_internal"
-          go -C go/buildtools run . --root "$GITHUB_WORKSPACE" "$RUNNER_TEMP/onedir"
+          go -C services/go/buildtools run . --root "$GITHUB_WORKSPACE" "$RUNNER_TEMP/onedir"
       - name: Verify Go release assembler against the real Rust binary
-        working-directory: go/buildtools
+        working-directory: services/go/buildtools
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
@@ -136,16 +136,16 @@ jobs:
       - name: Exercise real executable and existing Python tools
         run: python -m pytest tests/test_rust_cli.py tests/test_mcp_entry_handover.py tests/test_native_mcp_contract.py tests/test_wheel_is_installable.py -q --timeout=120
       - name: Measure entry points (no cloud calls)
-        run: python scripts/benchmarks/entrypoints.py --binary "$ARIA_NATIVE_BINARY" --output rust/target/benchmark.json
+        run: python scripts/benchmarks/entrypoints.py --binary "$ARIA_NATIVE_BINARY" --output aria-rs/target/benchmark.json
       - name: Check batch pricing parity and record call latency
-        run: python scripts/benchmarks/quant_kernels.py --binary "$ARIA_QUANT_BINARY" --count 1000 --samples 3 --output rust/target/quant-kernel-benchmark.json
+        run: python scripts/benchmarks/quant_kernels.py --binary "$ARIA_QUANT_BINARY" --count 1000 --samples 3 --output aria-rs/target/quant-kernel-benchmark.json
       - name: Upload opt-in prototype and measurements
         uses: actions/upload-artifact@v7
         with:
           name: aria-native-prototype-${{ matrix.os }}
           path: |
-            rust/target/release/aria${{ matrix.exe }}
-            rust/target/release/aria-quant${{ matrix.exe }}
-            rust/target/benchmark.json
-            rust/target/quant-kernel-benchmark.json
+            aria-rs/target/release/aria${{ matrix.exe }}
+            aria-rs/target/release/aria-quant${{ matrix.exe }}
+            aria-rs/target/benchmark.json
+            aria-rs/target/quant-kernel-benchmark.json
           if-no-files-found: error

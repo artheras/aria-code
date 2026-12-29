@@ -11,7 +11,7 @@ if [ ! -d "$DESKTOP_DIR" ]; then
 fi
 
 echo "==> Building aria-native..."
-(cd "$ROOT/rust" && cargo build --bin aria-native)
+(cd "$ROOT/aria-rs" && cargo build --bin aria-native)
 
 CU_DIR="${ARIA_COMPUTER_USE_DIR:-$(cd "$ROOT/.." && pwd)/aria-computer-use}"
 if [ -d "$CU_DIR" ]; then
@@ -20,7 +20,7 @@ if [ -d "$CU_DIR" ]; then
   export ARIA_COMPUTER_USE_CLI="$CU_DIR/dist/cli.js"
 fi
 
-export ARIA_NATIVE_BINARY="$ROOT/rust/target/debug/aria-native"
+export ARIA_NATIVE_BINARY="$ROOT/aria-rs/target/debug/aria-native"
 
 echo "==> Launching ARIA Desktop with:"
 echo "    ARIA_NATIVE_BINARY=$ARIA_NATIVE_BINARY"

@@ -104,8 +104,8 @@ apps/vscode/*.vsix
 *.log
 *.pid
 *.lock
-!rust/Cargo.lock
-/rust/target/
+!aria-rs/Cargo.lock
+/aria-rs/target/
 nohup.out
 
 # ── Build/packaging output (generated, not source) ────────────────────────────
@@ -116,8 +116,8 @@ docs/assets/*.gif
 !docs/assets/demo-*.gif
 
 # Go relay builds
-go/relay/aria-relay
-go/relay/aria-relay-race
+services/go/relay/aria-relay
+services/go/relay/aria-relay-race
 
 # Local sibling/nested service checkouts
 services/financial-service/
