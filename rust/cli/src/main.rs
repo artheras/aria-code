@@ -115,6 +115,7 @@ Update --current is the installed aria-code product version, not the prototype v
 #[derive(Debug)]
 struct Options {
     python: OsString,
+    python_explicit: bool,
     workspace: PathBuf,
     worktree: Option<Option<String>>,
     trust_workspace_config: bool,
@@ -445,6 +446,7 @@ enum Mode {
 
 fn parse(args: Vec<OsString>) -> Result<Options, String> {
     let mut python = runtime::default_python();
+    let mut python_explicit = false;
     let mut workspace = env::current_dir().map_err(|e| e.to_string())?;
     let mut worktree: Option<Option<String>> = None;
     let mut trust_workspace_config = false;
@@ -458,7 +460,10 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
         match arg.to_str() {
             Some("--help" | "-h") => break Mode::Help,
             Some("--version" | "-V" | "version") => break Mode::Version,
-            Some("--python") => python = args.next().ok_or("--python requires an executable")?,
+            Some("--python") => {
+                python = args.next().ok_or("--python requires an executable")?;
+                python_explicit = true;
+            }
             Some("-C" | "--workspace") => {
                 workspace = args.next().ok_or("-C requires a directory")?.into()
             }
@@ -1669,6 +1674,7 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
     }
     Ok(Options {
         python,
+        python_explicit,
         workspace,
         worktree,
         trust_workspace_config,
@@ -3188,13 +3194,29 @@ fn run(options: Options) -> Result<i32, String> {
             Ok(0)
         }
         Mode::Resume { id, args } => {
+            sessions::show(&sessions::root()?, &id, true)?;
+            if !options.python_explicit && env::var("ARIA_ENGINE").as_deref() != Ok("python") {
+                let mut chat_args = vec![OsString::from("--resume"), id.into()];
+                chat_args.extend(args);
+                return engine::trust::with_trust_workspace_config(
+                    options.trust_workspace_config,
+                    || {
+                        chat::run(
+                            &options.python,
+                            &options.workspace,
+                            &chat_args,
+                            options.timeout,
+                            false,
+                        )
+                    },
+                );
+            }
             let root = state::root()?;
             let root = if root.is_absolute() {
                 root
             } else {
                 env::current_dir().map_err(|e| e.to_string())?.join(root)
             };
-            sessions::show(&sessions::root()?, &id, true)?;
             let mut forwarded = vec![OsString::from("--session"), id.into()];
             forwarded.extend(args);
             run_python(options.python, options.workspace, forwarded, Some(root))
@@ -3282,13 +3304,16 @@ fn run(options: Options) -> Result<i32, String> {
             params,
             approved,
         } => {
-            if matches!(
+            let always_native = matches!(
                 name.as_str(),
                 "inspect_3d_asset"
                     | "solve_spatial_constraints"
                     | "smooth_trajectory"
                     | "validate_velocity"
-            ) {
+            );
+            if always_native
+                || (!options.python_explicit && env::var("ARIA_ENGINE").as_deref() != Ok("python"))
+            {
                 let response =
                     engine::tools::execute_tool(&options.workspace, &name, &params, approved);
                 println!("{response}");
@@ -3395,6 +3420,7 @@ fn has_native_subcommand(args: &[OsString]) -> bool {
                 | "agent"
                 | "ask"
                 | "version"
+                | "resume"
         )
     })
 }
@@ -4071,6 +4097,7 @@ mod tests {
             "agent",
             "ask",
             "version",
+            "resume",
             "providers",
             "tool",
             "physical",

@@ -48,6 +48,7 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
                     crate::stream::parse_exec_argv(forwarded.into_iter().chain(iter))?;
                 return Ok(Options {
                     python,
+                    python_explicit: false,
                     workspace,
                     worktree,
                     trust_workspace_config,
@@ -123,6 +124,7 @@ pub fn options(mut args: Vec<OsString>, terminal: bool) -> Result<Options, Strin
     }
     Ok(Options {
         python,
+        python_explicit: false,
         workspace: if interactive { workspace } else { invocation },
         worktree,
         trust_workspace_config,
