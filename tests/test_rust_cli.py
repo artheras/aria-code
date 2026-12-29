@@ -336,3 +336,90 @@ def main():
     assert result.returncode != 0
     assert "Event exceeds 1 MiB" in result.stderr
     assert not result.stdout
+
+
+def test_formal_aria_name_runs_native_commands_without_python(tmp_path):
+    """Verify the formal `aria` executable name stays native and never falls back to Python."""
+    formal = tmp_path / ("aria.exe" if os.name == "nt" else "aria")
+    shutil.copy2(os.environ["ARIA_NATIVE_BINARY"], formal)
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path),
+        "ARIA_HOME": str(tmp_path / "state"),
+        "PYTHONIOENCODING": "utf-8",
+    }
+
+    for flag in ("--help", "--version", "version"):
+        res = subprocess.run([str(formal), flag], capture_output=True, text=True, env=env, timeout=10)
+        assert res.returncode == 0, f"{flag} failed: {res.stderr}"
+        assert "ModuleNotFoundError" not in res.stderr
+
+    add = subprocess.run(
+        [
+            str(formal), "providers", "add", "lan-ollama",
+            "--base-url", "http://127.0.0.1:11434",
+            "--protocol", "ollama",
+            "--default-model", "qwen2.5:7b",
+        ],
+        capture_output=True, text=True, env=env, timeout=10,
+    )
+    assert add.returncode == 0, add.stderr
+    listed = subprocess.run(
+        [str(formal), "providers", "list", "--json"],
+        capture_output=True, text=True, env=env, timeout=10,
+    )
+    assert listed.returncode == 0, listed.stderr
+    data = json.loads(listed.stdout)
+    assert any(p["id"] == "lan-ollama" and p["protocol"] == "ollama" for p in data["custom_providers"])
+
+    removed = subprocess.run(
+        [str(formal), "providers", "remove", "lan-ollama"],
+        capture_output=True, text=True, env=env, timeout=10,
+    )
+    assert removed.returncode == 0, removed.stderr
+
+    cube = tmp_path / "cube.obj"
+    cube.write_text(
+        "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+        "v 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n"
+        "f 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\n"
+        "f 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\n"
+        "f 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n",
+        encoding="utf-8",
+    )
+    inspect = subprocess.run(
+        [str(formal), "-C", str(tmp_path), "tool", "inspect_3d_asset", '{"path":"cube.obj"}'],
+        capture_output=True, text=True, env=env, timeout=10,
+    )
+    assert inspect.returncode == 0, inspect.stderr
+    mesh = json.loads(inspect.stdout)["data"]
+    assert mesh["is_watertight"] is True
+    assert mesh["volume_m3"] == 1.0
+    assert mesh["surface_area_m2"] == 6.0
+
+    spatial_req = json.dumps({
+        "operation": "collision_check",
+        "frame_id": "base_link",
+        "up_axis": "z",
+        "objects": [
+            {"name": "panel_a", "type": "box", "position": [0, 0, 0], "size": [0.04, 1, 1]},
+            {"name": "panel_b", "type": "box", "position": [0.2, 0, 0], "size": [0.04, 1, 1]},
+        ],
+    })
+    spatial = subprocess.run(
+        [str(formal), "-C", str(tmp_path), "tool", "solve_spatial_constraints", spatial_req],
+        capture_output=True, text=True, env=env, timeout=10,
+    )
+    assert spatial.returncode == 0, spatial.stderr
+    sp = json.loads(spatial.stdout)["data"]
+    assert sp["has_collision"] is False
+    assert sp["min_clearance_m"] == 0.16
+    assert sp["frame_id"] == "base_link"
+    assert sp["up_axis"] == "z"
+
+    phys = subprocess.run(
+        [str(formal), "physical", "solve"],
+        input=spatial_req, capture_output=True, text=True, env=env, timeout=10,
+    )
+    assert phys.returncode == 0, phys.stderr
+    assert json.loads(phys.stdout)["result"]["min_clearance_m"] == 0.16

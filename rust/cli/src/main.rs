@@ -4066,6 +4066,27 @@ mod tests {
     }
 
     #[test]
+    fn has_native_subcommand_covers_formal_cli_commands() {
+        for cmd in [
+            "agent",
+            "ask",
+            "version",
+            "providers",
+            "tool",
+            "physical",
+            "doctor",
+            "eval",
+            "chat",
+            "exec",
+        ] {
+            assert!(
+                has_native_subcommand(&[OsString::from(cmd)]),
+                "has_native_subcommand missing `{cmd}`"
+            );
+        }
+    }
+
+    #[test]
     fn parses_receipt_subcommand_and_worktree_approval_flags() {
         let r1 = options(&["receipt", "latest", "--json"]).unwrap();
         assert!(

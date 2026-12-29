@@ -46,3 +46,23 @@ If you run a dedicated Blender or OpenSCAD MCP server, register it in `.aria/mcp
   }
 }
 ```
+
+## 4. Built-in 3D & Physics Verification Tools
+
+The native `aria` binary includes zero-dependency geometry and physics checks (no Python runtime required):
+
+```bash
+# Inspect mesh triangle count, bounding box, watertightness, manifold edges, area, and volume
+aria -C . tool inspect_3d_asset '{"path":"model.obj"}'
+
+# Exact AABB box-box / box-sphere / sphere-sphere clearance with explicit frame_id and up_axis
+aria -C . tool solve_spatial_constraints '{"operation":"collision_check","frame_id":"base_link","up_axis":"z","objects":[{"name":"panel_a","type":"box","position":[0,0,0],"size":[0.04,1,1]},{"name":"panel_b","type":"box","position":[0.2,0,0],"size":[0.04,1,1]}]}'
+
+# Direct physical service solve via stdin
+echo '{"operation":"collision_check","objects":[...]}' | aria physical solve
+```
+
+When the coding agent writes files with `write_file`:
+- `.obj`, `.stl`, `.gltf`, and `.glb` outputs automatically include `mesh_check` (and `mesh_warning` for 0 triangles or non-watertight geometry).
+- `.html` / `.htm` files containing `<canvas>` automatically run static sanity checks (`html_warnings`) for missing `requestAnimationFrame()` or declared-but-uncalled `update*()` functions.
+- Additional physics tools available to the agent: `smooth_trajectory` and `validate_velocity`.

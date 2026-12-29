@@ -105,6 +105,31 @@ model_providers:
 
 同名声明会覆盖内置项——用户显式写下的配置优先。
 
+## 原生 CLI 管理自定义 Provider（`aria providers`）
+
+原生二进制 `aria` 支持直接管理 `~/.aria-code/config.json` 中的 `model_providers`（支持 `openai`、`anthropic`、`gemini`、`ollama` 四种协议，且强制只存环境变量名 `--api-key-env`，拒绝写入明文 `--api-key`）：
+
+```bash
+# 查看内置预设与用户自定义 provider
+aria providers list --json
+
+# 添加局域网 Ollama
+aria providers add lan-ollama \
+  --base-url http://192.168.1.50:11434 \
+  --protocol ollama \
+  --default-model qwen2.5:7b
+
+# 添加自定义 OpenAI 兼容网关（仅记录环境变量名）
+aria providers add my-gateway \
+  --base-url https://llm.internal.example.com/v1 \
+  --protocol openai \
+  --api-key-env MY_GATEWAY_API_KEY \
+  --default-model qwen-72b
+
+# 删除自定义 provider
+aria providers remove lan-ollama
+```
+
 ## 排查
 
 ```
