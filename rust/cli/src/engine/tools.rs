@@ -2904,10 +2904,47 @@ fn execute_tool_with_xlsx_write_mode(
             },
         );
     }
-    match result {
+    let mut out = match result {
         Ok(data) => json!({ "ok": true, "data": data }),
         Err(err) => json!({ "ok": false, "error": err }),
+    };
+    if let Some(hint) = recovery_hint_for_tool(name, &out) {
+        out["hint"] = json!(hint);
     }
+    out
+}
+
+fn recovery_hint_for_tool(name: &str, out: &Value) -> Option<&'static str> {
+    let ok = out.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    if !ok && matches!(name, "edit_file" | "multi_edit") {
+        let err = out
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if err.contains("not unique") || err.contains("multiple") || err.contains("occurrences") {
+            return Some(
+                "Target text matched multiple locations. Re-read with read_file and include more surrounding context lines, or use multi_edit.",
+            );
+        }
+        if err.contains("not found") || err.contains("did not match") || err.contains("no match") {
+            return Some(
+                "Target text did not match the current file. Re-read the target region with read_file to verify exact whitespace and indentation before retrying.",
+            );
+        }
+    }
+    if name == "run_command" {
+        let exit_code = out
+            .pointer("/data/exit_code")
+            .and_then(Value::as_i64)
+            .or_else(|| out.get("exit_code").and_then(Value::as_i64));
+        if exit_code.is_some_and(|code| code != 0) {
+            return Some(
+                "Command exited non-zero. Fix the first reported error before making speculative edits, then re-run only the narrowest failing check first.",
+            );
+        }
+    }
+    None
 }
 
 fn execute_read_skill(workspace: &Path, args: &Value) -> Result<Value, String> {
@@ -4064,5 +4101,26 @@ mod tests {
         fs::remove_file(wt1.path.join("dirty.txt")).unwrap();
         remove_managed_worktree(ws, "demo", false).unwrap();
         assert!(!wt1.path.exists());
+    }
+
+    #[test]
+    fn recovery_hint_for_tool_guides_edit_and_command_failures() {
+        let non_unique = json!({ "ok": false, "error": "old_string is not unique in file" });
+        assert!(recovery_hint_for_tool("edit_file", &non_unique)
+            .unwrap()
+            .contains("more surrounding context"));
+
+        let missing = json!({ "ok": false, "error": "Target text not found" });
+        assert!(recovery_hint_for_tool("edit_file", &missing)
+            .unwrap()
+            .contains("read_file"));
+
+        let failed_cmd = json!({ "ok": true, "data": { "exit_code": 101 } });
+        assert!(recovery_hint_for_tool("run_command", &failed_cmd)
+            .unwrap()
+            .contains("first reported error"));
+
+        let ok_cmd = json!({ "ok": true, "data": { "exit_code": 0 } });
+        assert!(recovery_hint_for_tool("run_command", &ok_cmd).is_none());
     }
 }

@@ -235,10 +235,7 @@ pub fn run_native_agent_with_history_streaming_steerable(
     let agent = super::super::ollama::http_agent(base_url, timeout);
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
-    let mut empty_answer_retries = 0usize;
-    let mut asset_warning_retries = 0usize;
-    let mut saw_tool_call = false;
-    let mut pending_asset_warning: Option<String> = None;
+    let mut retry_state = cloud_loops::LoopRetryState::default();
     let mut repeat_guard = super::super::turn_recovery::RepeatCallGuard::new(2);
     let max_rounds_clamped = max_rounds.clamp(1, 16);
     let mut budget = super::super::turn_recovery::TurnBudget::new(
@@ -364,27 +361,11 @@ pub fn run_native_agent_with_history_streaming_steerable(
                 }));
                 continue;
             }
-            if let Some(warning) = pending_asset_warning.take() {
-                if asset_warning_retries < 1 {
-                    asset_warning_retries += 1;
-                    if !content.is_empty() {
-                        messages.push(json!({ "role": "assistant", "content": content }));
-                    }
-                    messages.push(json!({
-                        "role": "user",
-                        "content": format!(
-                            "Tool validation reported unresolved 3D/HTML warning(s):\n{warning}\nPlease fix the file before finishing."
-                        )
-                    }));
-                    continue;
+            if let Some(nudge) = retry_state.final_answer_nudge(&content) {
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
                 }
-            }
-            if content.trim().is_empty() && saw_tool_call && empty_answer_retries < 1 {
-                empty_answer_retries += 1;
-                messages.push(json!({
-                    "role": "user",
-                    "content": "You executed tool(s) but returned an empty response. Complete any remaining requested steps or provide a concise summary of what was created and verified."
-                }));
+                messages.push(json!({ "role": "user", "content": nudge }));
                 continue;
             }
             if let Some(nudge) = guard.verify_nudge(workspace) {
@@ -425,7 +406,7 @@ pub fn run_native_agent_with_history_streaming_steerable(
                 "function": { "name": c.name, "arguments": c.arguments }
             })).collect::<Vec<_>>()
         }));
-        saw_tool_call = true;
+        retry_state.mark_tool_call();
         let results = guard.execute_batch_cancelable(
             workspace,
             &calls,
@@ -435,11 +416,7 @@ pub fn run_native_agent_with_history_streaming_steerable(
             &mut on_tool,
         )?;
         for (call, content_str) in calls.iter().zip(results.iter()) {
-            cloud_loops::update_pending_asset_warning(
-                &mut pending_asset_warning,
-                &call.name,
-                content_str,
-            );
+            retry_state.record_tool_result(&call.name, content_str);
             messages.push(json!({
                 "role": "tool",
                 "content": content_str,

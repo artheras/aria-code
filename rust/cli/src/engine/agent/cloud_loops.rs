@@ -67,6 +67,44 @@ fn gemini_signed_model_parts(raw: &str) -> Option<Vec<Value>> {
 
 /// Compact older Gemini `contents` entries when estimated token usage exceeds
 /// `max_tokens`, always cutting at a plain `user` text turn so `functionCall` /
+/// Shared per-turn retry state across Ollama, OpenAI, Anthropic, and Gemini agent loops.
+#[derive(Default)]
+pub(super) struct LoopRetryState {
+    saw_tool_call: bool,
+    empty_answer_retries: usize,
+    asset_warning_retries: usize,
+    pending_asset_warning: Option<String>,
+}
+
+impl LoopRetryState {
+    pub(super) fn mark_tool_call(&mut self) {
+        self.saw_tool_call = true;
+    }
+
+    pub(super) fn record_tool_result(&mut self, tool_name: &str, result_json: &str) {
+        update_pending_asset_warning(&mut self.pending_asset_warning, tool_name, result_json);
+    }
+
+    pub(super) fn final_answer_nudge(&mut self, content: &str) -> Option<String> {
+        if let Some(warning) = self.pending_asset_warning.take() {
+            if self.asset_warning_retries < 1 {
+                self.asset_warning_retries += 1;
+                return Some(format!(
+                    "Tool validation reported unresolved 3D/HTML warning(s):\n{warning}\nPlease fix the file before finishing."
+                ));
+            }
+        }
+        if content.trim().is_empty() && self.saw_tool_call && self.empty_answer_retries < 1 {
+            self.empty_answer_retries += 1;
+            return Some(
+                "You executed tool(s) but returned an empty response. Complete any remaining requested steps or provide a concise summary of what was created and verified."
+                    .to_owned(),
+            );
+        }
+        None
+    }
+}
+
 /// Tracks the latest unresolved 3D/HTML validation warning emitted by `write_file`.
 /// Clears the pending warning when a subsequent `write_file` succeeds with no warnings.
 pub(super) fn update_pending_asset_warning(
@@ -183,10 +221,7 @@ pub(super) fn run_messages_agent_with_history(
 
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
-    let mut empty_answer_retries = 0usize;
-    let mut asset_warning_retries = 0usize;
-    let mut saw_tool_call = false;
-    let mut pending_asset_warning: Option<String> = None;
+    let mut retry_state = LoopRetryState::default();
     let mut repeat_guard = super::super::turn_recovery::RepeatCallGuard::new(2);
     let max_rounds_clamped = max_rounds.clamp(1, 16);
     let mut budget = super::super::turn_recovery::TurnBudget::new(
@@ -270,27 +305,11 @@ pub(super) fn run_messages_agent_with_history(
                 }));
                 continue;
             }
-            if let Some(warning) = pending_asset_warning.take() {
-                if asset_warning_retries < 1 {
-                    asset_warning_retries += 1;
-                    if !content.is_empty() {
-                        messages.push(json!({ "role": "assistant", "content": content }));
-                    }
-                    messages.push(json!({
-                        "role": "user",
-                        "content": format!(
-                            "Tool validation reported unresolved 3D/HTML warning(s):\n{warning}\nPlease fix the file before finishing."
-                        )
-                    }));
-                    continue;
+            if let Some(nudge) = retry_state.final_answer_nudge(&content) {
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
                 }
-            }
-            if content.trim().is_empty() && saw_tool_call && empty_answer_retries < 1 {
-                empty_answer_retries += 1;
-                messages.push(json!({
-                    "role": "user",
-                    "content": "You executed tool(s) but returned an empty response. Complete any remaining requested steps or provide a concise summary of what was created and verified."
-                }));
+                messages.push(json!({ "role": "user", "content": nudge }));
                 continue;
             }
             if let Some(nudge) = guard.verify_nudge(workspace) {
@@ -338,7 +357,7 @@ pub(super) fn run_messages_agent_with_history(
             }));
         }
         messages.push(json!({ "role": "assistant", "content": assistant_blocks }));
-        saw_tool_call = true;
+        retry_state.mark_tool_call();
 
         let planned: Vec<_> = calls.iter().map(|(_, call)| call.clone()).collect();
         let results = guard.execute_serial_batch_cancelable(
@@ -353,7 +372,7 @@ pub(super) fn run_messages_agent_with_history(
             .into_iter()
             .zip(results)
             .map(|((id, call), content)| {
-                update_pending_asset_warning(&mut pending_asset_warning, &call.name, &content);
+                retry_state.record_tool_result(&call.name, &content);
                 json!({
                     "type":"tool_result","tool_use_id":id,"content":content
                 })
@@ -397,10 +416,7 @@ pub(super) fn run_gemini_agent_with_history(
 
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
-    let mut empty_answer_retries = 0usize;
-    let mut asset_warning_retries = 0usize;
-    let mut saw_tool_call = false;
-    let mut pending_asset_warning: Option<String> = None;
+    let mut retry_state = LoopRetryState::default();
     let mut repeat_guard = super::super::turn_recovery::RepeatCallGuard::new(2);
     let max_rounds_clamped = max_rounds.clamp(1, 16);
     let mut budget = super::super::turn_recovery::TurnBudget::new(
@@ -462,31 +478,11 @@ pub(super) fn run_gemini_agent_with_history(
                 }));
                 continue;
             }
-            if let Some(warning) = pending_asset_warning.take() {
-                if asset_warning_retries < 1 {
-                    asset_warning_retries += 1;
-                    if !content.is_empty() {
-                        contents.push(json!({ "role": "model", "parts": [{ "text": content }] }));
-                    }
-                    contents.push(json!({
-                        "role": "user",
-                        "parts": [{
-                            "text": format!(
-                                "Tool validation reported unresolved 3D/HTML warning(s):\n{warning}\nPlease fix the file before finishing."
-                            )
-                        }]
-                    }));
-                    continue;
+            if let Some(nudge) = retry_state.final_answer_nudge(&content) {
+                if !content.is_empty() {
+                    contents.push(json!({ "role": "model", "parts": [{ "text": content }] }));
                 }
-            }
-            if content.trim().is_empty() && saw_tool_call && empty_answer_retries < 1 {
-                empty_answer_retries += 1;
-                contents.push(json!({
-                    "role": "user",
-                    "parts": [{
-                        "text": "You executed tool(s) but returned an empty response. Complete any remaining requested steps or provide a concise summary of what was created and verified."
-                    }]
-                }));
+                contents.push(json!({ "role": "user", "parts": [{ "text": nudge }] }));
                 continue;
             }
             if let Some(nudge) = guard.verify_nudge(workspace) {
@@ -533,7 +529,7 @@ pub(super) fn run_gemini_agent_with_history(
             }
         }
         contents.push(json!({ "role": "model", "parts": model_parts }));
-        saw_tool_call = true;
+        retry_state.mark_tool_call();
 
         let results = guard.execute_batch_cancelable(
             workspace,
@@ -545,7 +541,7 @@ pub(super) fn run_gemini_agent_with_history(
         )?;
         let mut response_parts = Vec::new();
         for (call, content_str) in calls.into_iter().zip(results) {
-            update_pending_asset_warning(&mut pending_asset_warning, &call.name, &content_str);
+            retry_state.record_tool_result(&call.name, &content_str);
             response_parts.push(json!({
                 "functionResponse": {
                     "name": call.name,
@@ -815,10 +811,7 @@ pub(super) fn run_cloud_agent_at_endpoint(
 
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
-    let mut empty_answer_retries = 0usize;
-    let mut asset_warning_retries = 0usize;
-    let mut saw_tool_call = false;
-    let mut pending_asset_warning: Option<String> = None;
+    let mut retry_state = LoopRetryState::default();
     let mut repeat_guard = super::super::turn_recovery::RepeatCallGuard::new(2);
     let max_rounds_clamped = max_rounds.clamp(1, 16);
     let mut budget = super::super::turn_recovery::TurnBudget::new(
@@ -901,27 +894,11 @@ pub(super) fn run_cloud_agent_at_endpoint(
                 }));
                 continue;
             }
-            if let Some(warning) = pending_asset_warning.take() {
-                if asset_warning_retries < 1 {
-                    asset_warning_retries += 1;
-                    if !content.is_empty() {
-                        messages.push(json!({ "role": "assistant", "content": content }));
-                    }
-                    messages.push(json!({
-                        "role": "user",
-                        "content": format!(
-                            "Tool validation reported unresolved 3D/HTML warning(s):\n{warning}\nPlease fix the file before finishing."
-                        )
-                    }));
-                    continue;
+            if let Some(nudge) = retry_state.final_answer_nudge(&content) {
+                if !content.is_empty() {
+                    messages.push(json!({ "role": "assistant", "content": content }));
                 }
-            }
-            if content.trim().is_empty() && saw_tool_call && empty_answer_retries < 1 {
-                empty_answer_retries += 1;
-                messages.push(json!({
-                    "role": "user",
-                    "content": "You executed tool(s) but returned an empty response. Complete any remaining requested steps or provide a concise summary of what was created and verified."
-                }));
+                messages.push(json!({ "role": "user", "content": nudge }));
                 continue;
             }
             if let Some(nudge) = guard.verify_nudge(workspace) {
@@ -964,7 +941,7 @@ pub(super) fn run_cloud_agent_at_endpoint(
             })).collect::<Vec<_>>()
         }));
         let planned: Vec<_> = calls.iter().map(|(_, call)| call.clone()).collect();
-        saw_tool_call = true;
+        retry_state.mark_tool_call();
         let results = guard.execute_serial_batch_cancelable(
             workspace,
             &planned,
@@ -974,7 +951,7 @@ pub(super) fn run_cloud_agent_at_endpoint(
             &mut *on_tool,
         )?;
         for ((id, call), content) in calls.into_iter().zip(results) {
-            update_pending_asset_warning(&mut pending_asset_warning, &call.name, &content);
+            retry_state.record_tool_result(&call.name, &content);
             messages.push(json!({"role":"tool","tool_call_id":id,"content":content}));
         }
     }
@@ -1058,5 +1035,30 @@ mod reasoning_echo_tests {
         .to_string();
         assert_eq!(gemini_signed_model_parts(&unsigned), None);
         assert_eq!(gemini_signed_model_parts("not json"), None);
+    }
+
+    #[test]
+    fn loop_retry_state_nudges_once_for_asset_warning_and_empty_reply() {
+        let mut st = LoopRetryState::default();
+        st.mark_tool_call();
+        st.record_tool_result("write_file", r#"{"ok":true,"mesh_warning":"0 triangles"}"#);
+        let first = st.final_answer_nudge("Done").unwrap();
+        assert!(first.contains("0 triangles"));
+        assert!(st.final_answer_nudge("Done").is_none());
+
+        // Subsequent clean write clears warning.
+        st.record_tool_result(
+            "write_file",
+            r#"{"ok":true,"mesh_warning":"non-watertight"}"#,
+        );
+        st.record_tool_result("write_file", r#"{"ok":true}"#);
+        assert!(st.final_answer_nudge("Done").is_none());
+
+        // Empty reply after tool call nudges once.
+        assert!(st
+            .final_answer_nudge("   ")
+            .unwrap()
+            .contains("empty response"));
+        assert!(st.final_answer_nudge("   ").is_none());
     }
 }
