@@ -214,7 +214,7 @@ def test_malformed_crashed_or_oversized_worker_fails(native, tmp_path, body):
     result = subprocess.run([binary, "--python", sys.executable, "-C", str(tmp_path), "tool", "read_file", "{}"], capture_output=True, env=env, timeout=10)
     assert result.returncode == 2
     assert not result.stdout
-    assert b"aria-native:" in result.stderr
+    assert b"aria:" in result.stderr
 
 
 def test_timeout_kills_worker_and_descendants(native, tmp_path):

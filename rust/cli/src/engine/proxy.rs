@@ -432,13 +432,13 @@ pub fn render_client_config(target: &str, listen: &str) -> Result<String, String
     let base_http = format!("http://{listen}");
     let normalized = target.trim().to_ascii_lowercase();
     let claude = format!(
-        "## Claude Code (Anthropic Proxy + Clean-Slate MCP)\n```bash\n# Terminal 1 (start proxy):\naria-native proxy --listen {listen} --upstream https://api.anthropic.com/v1\n\n# Terminal 2 (run Claude Code):\nANTHROPIC_BASE_URL={base_http} claude\n```"
+        "## Claude Code (Anthropic Proxy + Clean-Slate MCP)\n```bash\n# Terminal 1 (start proxy):\naria proxy --listen {listen} --upstream https://api.anthropic.com/v1\n\n# Terminal 2 (run Claude Code):\nANTHROPIC_BASE_URL={base_http} claude\n```"
     );
     let cursor = format!(
-        "## Cursor / Windsurf / Antigravity (MCP Handoff + OpenAI Base URL)\n```json\n{{\n  \"mcpServers\": {{\n    \"aria-context\": {{\n      \"command\": \"aria-native\",\n      \"args\": [\"mcp-serve\", \"--allow-write\"]\n    }}\n  }}\n}}\n```\nOpenAI-compatible Base URL: `{base_http}/v1`"
+        "## Cursor / Windsurf / Antigravity (MCP Handoff + OpenAI Base URL)\n```json\n{{\n  \"mcpServers\": {{\n    \"aria-context\": {{\n      \"command\": \"aria\",\n      \"args\": [\"mcp-serve\", \"--allow-write\"]\n    }}\n  }}\n}}\n```\nOpenAI-compatible Base URL: `{base_http}/v1`"
     );
     let openai = format!(
-        "## Cline / Roo Code / Continue / OpenAI Clients\n- **Base URL**: `{base_http}/v1`\n- **Start Proxy**: `aria-native proxy --listen {listen} --upstream https://api.openai.com/v1`\n- **Health & Token Savings**: `curl {base_http}/stats`"
+        "## Cline / Roo Code / Continue / OpenAI Clients\n- **Base URL**: `{base_http}/v1`\n- **Start Proxy**: `aria proxy --listen {listen} --upstream https://api.openai.com/v1`\n- **Health & Token Savings**: `curl {base_http}/stats`"
     );
 
     match normalized.as_str() {

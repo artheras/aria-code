@@ -1763,7 +1763,7 @@ fn run(options: Options) -> Result<i32, String> {
             Ok(0)
         }
         Mode::Version => {
-            println!("aria-native {} (experimental)", env!("CARGO_PKG_VERSION"));
+            println!("aria-code {} (experimental)", env!("ARIA_PRODUCT_VERSION"));
             Ok(0)
         }
         Mode::Physical(args) => aria_physical::entry(&args),
@@ -2381,7 +2381,7 @@ fn run(options: Options) -> Result<i32, String> {
             Ok(0)
         }
         Mode::McpVersion => {
-            println!("aria-native mcp {}", env!("CARGO_PKG_VERSION"));
+            println!("aria mcp {}", env!("ARIA_PRODUCT_VERSION"));
             Ok(0)
         }
         Mode::Bridge {
@@ -3466,7 +3466,7 @@ fn main() {
         if let Err(error) =
             engine::tabular_tool::run_host(std::io::stdin().lock(), std::io::stdout().lock())
         {
-            eprintln!("aria-native: {error}");
+            eprintln!("aria: {error}");
             std::process::exit(1);
         }
         return;
@@ -3478,7 +3478,7 @@ fn main() {
                 std::io::stdin().lock(),
                 std::io::stdout().lock(),
             ) {
-                eprintln!("aria-native: {error}");
+                eprintln!("aria: {error}");
                 std::process::exit(1);
             }
             return;
@@ -3512,7 +3512,7 @@ fn main() {
     let code = match options.and_then(run) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("aria-native: {error}");
+            eprintln!("aria: {error}");
             if error == "Cancelled" {
                 130
             } else {

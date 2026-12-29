@@ -334,7 +334,7 @@ pub fn exec(
         interrupted(&cancelled, deadline, timeout)?;
         if let Some(status) = worker.child.try_wait().map_err(|e| e.to_string())? {
             if !status.success() {
-                eprintln!("aria-native: Application runtime exited with {status}");
+                eprintln!("aria: Application runtime exited with {status}");
                 return Ok(status.code().filter(|code| *code != 0).unwrap_or(1));
             }
             return Ok(turn_code);
