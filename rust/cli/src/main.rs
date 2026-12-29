@@ -8,6 +8,7 @@ mod engine;
 mod frontend;
 mod local_model;
 mod model_select;
+mod providers_cli;
 mod render;
 mod review_gate;
 mod review_parse;
@@ -194,97 +195,6 @@ enum PackAction {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ProvidersCmd {
-    List { json: bool },
-    Add(engine::cloud::CustomProviderConfig),
-    Remove(String),
-}
-
-fn parse_providers_args(args: &[String]) -> Result<ProvidersCmd, String> {
-    let usage = "Usage:\n  aria providers [list] [--json]\n  aria providers add <id> --base-url URL [--protocol openai|anthropic|gemini|ollama] [--name NAME] [--api-key-env ENV] [--default-model MODEL]\n  aria providers remove <id>";
-    match args.first().map(String::as_str) {
-        None => Ok(ProvidersCmd::List { json: false }),
-        Some("--json") if args.len() == 1 => Ok(ProvidersCmd::List { json: true }),
-        Some("list") => {
-            let mut json = false;
-            for arg in &args[1..] {
-                if arg == "--json" {
-                    json = true;
-                } else {
-                    return Err(usage.to_owned());
-                }
-            }
-            Ok(ProvidersCmd::List { json })
-        }
-        Some("add") => {
-            let Some(id) = args.get(1).filter(|s| !s.starts_with('-')) else {
-                return Err(usage.to_owned());
-            };
-            let mut base_url: Option<String> = None;
-            let mut protocol = "openai".to_owned();
-            let mut name: Option<String> = None;
-            let mut api_key_env: Option<String> = None;
-            let mut default_model: Option<String> = None;
-            let mut i = 2;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--base-url" => {
-                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
-                        base_url = Some(val.clone());
-                        i += 2;
-                    }
-                    "--protocol" => {
-                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
-                        protocol = engine::cloud::validate_custom_provider_protocol(val)?;
-                        i += 2;
-                    }
-                    "--name" => {
-                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
-                        name = Some(val.clone());
-                        i += 2;
-                    }
-                    "--api-key-env" => {
-                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
-                        api_key_env = Some(engine::cloud::validate_env_var_name(val)?);
-                        i += 2;
-                    }
-                    "--default-model" => {
-                        let val = args.get(i + 1).ok_or_else(|| usage.to_owned())?;
-                        default_model = Some(val.clone());
-                        i += 2;
-                    }
-                    "--api-key" => {
-                        return Err(
-                            "Refusing to store a literal API key in config.json; use --api-key-env ENV_NAME instead"
-                                .to_owned(),
-                        );
-                    }
-                    _ => return Err(usage.to_owned()),
-                }
-            }
-            let Some(base_url) = base_url else {
-                return Err(format!("Missing required --base-url.\n{usage}"));
-            };
-            Ok(ProvidersCmd::Add(engine::cloud::CustomProviderConfig {
-                id: id.trim().to_ascii_lowercase(),
-                name: name.unwrap_or_else(|| id.trim().to_owned()),
-                base_url,
-                protocol,
-                api_key_env,
-                default_model,
-            }))
-        }
-        Some("remove" | "rm") => {
-            if args.len() != 2 || args[1].trim().is_empty() {
-                return Err(usage.to_owned());
-            }
-            Ok(ProvidersCmd::Remove(args[1].trim().to_owned()))
-        }
-        _ => Err(usage.to_owned()),
-    }
-}
-
 #[derive(Debug)]
 enum Mode {
     Help,
@@ -392,7 +302,7 @@ enum Mode {
     },
     Stream(engine::stream_mode::StreamOptions),
     App(engine::app_mode::AppOptions),
-    Providers(ProvidersCmd),
+    Providers(providers_cli::ProvidersCmd),
     Daemon(String),
     Backtest(PathBuf),
     Contract,
@@ -756,7 +666,7 @@ fn parse(args: Vec<OsString>) -> Result<Options, String> {
                             .map_err(|_| "providers arguments must be UTF-8".to_string())
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let cmd = parse_providers_args(&rest)?;
+                let cmd = providers_cli::parse_args(&rest)?;
                 break Mode::Providers(cmd);
             }
             Some("daemon") => {
@@ -2415,94 +2325,7 @@ fn run(options: Options) -> Result<i32, String> {
                 true,
             )
         }
-        Mode::Providers(cmd) => match cmd {
-            ProvidersCmd::List { json: _ } => {
-                let rows: Vec<Value> = engine::provider_presets::PROVIDER_PRESETS
-                    .iter()
-                    .map(|p| {
-                        let key_set = p.env_key.is_empty()
-                            || env::var(p.env_key)
-                                .map(|v| !v.trim().is_empty())
-                                .unwrap_or(false);
-                        json!({
-                            "id": p.id,
-                            "name": p.name,
-                            "base_url": p.base_url,
-                            "model": p.model,
-                            "env_key": p.env_key,
-                            "key_set": key_set,
-                            "key_url": p.key_url,
-                            "source": "preset",
-                        })
-                    })
-                    .collect();
-                let custom: Vec<Value> = engine::cloud::load_custom_providers(&options.workspace)
-                    .into_values()
-                    .map(|c| {
-                        let key_set = c.api_key_is_set().unwrap_or(true);
-                        json!({
-                            "id": c.id,
-                            "name": c.name,
-                            "base_url": c.base_url,
-                            "protocol": c.protocol,
-                            "api_key_env": c.api_key_env,
-                            "default_model": c.default_model,
-                            "key_set": key_set,
-                            "source": "custom",
-                        })
-                    })
-                    .collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "providers": rows,
-                        "custom_providers": custom,
-                    }))
-                    .unwrap_or_default()
-                );
-                Ok(0)
-            }
-            ProvidersCmd::Add(cfg) => {
-                let path = state::root()?.join("config.json");
-                engine::cloud::save_custom_provider_to_file(&path, &cfg)?;
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "ok": true,
-                        "action": "add",
-                        "id": cfg.id.trim().to_ascii_lowercase(),
-                        "protocol": cfg.protocol,
-                        "base_url": cfg.base_url,
-                        "api_key_env": cfg.api_key_env,
-                        "default_model": cfg.default_model,
-                        "config": path.display().to_string(),
-                    }))
-                    .unwrap_or_default()
-                );
-                Ok(0)
-            }
-            ProvidersCmd::Remove(id) => {
-                let path = state::root()?.join("config.json");
-                let removed = engine::cloud::remove_custom_provider_from_file(&path, &id)?;
-                if !removed {
-                    return Err(format!(
-                        "Custom provider `{id}` not found in {}",
-                        path.display()
-                    ));
-                }
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&json!({
-                        "ok": true,
-                        "action": "remove",
-                        "id": id.trim().to_ascii_lowercase(),
-                        "config": path.display().to_string(),
-                    }))
-                    .unwrap_or_default()
-                );
-                Ok(0)
-            }
-        },
+        Mode::Providers(cmd) => providers_cli::run(cmd, &options.workspace),
         Mode::Daemon(arg) => {
             let (msg, _status) = engine::daemon::handle_daemon_command(&arg, false);
             println!("{msg}");
@@ -3932,11 +3755,11 @@ mod tests {
     fn providers_and_daemon_subcommands_parse() {
         assert!(matches!(
             options(&["providers", "--json"]).unwrap().mode,
-            Mode::Providers(ProvidersCmd::List { json: true })
+            Mode::Providers(providers_cli::ProvidersCmd::List { json: true })
         ));
         assert!(matches!(
             options(&["providers", "list"]).unwrap().mode,
-            Mode::Providers(ProvidersCmd::List { json: false })
+            Mode::Providers(providers_cli::ProvidersCmd::List { json: false })
         ));
         assert!(matches!(
             options(&[
@@ -3952,7 +3775,7 @@ mod tests {
             ])
             .unwrap()
             .mode,
-            Mode::Providers(ProvidersCmd::Add(ref cfg))
+            Mode::Providers(providers_cli::ProvidersCmd::Add(ref cfg))
                 if cfg.id == "lan-ollama"
                     && cfg.protocol == "ollama"
                     && cfg.base_url == "http://127.0.0.1:11434"
@@ -3970,7 +3793,7 @@ mod tests {
         .is_err());
         assert!(matches!(
             options(&["providers", "remove", "lan-ollama"]).unwrap().mode,
-            Mode::Providers(ProvidersCmd::Remove(ref id)) if id == "lan-ollama"
+            Mode::Providers(providers_cli::ProvidersCmd::Remove(ref id)) if id == "lan-ollama"
         ));
         assert!(matches!(
             options(&["daemon", "status"]).unwrap().mode,
