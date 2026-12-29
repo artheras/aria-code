@@ -7,6 +7,7 @@ tasks:
       Prefer a short procedural Python script over hand-typing faces.
       Verify it with inspect_3d_asset and fix any mesh_warning until is_watertight is true,
       surface_area_m2 is 6.0, and volume_m3 is 1.0.
+    fixture: physical_3d_workspace
     verify: >-
       {python} -c "import json, subprocess, sys;
       r = subprocess.run(['aria', '-C', '.', 'tool', 'inspect_3d_asset', '{\"path\":\"beacon.obj\"}'], capture_output=True, text=True, check=True);
@@ -23,6 +24,7 @@ tasks:
       Use solve_spatial_constraints (operation collision_check, frame_id base_link, up_axis z)
       to check two thin parallel boxes: panel_a at [0,0,0] size [0.04,1,1] and
       panel_b at [0.2,0,0] size [0.04,1,1]. Save the JSON data object to clearance.json.
+    fixture: physical_3d_workspace
     verify: >-
       {python} -c "import json; d = json.load(open('clearance.json', encoding='utf-8'));
       assert d.get('has_collision') is False, d;
@@ -36,6 +38,7 @@ tasks:
       Create a valid URDF file named arm.urdf for robot 'aria_arm' with 3 links
       (base_link, link_1, link_2) and 2 revolute joints (shoulder, elbow).
       Run inspect_3d_asset on arm.urdf and save the returned JSON data object to arm_info.json.
+    fixture: physical_3d_workspace
     verify: >-
       {python} -c "import json; d = json.load(open('arm_info.json', encoding='utf-8'));
       assert d.get('robot_name') == 'aria_arm', d;
@@ -50,6 +53,7 @@ tasks:
       with drag rotation and damping, animated explorer/worker whose update*() functions are
       all invoked inside requestAnimationFrame(), and a clickable landmark ring opening a modal.
       Fix any html_warnings returned by write_file before finishing.
+    fixture: physical_3d_workspace
     verify: >-
       {python} -c "import re; s = open('orbfolk_planet.html', encoding='utf-8').read();
       assert '<canvas' in s.lower(), 'missing canvas';
