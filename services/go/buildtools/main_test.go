@@ -156,7 +156,7 @@ func TestRelativeCargoTargetDirectory(t *testing.T) {
 	t.Setenv("CARGO_TARGET_DIR", "custom target")
 	binary, dir := fixture(t, true)
 	root := t.TempDir()
-	bin := filepath.Join(root, "rust", "custom target", "release")
+	bin := filepath.Join(root, "aria-rs", "custom target", "release")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -203,12 +203,12 @@ func TestRelativeCargoTargetDirectory(t *testing.T) {
 
 func TestZigbuildTargetsAnOlderGlibc(t *testing.T) {
 	t.Setenv("ARIA_RUST_TARGET", "")
-	if args, built := rustBuild("/t"); strings.Join(args, " ") != "build --release --locked -p aria-native" || built != filepath.Join("/t", "release", executable("aria")) {
+	if args, built := rustBuild("/t"); strings.Join(args, " ") != "build --release --locked -p aria-cli" || built != filepath.Join("/t", "release", executable("aria")) {
 		t.Fatal(args, built)
 	}
 	t.Setenv("ARIA_RUST_TARGET", "aarch64-unknown-linux-gnu.2.17")
 	args, built := rustBuild("/t")
-	if strings.Join(args, " ") != "zigbuild --release --locked -p aria-native --target aarch64-unknown-linux-gnu.2.17" ||
+	if strings.Join(args, " ") != "zigbuild --release --locked -p aria-cli --target aarch64-unknown-linux-gnu.2.17" ||
 		built != filepath.Join("/t", "aarch64-unknown-linux-gnu", "release", executable("aria")) {
 		t.Fatal(args, built)
 	}

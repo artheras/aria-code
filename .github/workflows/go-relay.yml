@@ -60,7 +60,7 @@ jobs:
         run: python -m pip install pytest pytest-timeout httpx websockets
       - name: Contract against the Go relay (race-instrumented)
         env:
-          ARIA_RELAY_COMMAND: ${{ github.workspace }}/go/relay/aria-relay-race
+          ARIA_RELAY_COMMAND: ${{ github.workspace }}/services/go/relay/aria-relay-race
         run: |
           python -m pytest tests/test_relay_contract.py -q --timeout=60 --basetemp="$RUNNER_TEMP/contract"
           if grep -l "DATA RACE" "$RUNNER_TEMP"/contract/*/relay.log; then

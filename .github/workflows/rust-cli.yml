@@ -122,7 +122,7 @@ jobs:
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
-          cargo build --release --locked -p aria-native -p aria-quant
+          cargo build --release --locked -p aria-cli -p aria-quant
       - name: Bundle into a PyInstaller-style directory (what native releases do)
         run: |
           mkdir -p "$RUNNER_TEMP/onedir/_internal"

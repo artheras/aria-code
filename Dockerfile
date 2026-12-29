@@ -22,7 +22,7 @@ COPY aria-rs/physical ./physical
 COPY aria-rs/quant ./quant
 # aria-native build.rs resolves the shared product version from the repo root.
 COPY src/aria_code/_version.py /src/src/aria_code/_version.py
-RUN cargo build --release --locked -p aria-native --bin aria \
+RUN cargo build --release --locked -p aria-cli --bin aria \
     && cp target/release/aria /aria
 
 FROM python:3.11-slim

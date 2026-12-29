@@ -123,11 +123,11 @@ func bundle(root, onedir string, frontend bool, output io.Writer) error {
 		targetDir = "target"
 	}
 	if !filepath.IsAbs(targetDir) {
-		targetDir = filepath.Join(root, "rust", targetDir)
+		targetDir = filepath.Join(root, "aria-rs", targetDir)
 	}
 	args, built := rustBuild(targetDir)
 	build := exec.Command("cargo", args...)
-	build.Dir = filepath.Join(root, "rust")
+	build.Dir = filepath.Join(root, "aria-rs")
 	build.Stdout, build.Stderr = output, output
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("Rust build failed: %w", err)
@@ -143,13 +143,13 @@ func bundle(root, onedir string, frontend bool, output io.Writer) error {
 
 var glibcSuffix = regexp.MustCompile(`\.\d+\.\d+$`)
 
-// rustBuild is the cargo command for aria-native and where it leaves the
+// rustBuild is the cargo command for aria-cli and where it leaves the
 // binary. ARIA_RUST_TARGET (e.g. x86_64-unknown-linux-gnu.2.17) builds with
 // cargo-zigbuild against that glibc, so the Linux frontend, and the pip
 // platform wheel that carries it, run on older distributions than the
 // build machine.
 func rustBuild(targetDir string) ([]string, string) {
-	return rustBuildPackage(targetDir, "aria-native", "aria")
+	return rustBuildPackage(targetDir, "aria-cli", "aria")
 }
 
 func rustBuildPackage(targetDir, pkg, bin string) ([]string, string) {
@@ -165,7 +165,7 @@ func rustBuildPackage(targetDir, pkg, bin string) ([]string, string) {
 func installQuant(root, targetDir, onedir string, output io.Writer) error {
 	args, built := rustBuildPackage(targetDir, "aria-quant", "aria-quant")
 	build := exec.Command("cargo", args...)
-	build.Dir = filepath.Join(root, "rust")
+	build.Dir = filepath.Join(root, "aria-rs")
 	build.Stdout, build.Stderr = output, output
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("Rust aria-quant build failed: %w", err)
@@ -203,11 +203,11 @@ func installRuntime(root, onedir string, output io.Writer) error {
 		targetDir = "target"
 	}
 	if !filepath.IsAbs(targetDir) {
-		targetDir = filepath.Join(root, "rust", targetDir)
+		targetDir = filepath.Join(root, "aria-rs", targetDir)
 	}
 	args, built := rustBuild(targetDir)
 	build := exec.Command("cargo", args...)
-	build.Dir = filepath.Join(root, "rust")
+	build.Dir = filepath.Join(root, "aria-rs")
 	build.Stdout, build.Stderr = output, output
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("Rust build failed: %w", err)

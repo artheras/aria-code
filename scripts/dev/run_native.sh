@@ -5,7 +5,7 @@ native_dev_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 native_dev_output="$native_dev_root/build/native-dev"
 mkdir -p "$native_dev_output"
 cargo build --locked --manifest-path "$native_dev_root/aria-rs/Cargo.toml" \
-  --target-dir "$native_dev_root/aria-rs/target" -p aria-native
+  --target-dir "$native_dev_root/aria-rs/target" -p aria-cli
 if [[ $# -eq 0 ]]; then
   set -- chat
 fi

@@ -20,7 +20,7 @@ COPY aria-rs/physical ./physical
 COPY aria-rs/quant ./quant
 # aria-native build.rs resolves the shared product version from the repo root.
 COPY src/aria_code/_version.py /src/src/aria_code/_version.py
-RUN cargo build --release --locked -p aria-native -p aria-session --bin aria --bin aria-session-history \
+RUN cargo build --release --locked -p aria-cli -p aria-session --bin aria --bin aria-session-history \
     && cp target/release/aria /aria \
     && cp target/release/aria-session-history /aria-session-history
 

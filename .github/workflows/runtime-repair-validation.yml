@@ -26,5 +26,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.99.0
-      - run: cargo test --locked -p aria-native
+      - run: cargo test --locked -p aria-cli
         working-directory: aria-rs

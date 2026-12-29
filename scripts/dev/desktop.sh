@@ -11,7 +11,7 @@ if [ ! -d "$DESKTOP_DIR" ]; then
 fi
 
 echo "==> Building aria-native..."
-(cd "$ROOT/aria-rs" && cargo build --bin aria-native)
+(cd "$ROOT/aria-rs" && cargo build --bin aria)
 
 CU_DIR="${ARIA_COMPUTER_USE_DIR:-$(cd "$ROOT/.." && pwd)/aria-computer-use}"
 if [ -d "$CU_DIR" ]; then
