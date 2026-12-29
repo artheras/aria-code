@@ -73,7 +73,28 @@ pub(super) struct LoopRetryState {
     saw_tool_call: bool,
     empty_answer_retries: usize,
     asset_warning_retries: usize,
+    plan_only_retries: usize,
     pending_asset_warning: Option<String>,
+}
+
+fn looks_like_unexecuted_plan(content: &str) -> bool {
+    let lower = content.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.len() > 800 {
+        return false;
+    }
+    [
+        "let's start by",
+        "i will first",
+        "first, i will",
+        "i'll start by",
+        "let me start by",
+        "我会先",
+        "我将先",
+        "首先我会",
+        "首先我将",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
 }
 
 impl LoopRetryState {
@@ -90,9 +111,17 @@ impl LoopRetryState {
             if self.asset_warning_retries < 1 {
                 self.asset_warning_retries += 1;
                 return Some(format!(
-                    "Tool validation reported unresolved 3D/HTML warning(s):\n{warning}\nPlease fix the file before finishing."
+                    "Tool validation reported unresolved file warning(s):\n{warning}\nPlease fix the file before finishing."
                 ));
             }
+        }
+        if !self.saw_tool_call && self.plan_only_retries < 1 && looks_like_unexecuted_plan(content)
+        {
+            self.plan_only_retries += 1;
+            return Some(
+                "You described a plan without calling any tools. Please execute the next step now using the appropriate tool(s)."
+                    .to_owned(),
+            );
         }
         if content.trim().is_empty() && self.saw_tool_call && self.empty_answer_retries < 1 {
             self.empty_answer_retries += 1;
@@ -105,7 +134,7 @@ impl LoopRetryState {
     }
 }
 
-/// Tracks the latest unresolved 3D/HTML validation warning emitted by `write_file`.
+/// Tracks the latest unresolved 3D/HTML/JSON validation warning emitted by `write_file`.
 /// Clears the pending warning when a subsequent `write_file` succeeds with no warnings.
 pub(super) fn update_pending_asset_warning(
     pending: &mut Option<String>,
@@ -120,6 +149,9 @@ pub(super) fn update_pending_asset_warning(
     };
     let mut found = Vec::new();
     if let Some(w) = parsed.get("mesh_warning").and_then(Value::as_str) {
+        found.push(w.to_owned());
+    }
+    if let Some(w) = parsed.get("json_warning").and_then(Value::as_str) {
         found.push(w.to_owned());
     }
     if let Some(arr) = parsed.get("html_warnings").and_then(Value::as_array) {
@@ -1060,5 +1092,27 @@ mod reasoning_echo_tests {
             .unwrap()
             .contains("empty response"));
         assert!(st.final_answer_nudge("   ").is_none());
+
+        // Plan-only reply without tool call nudges once.
+        let mut plan_st = LoopRetryState::default();
+        assert!(plan_st
+            .final_answer_nudge("I will first write arm.urdf. Let's start by creating it.")
+            .unwrap()
+            .contains("without calling any tools"));
+        assert!(plan_st
+            .final_answer_nudge("I will first write arm.urdf.")
+            .is_none());
+
+        // json_warning is tracked and nudged once.
+        let mut json_st = LoopRetryState::default();
+        json_st.mark_tool_call();
+        json_st.record_tool_result(
+            "write_file",
+            r#"{"ok":true,"json_warning":"Invalid JSON syntax"}"#,
+        );
+        assert!(json_st
+            .final_answer_nudge("Done")
+            .unwrap()
+            .contains("Invalid JSON syntax"));
     }
 }

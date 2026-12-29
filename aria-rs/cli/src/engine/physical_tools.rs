@@ -220,6 +220,13 @@ pub fn attach_post_write_asset_checks(
             result["html_warnings"] = json!(warnings);
         }
     }
+    if lower.ends_with(".json") {
+        if let Err(e) = serde_json::from_str::<Value>(content) {
+            result["json_warning"] = json!(format!(
+                "Invalid JSON syntax: {e}. Fix the JSON before finishing."
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -237,5 +244,19 @@ mod tests {
             .iter()
             .any(|w| w.contains("updateAvatar()") && w.contains("never called")));
         assert!(!warnings.iter().any(|w| w.contains("updateWorker()")));
+    }
+
+    #[test]
+    fn attach_post_write_asset_checks_flags_invalid_json() {
+        let mut bad = json!({ "ok": true });
+        attach_post_write_asset_checks("clearance.json", "{bad json}", None, &mut bad);
+        assert!(bad["json_warning"]
+            .as_str()
+            .unwrap()
+            .contains("Invalid JSON syntax"));
+
+        let mut good = json!({ "ok": true });
+        attach_post_write_asset_checks("clearance.json", r#"{"ok":true}"#, None, &mut good);
+        assert!(good.get("json_warning").is_none());
     }
 }
