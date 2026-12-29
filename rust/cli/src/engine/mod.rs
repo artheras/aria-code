@@ -46,6 +46,7 @@ pub mod ollama_models;
 pub mod pack;
 pub mod pdf_text;
 pub mod permissions;
+pub mod physical_tools;
 pub mod plan;
 pub mod plugins_healthcare;
 pub mod policy;

@@ -1,0 +1,241 @@
+//! Physical AI, 3D mesh inspection, and HTML canvas post-write checks for native tool dispatch.
+//! Mirrors `engine::quant_tools` to keep `engine::tools` focused on core workspace I/O.
+
+use serde_json::{json, Value};
+use std::path::Path;
+
+pub fn tool_schemas() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "solve_spatial_constraints",
+                "description": "Deterministic 3D collision, reachability, planar 2-link inverse kinematics, and trajectory safety checks for physical AI.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "enum": ["collision_check", "distance_matrix", "reachability_check", "inverse_kinematics_2d", "trajectory_check"]
+                        }
+                    },
+                    "required": ["operation"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "inspect_3d_asset",
+                "description": "Inspect .gltf, .glb, .obj, .stl, .urdf, .mjcf, or .xml files for geometry/mesh quality (watertightness, manifold edges, area, volume) or robot link/joint metadata.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Workspace-relative path to 3D or robot asset" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "smooth_trajectory",
+                "description": "Smooth a 3D waypoint trajectory under kinematic speed/acceleration limits and report peak speed, peak acceleration, and obstacle clearance.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "waypoints": { "type": "array", "items": { "type": "array", "items": { "type": "number" } } },
+                        "limits": {
+                            "type": "object",
+                            "properties": {
+                                "dt_s": { "type": "number" },
+                                "max_speed_mps": { "type": "number" },
+                                "max_accel_mps2": { "type": "number" },
+                                "smooth_iterations": { "type": "integer" },
+                                "smooth_alpha": { "type": "number" }
+                            },
+                            "required": ["dt_s", "max_speed_mps", "max_accel_mps2"]
+                        },
+                        "obstacles": { "type": "array", "items": { "type": "object" } }
+                    },
+                    "required": ["waypoints", "limits"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "validate_velocity",
+                "description": "Validate and clamp a 2D velocity command against kinematic limits, braking stopping distance, and obstacle clearance.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pose": {
+                            "type": "object",
+                            "properties": {
+                                "x": { "type": "number" },
+                                "y": { "type": "number" },
+                                "yaw_rad": { "type": "number" }
+                            },
+                            "required": ["x", "y", "yaw_rad"]
+                        },
+                        "cmd": {
+                            "type": "object",
+                            "properties": {
+                                "linear_mps": { "type": "number" },
+                                "angular_rps": { "type": "number" }
+                            },
+                            "required": ["linear_mps", "angular_rps"]
+                        },
+                        "obstacles": { "type": "array", "items": { "type": "object" } },
+                        "env": { "type": "object" }
+                    },
+                    "required": ["pose", "cmd"]
+                }
+            }
+        }),
+    ]
+}
+
+pub fn execute_solve_spatial_constraints(args: &Value) -> Result<Value, String> {
+    aria_physical::spatial::solve_spatial_constraints(args)
+}
+
+pub fn execute_inspect_3d_asset(path: &Path) -> Result<Value, String> {
+    aria_physical::asset_3d::inspect_3d_asset_json(path)
+}
+
+pub fn execute_smooth_trajectory(args: &Value) -> Result<Value, String> {
+    let waypoints: Vec<[f64; 3]> =
+        serde_json::from_value(args.get("waypoints").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("invalid waypoints: {e}"))?;
+    let limits: aria_physical::trajectory::KinematicLimits =
+        serde_json::from_value(args.get("limits").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("invalid limits: {e}"))?;
+    let obstacles: Vec<aria_physical::safety::ObstacleCircle> =
+        serde_json::from_value(args.get("obstacles").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("invalid obstacles: {e}"))?;
+    let report =
+        aria_physical::trajectory::smooth_trajectory_kinematic(&waypoints, &limits, &obstacles)?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+
+pub fn execute_validate_velocity(args: &Value) -> Result<Value, String> {
+    let pose: aria_physical::safety::Pose2D =
+        serde_json::from_value(args.get("pose").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("invalid pose: {e}"))?;
+    let cmd: aria_physical::safety::Twist2D =
+        serde_json::from_value(args.get("cmd").cloned().unwrap_or(Value::Null))
+            .map_err(|e| format!("invalid cmd: {e}"))?;
+    let obstacles: Vec<aria_physical::safety::ObstacleCircle> =
+        serde_json::from_value(args.get("obstacles").cloned().unwrap_or_else(|| json!([])))
+            .map_err(|e| format!("invalid obstacles: {e}"))?;
+    let env: aria_physical::safety::SafetyEnvelope = match args.get("env") {
+        Some(v) if !v.is_null() => {
+            serde_json::from_value(v.clone()).map_err(|e| format!("invalid env: {e}"))?
+        }
+        _ => aria_physical::safety::SafetyEnvelope::default(),
+    };
+    let verdict = aria_physical::safety::validate_velocity_command(pose, cmd, &obstacles, env);
+    serde_json::to_value(verdict).map_err(|e| e.to_string())
+}
+
+/// Checks single-file HTML/Canvas outputs for missing animation loops or uncalled `update*()` helpers.
+pub fn check_html_canvas_sanity(content: &str) -> Vec<String> {
+    let lower = content.to_ascii_lowercase();
+    if !lower.contains("<canvas") {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    if (lower.contains("function draw") || lower.contains("function render"))
+        && !content.contains("requestAnimationFrame(")
+    {
+        warnings.push(
+            "Canvas defines draw/render functions but never calls requestAnimationFrame().".into(),
+        );
+    }
+    let mut rest = content;
+    while let Some(pos) = rest.find("function ") {
+        let after = &rest[pos + "function ".len()..];
+        let name_end = after
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(after.len());
+        let name = &after[..name_end];
+        if name.starts_with("update") && name.len() > "update".len() {
+            let needle = format!("{name}(");
+            if content.matches(&needle).count() < 2 {
+                warnings.push(format!(
+                    "Function `{name}()` is declared but never called in the animation loop."
+                ));
+            }
+        }
+        rest = &after[name_end..];
+    }
+    warnings
+}
+
+/// Attaches `mesh_check` / `mesh_warning` or `html_warnings` to a `write_file` tool result.
+pub fn attach_post_write_asset_checks(
+    rel: &str,
+    content: &str,
+    resolved_path: Option<&Path>,
+    result: &mut Value,
+) {
+    let lower = rel.trim().to_ascii_lowercase();
+    if [".obj", ".stl", ".gltf", ".glb"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        if let Some(path) = resolved_path {
+            match aria_physical::asset_3d::inspect_3d_asset_json(path) {
+                Ok(info) => {
+                    let tris = info
+                        .get("triangle_count")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let watertight = info.get("is_watertight").and_then(Value::as_bool);
+                    if tris == 0 {
+                        result["mesh_warning"] = json!(
+                            "3D mesh has 0 triangles. For .obj files, faces must use 'f v1 v2 v3' with 1-based vertex indices (not 'e' or 0-based indices)."
+                        );
+                    } else if watertight == Some(false) {
+                        result["mesh_warning"] = json!(format!(
+                            "3D mesh is not watertight (boundary_edges={}, non_manifold_edges={}). Repair winding/edges before 3D printing or volume estimation.",
+                            info.get("boundary_edge_count").and_then(Value::as_u64).unwrap_or(0),
+                            info.get("non_manifold_edge_count").and_then(Value::as_u64).unwrap_or(0)
+                        ));
+                    }
+                    result["mesh_check"] = info;
+                }
+                Err(e) => {
+                    result["mesh_warning"] = json!(format!("3D mesh inspection failed: {e}"));
+                }
+            }
+        }
+    }
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        let warnings = check_html_canvas_sanity(content);
+        if !warnings.is_empty() {
+            result["html_warnings"] = json!(warnings);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_html_canvas_sanity_catches_uncalled_updates_and_missing_raf() {
+        let html = "<canvas id='c'></canvas><script>function draw(){ } function updateAvatar(){ } function updateWorker(){ } updateWorker();</script>";
+        let warnings = check_html_canvas_sanity(html);
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("requestAnimationFrame()")));
+        assert!(warnings
+            .iter()
+            .any(|w| w.contains("updateAvatar()") && w.contains("never called")));
+        assert!(!warnings.iter().any(|w| w.contains("updateWorker()")));
+    }
+}
