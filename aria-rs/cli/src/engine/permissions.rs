@@ -78,6 +78,9 @@ pub struct PermissionPolicy {
     pub deny: Vec<String>,
     pub ask: Vec<String>,
     pub allow_credential_paths: Vec<String>,
+    /// Parse/schema errors from settings files. Non-empty values fail closed for
+    /// network, command, and other mutating tools.
+    pub load_errors: Vec<String>,
 }
 
 fn push_rule_item(target: &mut Vec<String>, item: &Value) {
@@ -138,17 +141,29 @@ impl PermissionPolicy {
 
     #[allow(dead_code)]
     pub fn merge_file(&mut self, path: &Path) {
-        let Ok(raw) = fs::read_to_string(path) else {
-            return;
+        let raw = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                self.load_errors
+                    .push(format!("Cannot read {}: {e}", path.display()));
+                return;
+            }
         };
-        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-            return;
-        };
-        self.merge_value(&val);
+        match serde_json::from_str::<Value>(&raw) {
+            Ok(val) => self.merge_value(&val),
+            Err(e) => self
+                .load_errors
+                .push(format!("Invalid JSON in {}: {e}", path.display())),
+        }
     }
 
     #[allow(dead_code)]
     pub fn merge_value(&mut self, val: &Value) {
+        if let Err(err) = super::permission_control::validate_settings_document(val) {
+            self.load_errors.push(err);
+            return;
+        }
         let perms = val.get("permissions").unwrap_or(val);
         if let Some(mode) = perms
             .get("defaultMode")
@@ -215,6 +230,18 @@ impl PermissionPolicy {
         args: &Value,
         is_read_only: bool,
     ) -> PermissionDecision {
+        if !self.load_errors.is_empty()
+            && super::permission_control::requires_fail_closed_on_invalid_config(
+                tool_name,
+                args,
+                is_read_only,
+            )
+        {
+            return PermissionDecision::Deny(format!(
+                "Permission config is invalid; refusing `{tool_name}` ({})",
+                self.load_errors.join("; ")
+            ));
+        }
         for rule in &self.deny {
             if rule_matches(rule, tool_name, args) {
                 return PermissionDecision::Deny(format!("Denied by permission rule `{rule}`"));
@@ -504,22 +531,18 @@ pub fn write_default_settings_if_missing(workspace: &Path) -> Result<PathBuf, St
     Ok(path)
 }
 
-fn extract_specifier<'a>(tool_name: &str, args: &'a Value) -> &'a str {
-    match tool_name {
-        "run_command" | "Bash" => args.get("command").and_then(Value::as_str).unwrap_or(""),
-        "read_file" | "write_file" | "edit_file" | "multi_edit" | "Read" | "Write" | "Edit" => {
-            args.get("path").and_then(Value::as_str).unwrap_or("")
-        }
-        "web_fetch" => args.get("url").and_then(Value::as_str).unwrap_or(""),
-        _ => args
-            .get("path")
-            .or_else(|| args.get("file_path"))
-            .or_else(|| args.get("uri"))
-            .or_else(|| args.get("url"))
-            .or_else(|| args.get("command"))
-            .and_then(Value::as_str)
-            .unwrap_or(""),
-    }
+fn extract_specifier(tool_name: &str, args: &Value) -> String {
+    super::permission_control::tool_specifier(tool_name, args)
+}
+
+/// Public wrapper so `tool_policy.json` can reuse settings-rule matching, including aliases.
+pub fn rule_matches_call(rule: &str, tool_name: &str, args: &Value) -> bool {
+    rule_matches(rule, tool_name, args)
+}
+
+/// True when `pattern` names `tool_name`, including Claude-style aliases and surfaces.
+pub fn tool_pattern_matches(pattern: &str, tool_name: &str, args: &Value) -> bool {
+    tool_matches_pattern(pattern, tool_name, args)
 }
 
 fn value_to_match_string(v: &Value) -> Option<String> {
@@ -542,7 +565,7 @@ fn normalize_mcp_pattern(pattern: &str) -> Option<String> {
     }
 }
 
-fn tool_matches_pattern(pattern: &str, tool_name: &str) -> bool {
+fn tool_matches_pattern(pattern: &str, tool_name: &str, args: &Value) -> bool {
     if wildcard_match(pattern, tool_name) {
         return true;
     }
@@ -557,7 +580,7 @@ fn tool_matches_pattern(pattern: &str, tool_name: &str) -> bool {
         }
     }
     // Support Claude Code canonical aliases alongside native Rust tool names.
-    matches!(
+    if matches!(
         (pattern, tool_name),
         ("Bash", "run_command")
             | ("Read", "read_file")
@@ -565,7 +588,23 @@ fn tool_matches_pattern(pattern: &str, tool_name: &str) -> bool {
             | ("Edit", "edit_file" | "multi_edit")
             | ("WebFetch", "web_fetch")
             | ("WebSearch", "web_search")
-    )
+            | ("Shell" | "Command", "run_command" | "Bash")
+    ) {
+        return true;
+    }
+    // Shared command surface: Bash/run_command rules also cover mutating `process` actions.
+    if matches!(pattern, "Bash" | "run_command" | "Shell" | "Command")
+        && super::permission_control::is_command_execution(tool_name, args)
+    {
+        return true;
+    }
+    // Shared network surface alias.
+    if matches!(pattern, "Network" | "Web")
+        && super::permission_control::is_network_access(tool_name)
+    {
+        return true;
+    }
+    false
 }
 
 fn arg_value_matches(pattern: &str, value: &str) -> bool {
@@ -616,7 +655,7 @@ fn rule_matches(rule: &str, tool_name: &str, args: &Value) -> bool {
         if let Some(rest) = trimmed[open + 1..].strip_suffix(')') {
             let tool_pat = trimmed[..open].trim();
             let arg_pat = rest.trim();
-            if !tool_matches_pattern(tool_pat, tool_name) {
+            if !tool_matches_pattern(tool_pat, tool_name, args) {
                 return false;
             }
             if arg_pat.is_empty() {
@@ -626,7 +665,7 @@ fn rule_matches(rule: &str, tool_name: &str, args: &Value) -> bool {
                 return match_key_value_constraints(arg_pat, args);
             }
             let specifier = extract_specifier(tool_name, args);
-            if !specifier.is_empty() && arg_value_matches(arg_pat, specifier) {
+            if !specifier.is_empty() && arg_value_matches(arg_pat, &specifier) {
                 return true;
             }
             if tool_name.starts_with("mcp__") || tool_name.starts_with("mcp:") {
@@ -634,10 +673,10 @@ fn rule_matches(rule: &str, tool_name: &str, args: &Value) -> bool {
                 collect_json_strings(args, &mut strings);
                 return strings.iter().any(|s| arg_value_matches(arg_pat, s));
             }
-            return arg_value_matches(arg_pat, specifier);
+            return arg_value_matches(arg_pat, &specifier);
         }
     }
-    tool_matches_pattern(trimmed, tool_name)
+    tool_matches_pattern(trimmed, tool_name, args)
 }
 
 /// Simple `*` wildcard matcher (case-sensitive, zero external crate dependencies).
@@ -882,5 +921,82 @@ mod tests {
         assert!(policy
             .check_credential_access("read_file", &json!({"path": "~/.kube/config"}))
             .is_some());
+    }
+
+    #[test]
+    fn web_fetch_and_web_search_share_alias_and_specifier_matching_with_bash() {
+        let mut policy = PermissionPolicy {
+            mode: PermissionMode::FullAccess,
+            ..Default::default()
+        };
+        policy.merge_value(&json!({
+            "permissions": {
+                "allow": ["WebFetch(https://docs.example/*)", "Bash(cargo test*)"],
+                "deny": ["WebSearch(*secret*)", "Network(http://evil*)"],
+                "ask": ["WebFetch(https://api.example/*)", "Bash(git push*)"]
+            }
+        }));
+
+        assert_eq!(
+            policy.evaluate(
+                "web_fetch",
+                &json!({"url": "https://docs.example/guide"}),
+                true
+            ),
+            PermissionDecision::Allow
+        );
+        assert!(matches!(
+            policy.evaluate("web_fetch", &json!({"url": "http://evil.test/x"}), true),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            policy.evaluate("web_fetch", &json!({"url": "https://api.example/v1"}), true),
+            PermissionDecision::Ask(_)
+        ));
+        assert!(matches!(
+            policy.evaluate(
+                "web_search",
+                &json!({"query": "internal secret roadmap"}),
+                true
+            ),
+            PermissionDecision::Deny(_)
+        ));
+        assert_eq!(
+            policy.evaluate("run_command", &json!({"command": "cargo test"}), false),
+            PermissionDecision::Allow
+        );
+        assert!(matches!(
+            policy.evaluate(
+                "process",
+                &json!({"action": "start", "command": "git push origin main"}),
+                false
+            ),
+            PermissionDecision::Ask(_)
+        ));
+    }
+
+    #[test]
+    fn invalid_settings_json_is_recorded_and_fails_closed_for_network_and_command() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".aria")).unwrap();
+        fs::write(
+            dir.path().join(".aria").join("settings.json"),
+            "{ this is not json",
+        )
+        .unwrap();
+        let policy = PermissionPolicy::load(dir.path());
+        assert!(!policy.load_errors.is_empty());
+        assert!(matches!(
+            policy.evaluate("web_fetch", &json!({"url": "https://example.com"}), true),
+            PermissionDecision::Deny(_)
+        ));
+        assert!(matches!(
+            policy.evaluate("run_command", &json!({"command": "pwd"}), false),
+            PermissionDecision::Deny(_)
+        ));
+        assert_eq!(
+            policy.evaluate("read_file", &json!({"path": "README.md"}), true),
+            PermissionDecision::Allow
+        );
     }
 }

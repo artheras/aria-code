@@ -39,10 +39,16 @@ The native Rust CLI (`aria`) enforces layered controls below the prompt:
    - Headless runs (`aria exec`, `aria stream`) cap HTTP 429 `Retry-After` waits to `--max-retry-wait` (or `ARIA_MAX_RETRY_WAIT`, default `300` seconds) so unattended jobs never hang for hours.
    - When an upstream `Retry-After` exceeds the cap, Aria aborts cleanly with exit code `75`, emits a structured `rate_limit.aborted` JSONL event, persists a resumable checkpoint to `.aria/handoffs/latest.json`, and prints explicit fallback commands (`--local --model <ollama-model>` or `--model <provider/model>`) without ever silently switching models.
 
-9. **MCP argument-level rules and default local credential hiding.**
+9. **Unified network and command permission controls.**
+   - `web_fetch`, `web_search`, and other network tools share the same deny > ask > allow evaluation, specifier matching, and receipt audit labels as `run_command` / `Bash` / mutating `process` actions.
+   - Rules accept native names and aliases (`WebFetch(https://docs.example/*)`, `WebSearch(*secret*)`, `Network(http://*)`, `Bash(cargo test*)`). Command aliases also cover mutating `process` starts so a `Bash(rm -rf*)` deny cannot be bypassed by `process`.
+   - Session grants and approval cards key off the same specifier (`url`, `query`, or `command`).
+   - Invalid `.aria/settings.json` or `.aria/tool_policy.json` fails closed for network, command, and other mutating tools; local reads remain available so the file can be inspected and repaired. `write_file` of those documents reuses the harness JSON validator and also checks permission schema (`allow`/`deny`/`ask` arrays).
+
+10. **MCP argument-level rules and default local credential hiding.**
    - `.aria/settings.json` `deny`, `ask`, and `allow` rules support argument-level matching for MCP tool calls in both `mcp:server:tool(key=pattern)` and `mcp__server__tool(key=pattern)` syntax (as well as structured `{"tool": "...", "args": {"key": "pattern"}}` entries), with `~/` and `$HOME/` path normalization. Blocked or prompted MCP calls are recorded in turn receipts.
    - Common local credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.azure`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`) are hidden and blocked by default across file tools, MCP path arguments, and OS sandboxes (`bwrap` tmpfs/devnull overlays on Linux, Seatbelt `file-read*` denies on macOS) unless explicitly allowlisted via `permissions.allowCredentialPaths` or a matching `allow` rule in `.aria/settings.json`.
 
-10. **Deterministic test-assertion weakening review rule and `AGENTS.md` support.**
+11. **Deterministic test-assertion weakening review rule and `AGENTS.md` support.**
     - `/review` and `aria review` flag deleted or weakened test assertions (for example replacing `toBe(401)` with `toBeDefined()`, `assert resp.status_code == 200` with `assert resp is not None`, or adding `@pytest.mark.skip` / `#[ignore]` / `.skip(`) in the same diff as **P1** findings.
     - Both the agent loop and `/review` / `aria review` automatically load `AGENTS.md` alongside `ARIA.md` (with `ARIA.md` taking precedence on conflicts, and symlinked duplicates loaded only once).

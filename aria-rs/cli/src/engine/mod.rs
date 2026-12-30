@@ -45,6 +45,7 @@ pub mod ollama;
 pub mod ollama_models;
 pub mod pack;
 pub mod pdf_text;
+pub mod permission_control;
 pub mod permissions;
 pub mod physical_tools;
 pub mod plan;

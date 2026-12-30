@@ -278,6 +278,11 @@ pub fn attach_post_write_asset_checks(
             let w = format!("Invalid JSON syntax: {e}. Fix the JSON before finishing.");
             result["json_warning"] = json!(&w);
             warnings.push(w);
+        } else if let Some(w) =
+            crate::engine::permission_control::validate_written_permission_json(rel, content)
+        {
+            result["json_warning"] = json!(&w);
+            warnings.push(w);
         }
     }
     if !warnings.is_empty() {
@@ -316,5 +321,29 @@ mod tests {
         attach_post_write_asset_checks("clearance.json", r#"{"ok":true}"#, None, &mut good);
         assert!(good.get("json_warning").is_none());
         assert!(good.get("warnings").is_none());
+    }
+
+    #[test]
+    fn attach_post_write_asset_checks_flags_invalid_permission_schema() {
+        let mut bad = json!({ "ok": true });
+        attach_post_write_asset_checks(
+            ".aria/settings.json",
+            r#"{"permissions":{"deny":"Bash"}}"#,
+            None,
+            &mut bad,
+        );
+        assert!(bad["json_warning"]
+            .as_str()
+            .unwrap()
+            .contains("must be an array"));
+
+        let mut good = json!({ "ok": true });
+        attach_post_write_asset_checks(
+            ".aria/settings.json",
+            r#"{"permissions":{"deny":["WebFetch(http://evil*)"]}}"#,
+            None,
+            &mut good,
+        );
+        assert!(good.get("json_warning").is_none());
     }
 }

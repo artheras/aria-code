@@ -341,6 +341,51 @@ fn check_lsp_servers() -> DoctorCheck {
     }
 }
 
+fn check_permission_settings(workspace: &Path) -> DoctorCheck {
+    let policy = crate::engine::permissions::PermissionPolicy::load(workspace);
+    let tool_policy_path = workspace.join(".aria").join("tool_policy.json");
+    let mut errors = policy.load_errors.clone();
+    if tool_policy_path.is_file() {
+        match fs::read_to_string(&tool_policy_path) {
+            Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+                Ok(val) => {
+                    if let Err(err) =
+                        crate::engine::permission_control::validate_tool_policy_document(&val)
+                    {
+                        errors.push(format!("{}: {err}", tool_policy_path.display()));
+                    }
+                }
+                Err(err) => errors.push(format!(
+                    "invalid JSON in {}: {err}",
+                    tool_policy_path.display()
+                )),
+            },
+            Err(err) => errors.push(format!("Cannot read {}: {err}", tool_policy_path.display())),
+        }
+    }
+    if errors.is_empty() {
+        DoctorCheck {
+            name: "permission_settings".into(),
+            status: CheckStatus::Ok,
+            detail: format!(
+                "settings JSON valid (mode {}, {} allow / {} ask / {} deny)",
+                policy.mode.as_str(),
+                policy.allow.len(),
+                policy.ask.len(),
+                policy.deny.len()
+            ),
+            suggestion: String::new(),
+        }
+    } else {
+        DoctorCheck {
+            name: "permission_settings".into(),
+            status: CheckStatus::Err,
+            detail: errors.join("; "),
+            suggestion: "Fix JSON syntax and permission schema in `.aria/settings.json` and `.aria/tool_policy.json`. Network and command tools fail closed until the documents parse.".into(),
+        }
+    }
+}
+
 fn check_mcp_config(home: Option<&Path>) -> DoctorCheck {
     let Some(home_dir) = home else {
         return DoctorCheck {
@@ -615,6 +660,7 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
     ));
     let home = if cfg!(test) { None } else { aria_home_dir() };
     checks.push(check_mcp_config(home.as_deref()));
+    checks.push(check_permission_settings(workspace));
     if let Some(ver_check) = check_release_version_parity(workspace) {
         checks.push(ver_check);
     }

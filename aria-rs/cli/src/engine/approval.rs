@@ -283,48 +283,11 @@ pub fn current_approval_context() -> Option<ApprovalContext> {
 
 /// Extract the exact specifier for scoped session grants and display.
 pub fn tool_approval_specifier(tool: &str, args: &Value) -> String {
-    match tool {
-        "run_command" => args
-            .get("command")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_owned(),
-        "write_file" | "edit_file" | "multi_edit" | "restore_checkpoint" => args
-            .get("path")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_owned(),
-        _ if tool.starts_with("mcp__") || tool.starts_with("mcp:") => {
-            if let Some(obj) = args.as_object() {
-                let mut pairs: Vec<String> = obj
-                    .iter()
-                    .filter_map(|(k, v)| match v {
-                        Value::String(s) => {
-                            let clipped: String = s.trim().chars().take(80).collect();
-                            Some(format!("{k}={clipped}"))
-                        }
-                        Value::Number(n) => Some(format!("{k}={n}")),
-                        Value::Bool(b) => Some(format!("{k}={b}")),
-                        _ => None,
-                    })
-                    .collect();
-                pairs.sort();
-                if !pairs.is_empty() {
-                    return format!("{tool}({})", pairs.join(", "));
-                }
-            }
-            tool.to_owned()
-        }
-        _ => args
-            .get("path")
-            .or_else(|| args.get("command"))
-            .or_else(|| args.get("name"))
-            .and_then(Value::as_str)
-            .unwrap_or(tool)
-            .trim()
-            .to_owned(),
+    let specifier = crate::engine::permission_control::tool_specifier(tool, args);
+    if specifier.is_empty() {
+        tool.to_owned()
+    } else {
+        specifier
     }
 }
 
@@ -346,8 +309,14 @@ pub fn build_approval_prompt(
     }
     lines.push(format!("Tool: {tool} · Risk: L{level} ({risk_name})"));
     match tool {
-        "run_command" => {
+        "run_command" | "Bash" | "process" => {
             lines.push(format!("Command: {target}"));
+        }
+        "web_fetch" | "WebFetch" => {
+            lines.push(format!("URL: {target}"));
+        }
+        "web_search" | "WebSearch" => {
+            lines.push(format!("Query: {target}"));
         }
         "write_file" => {
             lines.push(format!("File: {target}"));
@@ -462,5 +431,29 @@ mod tests {
         assert!(!grants.contains("write_file", "cargo test"));
         grants.clear();
         assert!(grants.is_empty());
+    }
+
+    #[test]
+    fn approval_specifier_uses_url_query_and_command() {
+        assert_eq!(
+            tool_approval_specifier("web_fetch", &json!({"url": "https://docs.example/a"})),
+            "https://docs.example/a"
+        );
+        assert_eq!(
+            tool_approval_specifier("web_search", &json!({"query": "rust"})),
+            "rust"
+        );
+        assert_eq!(
+            tool_approval_specifier("run_command", &json!({"command": "cargo test"})),
+            "cargo test"
+        );
+        let prompt = build_approval_prompt(
+            Path::new("."),
+            "web_fetch",
+            &json!({"url": "https://docs.example/a"}),
+            Some("Approval required by per-tool rule `WebFetch(https://docs.example/*)`"),
+            true,
+        );
+        assert!(prompt.context.contains("URL: https://docs.example/a"));
     }
 }

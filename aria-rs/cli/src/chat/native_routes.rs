@@ -1893,12 +1893,24 @@ pub(super) fn try_dispatch_native_turn(
                     } else {
                         policy.deny.join(", ")
                     };
+                    let ask_summary = if policy.ask.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        policy.ask.join(", ")
+                    };
+                    let load_summary = if policy.load_errors.is_empty() {
+                        "ok".to_owned()
+                    } else {
+                        policy.load_errors.join("; ")
+                    };
                     (
                         format!(
-                            "Permissions & Guardrails:\n- Declarative mode (`.aria/settings.json`): `{}` (run `/permissions init` to create starter rules)\n- Allow rules: {}\n- Deny rules: {}\n- Workspace writes: `{}` (change with `/write-mode on` or `/write-mode off`)\n- OS shell sandbox: `{mode_str}` (set `ARIA_SANDBOX_MODE=workspace-write|read-only`)\n- Pre/Post/Stop hooks: {hooks_count} rule(s) loaded (manage with `/hooks` or `/hooks init`)",
+                            "Permissions & Guardrails:\n- Declarative mode (`.aria/settings.json`): `{}` (run `/permissions init` to create starter rules)\n- Allow rules: {}\n- Ask rules: {}\n- Deny rules: {}\n- Shared surfaces: network (`web_fetch`/`web_search`/`WebFetch`/`WebSearch`/`Network`) and command (`run_command`/`Bash`/`process`) use the same deny > ask > allow evaluation\n- Settings JSON: {}\n- Workspace writes: `{}` (change with `/write-mode on` or `/write-mode off`)\n- OS shell sandbox: `{mode_str}` (set `ARIA_SANDBOX_MODE=workspace-write|read-only`)\n- Pre/Post/Stop hooks: {hooks_count} rule(s) loaded (manage with `/hooks` or `/hooks init`)",
                             policy.mode.as_str(),
                             allow_summary,
+                            ask_summary,
                             deny_summary,
+                            load_summary,
                             if allow_write { "allowed" } else { "read-only" },
                         ),
                         "ok",
