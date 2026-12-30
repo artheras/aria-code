@@ -329,10 +329,56 @@ pub fn post_json_with_rate_limit_guard(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    /// Read a full HTTP request, including the POST body. Closing the socket
+    /// with unread bytes makes Windows abort the client with WSAECONNABORTED
+    /// (os error 10053) even after a complete response was written.
+    fn read_http_request(stream: &mut TcpStream) -> std::io::Result<()> {
+        stream.set_nodelay(true)?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut reader = BufReader::new(&mut *stream);
+        let mut content_length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 {
+                break;
+            }
+            if line == "\r\n" || line == "\n" {
+                break;
+            }
+            let lower = line.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("content-length:") {
+                content_length = rest.trim().parse().unwrap_or(0);
+            }
+        }
+        if content_length > 0 {
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body)?;
+        }
+        Ok(())
+    }
+
+    fn write_http_response(stream: &mut TcpStream, resp: &str) -> std::io::Result<()> {
+        stream.write_all(resp.as_bytes())?;
+        stream.flush()?;
+        // Half-close so the client sees EOF after Content-Length bytes, then
+        // wait until it closes. Dropping immediately after write RSTs Windows.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut buf = [0u8; 256];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn parses_retry_after_delta_seconds_json_and_http_date() {
@@ -356,25 +402,18 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-            }
+            read_http_request(&mut stream).unwrap();
             let body = r#"{"error":{"message":"rate limit exceeded"}}"#;
             let resp = format!(
                 "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 65943\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
-            stream.write_all(resp.as_bytes()).unwrap();
+            write_http_response(&mut stream, &resp).unwrap();
         });
 
-        let started = std::time::Instant::now();
         let url = format!("http://{addr}/v1/chat/completions");
+        let started = std::time::Instant::now();
         let res = with_max_retry_wait_scope(Some(30), || {
             post_json_with_rate_limit_guard(
                 "OpenAI",
@@ -386,10 +425,20 @@ mod tests {
                 &|| false,
             )
         });
+        let elapsed = started.elapsed();
         server.join().unwrap();
 
-        assert!(res.is_err());
-        assert!(started.elapsed() < Duration::from_secs(3));
+        let err = res.expect_err("oversized Retry-After must abort");
+        assert!(
+            err.contains("Retry-After is 65943s"),
+            "abort must come from the 429 wait cap, not a transport error: {err}"
+        );
+        // Immediate abort: well under --max-retry-wait=30s and the 65943s header.
+        // The bound leaves room for slow CI hosts without accepting a wait.
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "rate-limit abort took {elapsed:?}; expected an immediate abort"
+        );
         let abort = take_last_abort().expect("structured rate limit abort recorded");
         assert_eq!(abort.status_code, 429);
         assert_eq!(abort.retry_after_secs, 65943);
@@ -411,14 +460,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream.try_clone().unwrap());
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
-                        break;
-                    }
-                }
+                read_http_request(&mut stream).unwrap();
                 let n = hits_bg.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
                     let body = r#"{"error":"slow down"}"#;
@@ -427,7 +469,7 @@ mod tests {
                         body.len(),
                         body
                     );
-                    stream.write_all(resp.as_bytes()).unwrap();
+                    write_http_response(&mut stream, &resp).unwrap();
                 } else {
                     let body = r#"{"ok":true}"#;
                     let resp = format!(
@@ -435,7 +477,7 @@ mod tests {
                         body.len(),
                         body
                     );
-                    stream.write_all(resp.as_bytes()).unwrap();
+                    write_http_response(&mut stream, &resp).unwrap();
                 }
             }
         });

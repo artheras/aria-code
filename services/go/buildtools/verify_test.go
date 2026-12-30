@@ -81,7 +81,15 @@ func verificationFixture(mode string) int {
 		if mode == "false-read" {
 			data = []byte("wrong file")
 		}
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"result": map[string]any{"success": true, "data": map[string]any{"content": string(data)}}})
+		if mode == "ok-false" {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": false, "error": "denied"})
+			return 0
+		}
+		if mode == "legacy-rpc" {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"result": map[string]any{"success": true, "data": map[string]any{"content": string(data)}}})
+			return 0
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "data": map[string]any{"content": string(data)}})
 	default:
 		return 12
 	}
@@ -135,7 +143,7 @@ func TestVerifyDistribution(t *testing.T) {
 
 func TestVerifyRejectsBrokenDistribution(t *testing.T) {
 	root := verifierDistribution(t, true)
-	for _, mode := range []string{"mismatch", "python-engine", "legacy-go-engine", "runtime-version-mismatch", "missing-runtime-version", "malformed", "oversized", "exit", "no-close", "false-read", "version-flood"} {
+	for _, mode := range []string{"mismatch", "python-engine", "legacy-go-engine", "runtime-version-mismatch", "missing-runtime-version", "malformed", "oversized", "exit", "no-close", "false-read", "ok-false", "version-flood"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("BUILDTOOLS_VERIFY_FIXTURE", mode)
 			if err := verifyFrontend(context.Background(), root, io.Discard); err == nil {
@@ -187,6 +195,35 @@ func TestVerificationSessionTimeout(t *testing.T) {
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("timeout did not stop running child")
+	}
+}
+
+func TestVerifyAcceptsLegacyJSONRPCFileTool(t *testing.T) {
+	t.Setenv("BUILDTOOLS_VERIFY_FIXTURE", "legacy-rpc")
+	var output bytes.Buffer
+	if err := verifyFrontend(context.Background(), verifierDistribution(t, true), &output); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFileToolReturnedMarker(t *testing.T) {
+	const marker = "bundled runtime file access"
+	if err := fileToolReturnedMarker(`{"ok":true,"data":{"content":"1: bundled runtime file access"}}`, marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := fileToolReturnedMarker(`{"result":{"success":true,"data":{"content":"bundled runtime file access"}}}`, marker); err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []string{
+		`{"ok":false,"error":"denied"}`,
+		`{"ok":true,"data":{"content":"wrong file"}}`,
+		`{"result":{"success":false,"data":{"content":"bundled runtime file access"}}}`,
+		`{"success":true}`,
+		`not json`,
+	} {
+		if err := fileToolReturnedMarker(payload, marker); err == nil {
+			t.Fatalf("accepted failing payload %s", payload)
+		}
 	}
 }
 
