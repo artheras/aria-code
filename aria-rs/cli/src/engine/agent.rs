@@ -3,8 +3,8 @@
 use super::journal::Journal;
 use super::{
     approval, cloud::CloudProvider, compact, diagnostic_trace, evidence_context, hooks, mcp,
-    permissions, plugins_healthcare, policy, proof, provider_presets, provider_resilient, receipt,
-    role_router, skills, tools, ui_sequence,
+    permission_control, permissions, plugins_healthcare, policy, proof, provider_presets,
+    provider_resilient, receipt, role_router, skills, tools, ui_sequence,
 };
 use aria_core::journal::{BatchStatus, CallState};
 #[cfg(test)]
@@ -563,14 +563,19 @@ impl ToolLoopGuard {
             );
         }
 
-        // Evaluate .aria/settings.json declarative permissions.
-        let perm_decision = self
-            .permissions
-            .evaluate(&call.name, &call.arguments, read_only);
-        if let permissions::PermissionDecision::Deny(reason) = perm_decision {
+        // Unified evaluation: settings.json + tool_policy.json, shared by network and command tools.
+        let unified = permission_control::evaluate_unified(
+            workspace,
+            &self.permissions,
+            &call.name,
+            &call.arguments,
+            read_only,
+        );
+        let perm_decision = unified.decision.clone();
+        if let permissions::PermissionDecision::Deny(reason) = perm_decision.clone() {
             crate::engine::roi::record_blocked_action();
             self.receipt
-                .record_blocked(&call.name, &target, "permissions", &reason);
+                .record_blocked(&call.name, &target, unified.source, &reason);
             return (
                 Some(json!({ "ok": false, "error": reason })),
                 false,
@@ -593,12 +598,18 @@ impl ToolLoopGuard {
             );
         }
 
-        let explicit_allow = self
-            .permissions
-            .matches_explicit_allow(&call.name, &call.arguments);
-        let explicit_ask = self
-            .permissions
-            .matches_explicit_ask(&call.name, &call.arguments);
+        let explicit_allow = permission_control::matching_allow_rule(
+            workspace,
+            &self.permissions,
+            &call.name,
+            &call.arguments,
+        );
+        let explicit_ask = permission_control::matching_ask_rule(
+            workspace,
+            &self.permissions,
+            &call.name,
+            &call.arguments,
+        );
 
         // P2-1: Detect destructive git commands.
         let destructive_git = if call.name == "run_command" {
@@ -773,9 +784,9 @@ impl ToolLoopGuard {
 
             if ctx.policy.mode != approval::ApprovalPolicyMode::Deny {
                 if let Some(prompt_fn) = ctx.prompt {
-                    let ask_reason = explicit_ask.as_deref().map(|r| {
-                        format!("Approval required by .aria/settings.json ask rule `{r}`")
-                    });
+                    let ask_reason = explicit_ask
+                        .as_deref()
+                        .map(|r| format!("Approval required by permission ask rule `{r}`"));
                     let req = approval::build_approval_prompt(
                         workspace,
                         &call.name,
@@ -846,7 +857,7 @@ impl ToolLoopGuard {
         // explicit_ask without a prompt still blocks; otherwise pass through to tools::execute_tool.
         if let Some(rule) = explicit_ask {
             crate::engine::roi::record_blocked_action();
-            let msg = format!("Approval required by .aria/settings.json ask rule `{rule}`");
+            let msg = format!("Approval required by permission ask rule `{rule}`");
             self.receipt
                 .record_blocked(&call.name, &target, "permissions-ask", &msg);
             return (
@@ -1663,6 +1674,103 @@ mod tests {
         };
         let out_cmd = guard.execute(dir.path(), &blocked_cmd, true, &mut |_, _, _| {});
         assert!(out_cmd.contains("Denied by permission rule"));
+    }
+
+    #[test]
+    fn unified_preflight_denies_network_and_command_with_shared_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let aria_dir = dir.path().join(".aria");
+        std::fs::create_dir_all(&aria_dir).unwrap();
+        std::fs::write(
+            aria_dir.join("settings.json"),
+            r#"{"permissions":{"defaultMode":"full-access","deny":["Bash(curl *)","WebFetch(http://evil*)","WebSearch(*secret*)"],"ask":["WebFetch(https://api.example/*)"]}}"#,
+        )
+        .unwrap();
+
+        let mut guard = ToolLoopGuard::new(dir.path());
+        let deny_fetch = ToolCall {
+            name: "web_fetch".into(),
+            arguments: json!({"url": "http://evil.test/secret"}),
+        };
+        let (blocked_fetch, _, approver_fetch) = guard.preflight(dir.path(), &deny_fetch, true);
+        assert!(blocked_fetch.is_some());
+        assert_eq!(approver_fetch, "denied");
+        assert!(blocked_fetch.unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Denied by permission rule"));
+
+        let deny_search = ToolCall {
+            name: "web_search".into(),
+            arguments: json!({"query": "top secret roadmap"}),
+        };
+        let (blocked_search, _, _) = guard.preflight(dir.path(), &deny_search, true);
+        assert!(blocked_search.is_some());
+
+        let deny_cmd = ToolCall {
+            name: "run_command".into(),
+            arguments: json!({"command": "curl https://example.com"}),
+        };
+        let (blocked_cmd, _, _) = guard.preflight(dir.path(), &deny_cmd, true);
+        assert!(blocked_cmd.is_some());
+
+        let ask_fetch = ToolCall {
+            name: "web_fetch".into(),
+            arguments: json!({"url": "https://api.example/v1"}),
+        };
+        let (blocked_ask, _, approver_ask) = guard.preflight(dir.path(), &ask_fetch, true);
+        assert!(blocked_ask.is_some());
+        assert_eq!(approver_ask, "ask-denied");
+
+        let allow_fetch = ToolCall {
+            name: "web_fetch".into(),
+            arguments: json!({"url": "https://docs.example/guide"}),
+        };
+        let (blocked_allow, _, _) = guard.preflight(dir.path(), &allow_fetch, true);
+        assert!(blocked_allow.is_none());
+
+        let _ = guard.finalize_turn(dir.path(), "Done".into());
+        let (_, doc) = receipt::load_receipt(dir.path(), Some("latest")).unwrap();
+        let blocked = doc["blocked_calls"].as_array().unwrap();
+        assert!(blocked
+            .iter()
+            .any(|b| b["tool"] == "web_fetch" && b["source"] == "permissions"));
+        assert!(blocked.iter().any(|b| b["tool"] == "web_search"));
+        assert!(blocked.iter().any(|b| b["tool"] == "run_command"));
+    }
+
+    #[test]
+    fn invalid_permission_json_fail_closes_network_and_command_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".aria")).unwrap();
+        std::fs::write(dir.path().join(".aria/settings.json"), "{bad json").unwrap();
+        let mut guard = ToolLoopGuard::new(dir.path());
+
+        let fetch = ToolCall {
+            name: "web_fetch".into(),
+            arguments: json!({"url": "https://example.com"}),
+        };
+        let (blocked_fetch, _, _) = guard.preflight(dir.path(), &fetch, true);
+        assert!(blocked_fetch
+            .unwrap()
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap()
+            .contains("Permission config is invalid"));
+
+        let cmd = ToolCall {
+            name: "run_command".into(),
+            arguments: json!({"command": "pwd"}),
+        };
+        let (blocked_cmd, _, _) = guard.preflight(dir.path(), &cmd, true);
+        assert!(blocked_cmd.is_some());
+
+        let read = ToolCall {
+            name: "read_file".into(),
+            arguments: json!({"path": "README.md"}),
+        };
+        let (blocked_read, _, _) = guard.preflight(dir.path(), &read, true);
+        assert!(blocked_read.is_none());
     }
 
     #[test]

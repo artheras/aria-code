@@ -42,6 +42,8 @@ pub fn persistent_tool_policy_with_params(
         Err(e) => return Err(format!("tool policy: {e}")),
     };
     let doc: Value = serde_json::from_str(&raw).map_err(|e| format!("tool policy: {e}"))?;
+    crate::engine::permission_control::validate_tool_policy_document(&doc)
+        .map_err(|e| format!("tool policy: {e}"))?;
     let read_list = |key: &str| -> Vec<String> {
         doc.get(key)
             .and_then(Value::as_array)
@@ -83,6 +85,10 @@ pub fn persistent_tool_policy_with_params(
 }
 
 pub fn policy_rule_target(tool_name: &str, params: &Value) -> String {
+    let unified = crate::engine::permission_control::tool_specifier(tool_name, params);
+    if !unified.is_empty() {
+        return unified;
+    }
     let Some(map) = params.as_object() else {
         return String::new();
     };
@@ -115,7 +121,9 @@ pub fn matches_policy_rule(rule: &str, tool_name: &str, params: &Value) -> bool 
     if let Some(idx) = rule.find('(') {
         if rule.ends_with(')') {
             let rule_tool = rule[..idx].trim();
-            if rule_tool != tool_name {
+            if rule_tool != tool_name
+                && !crate::engine::permissions::tool_pattern_matches(rule_tool, tool_name, params)
+            {
                 return false;
             }
             let pattern = rule[idx + 1..rule.len() - 1].trim();
@@ -123,10 +131,11 @@ pub fn matches_policy_rule(rule: &str, tool_name: &str, params: &Value) -> bool 
             if target.is_empty() {
                 return false;
             }
-            return match_glob(pattern, &target);
+            return match_glob(pattern, &target)
+                || crate::engine::permissions::rule_matches_call(rule, tool_name, params);
         }
     }
-    rule == tool_name
+    rule == tool_name || crate::engine::permissions::tool_pattern_matches(rule, tool_name, params)
 }
 
 /// Fnmatch-style `*` (matching `/`) and `?` glob matcher.
@@ -208,5 +217,78 @@ mod tests {
             persistent_tool_policy(dir.path(), "read_file").unwrap(),
             PolicyVerdict::Default
         );
+    }
+
+    #[test]
+    fn aliases_and_network_query_targets_share_command_policy_matching() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("tool_policy.json"),
+            json!({
+                "allowed": ["Bash(pytest *)", "WebFetch(https://docs.example/*)"],
+                "ask_always": ["WebSearch(confidential*)"],
+                "denied": ["Bash(rm -rf *)", "web_fetch(http://evil*)"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            persistent_tool_policy_with_params(
+                dir.path(),
+                "run_command",
+                Some(&json!({"command": "rm -rf /tmp/x"})),
+            )
+            .unwrap(),
+            PolicyVerdict::Deny
+        );
+        assert_eq!(
+            persistent_tool_policy_with_params(
+                dir.path(),
+                "web_fetch",
+                Some(&json!({"url": "http://evil.test"})),
+            )
+            .unwrap(),
+            PolicyVerdict::Deny
+        );
+        assert_eq!(
+            persistent_tool_policy_with_params(
+                dir.path(),
+                "web_search",
+                Some(&json!({"query": "confidential roadmap"})),
+            )
+            .unwrap(),
+            PolicyVerdict::Ask
+        );
+        assert_eq!(
+            persistent_tool_policy_with_params(
+                dir.path(),
+                "web_fetch",
+                Some(&json!({"url": "https://docs.example/a"})),
+            )
+            .unwrap(),
+            PolicyVerdict::Allow
+        );
+        assert_eq!(
+            persistent_tool_policy_with_params(
+                dir.path(),
+                "process",
+                Some(&json!({"action": "start", "command": "pytest -q"})),
+            )
+            .unwrap(),
+            PolicyVerdict::Allow
+        );
+    }
+
+    #[test]
+    fn invalid_tool_policy_schema_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("tool_policy.json"),
+            json!({ "denied": "run_command" }).to_string(),
+        )
+        .unwrap();
+        let err = persistent_tool_policy(dir.path(), "run_command").unwrap_err();
+        assert!(err.contains("must be an array"));
     }
 }
