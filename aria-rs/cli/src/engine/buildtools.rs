@@ -635,17 +635,35 @@ pub fn verify_onedir(directory: &Path) -> Result<String, String> {
         &helper,
         &["tool", "read_file", r#"{"path":"note.txt"}"#],
     )?;
-    let parsed: serde_json::Value =
-        serde_json::from_str(&tool_out).map_err(|e| format!("invalid tool JSON: {e}"))?;
-    let ok = parsed["result"]["success"].as_bool() == Some(true)
-        && parsed["result"]["data"].to_string().contains(MARKER);
-    if !ok {
-        return Err("bundled file tool did not return the fixture contents".into());
-    }
+    file_tool_returned_marker(&tool_out, MARKER)?;
 
     Ok(format!(
         "{version}: Rust frontend, Go engine, frozen worker, file tool and layout passed"
     ))
+}
+
+/// Accept the current Rust `{ok, data}` contract and the legacy JSON-RPC
+/// `{result:{success, data}}` envelope used when `ARIA_ENGINE=python`.
+fn file_tool_returned_marker(tool_out: &str, marker: &str) -> Result<(), String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(tool_out).map_err(|e| format!("invalid tool JSON: {e}"))?;
+    if let Some(ok) = parsed.get("ok").and_then(serde_json::Value::as_bool) {
+        if ok && parsed["data"].to_string().contains(marker) {
+            return Ok(());
+        }
+        return Err(format!(
+            "bundled file tool did not return the fixture contents: {tool_out}"
+        ));
+    }
+    let ok = parsed["result"]["success"].as_bool() == Some(true)
+        && parsed["result"]["data"].to_string().contains(marker);
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "bundled file tool did not return the fixture contents: {tool_out}"
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -730,5 +748,32 @@ mod tests {
         assert!(env.iter().any(|(k, v)| k == "ARIA_OFFLINE" && v == "1"));
         assert!(env.iter().any(|(k, v)| k == "ARIA_THEME" && v == "dark"));
         assert!(verify_onedir(dir.path()).is_err());
+    }
+
+    #[test]
+    fn file_tool_smoke_accepts_ok_data_and_legacy_rpc() {
+        const MARKER: &str = "bundled runtime file access";
+        assert!(file_tool_returned_marker(
+            r#"{"ok":true,"data":{"content":"1: bundled runtime file access"}}"#,
+            MARKER
+        )
+        .is_ok());
+        assert!(file_tool_returned_marker(
+            r#"{"result":{"success":true,"data":{"content":"bundled runtime file access"}}}"#,
+            MARKER
+        )
+        .is_ok());
+        for payload in [
+            r#"{"ok":false,"error":"denied"}"#,
+            r#"{"ok":true,"data":{"content":"wrong file"}}"#,
+            r#"{"result":{"success":false,"data":{"content":"bundled runtime file access"}}}"#,
+            r#"{"success":true}"#,
+            "not json",
+        ] {
+            assert!(
+                file_tool_returned_marker(payload, MARKER).is_err(),
+                "accepted failing payload {payload}"
+            );
+        }
     }
 }

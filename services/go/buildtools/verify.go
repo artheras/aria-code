@@ -277,18 +277,42 @@ func verifyFrontend(ctx context.Context, directory string, output io.Writer) err
 	if err != nil {
 		return err
 	}
-	var response struct {
+	if err := fileToolReturnedMarker(result, marker); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(output, "%s: Rust frontend, native runtime, frozen worker, file tool and shutdown passed\n", version)
+	return err
+}
+
+// fileToolReturnedMarker accepts the current Rust `{ok, data}` contract and the
+// legacy JSON-RPC `{result:{success, data}}` envelope used when ARIA_ENGINE=python.
+// A failed tool, missing marker, or unrecognized payload is still an error.
+func fileToolReturnedMarker(result, marker string) error {
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(result), &payload); err != nil {
+		return fmt.Errorf("bundled file tool returned invalid JSON: %w (%s)", err, result)
+	}
+	if rawOK, hasOK := payload["ok"]; hasOK {
+		var ok bool
+		if err := json.Unmarshal(rawOK, &ok); err != nil || !ok {
+			return fmt.Errorf("bundled file tool did not return the fixture contents: %s", result)
+		}
+		if !bytes.Contains(payload["data"], []byte(marker)) {
+			return fmt.Errorf("bundled file tool did not return the fixture contents: %s", result)
+		}
+		return nil
+	}
+	var legacy struct {
 		Result struct {
 			Success bool            `json:"success"`
 			Data    json.RawMessage `json:"data"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(result), &response); err != nil {
-		return err
+	if err := json.Unmarshal([]byte(result), &legacy); err != nil {
+		return fmt.Errorf("bundled file tool returned invalid JSON: %w (%s)", err, result)
 	}
-	if !response.Result.Success || !bytes.Contains(response.Result.Data, []byte(marker)) {
-		return fmt.Errorf("bundled file tool did not return the fixture contents")
+	if !legacy.Result.Success || !bytes.Contains(legacy.Result.Data, []byte(marker)) {
+		return fmt.Errorf("bundled file tool did not return the fixture contents: %s", result)
 	}
-	_, err = fmt.Fprintf(output, "%s: Rust frontend, native runtime, frozen worker, file tool and shutdown passed\n", version)
-	return err
+	return nil
 }
