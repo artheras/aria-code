@@ -830,7 +830,8 @@ pub fn run_command(workspace: &Path, cmd: &str, allow_write: bool) -> Result<Val
         .canonicalize()
         .map_err(|e| format!("Invalid workspace: {e}"))?;
     let mode = super::sandbox::SandboxMode::from_env();
-    let output = super::sandbox::build_sandboxed_shell_command(&base, cmd, mode)
+    let network = super::sandbox::SandboxNetworkMode::from_env();
+    let output = super::sandbox::try_build_sandboxed_shell_command(&base, cmd, mode, network)?
         .output()
         .map_err(|e| format!("Spawn failed: {e}"))?;
 

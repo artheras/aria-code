@@ -26,34 +26,121 @@ impl SandboxMode {
             _ => Self::Off,
         }
     }
+
+    #[allow(dead_code)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+        }
+    }
 }
 
-/// Generate a macOS Seatbelt (SBPL) profile that restricts writes to `workspace` (and `/tmp`)
-/// and hides local credential paths (`~/.ssh`, `~/.aws`, etc.) unless allowlisted in `.aria/settings.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SandboxNetworkMode {
+    Allow,
+    Deny,
+}
+
+impl SandboxNetworkMode {
+    pub fn from_env() -> Self {
+        Self::parse(&std::env::var("ARIA_SANDBOX_NETWORK").unwrap_or_default())
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deny" | "off" | "none" | "disabled" => Self::Deny,
+            _ => Self::Allow,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum SandboxBackend {
+    Seatbelt,
+    Bubblewrap,
+    None,
+}
+
+impl SandboxBackend {
+    pub fn detect() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            if Path::new("/usr/bin/sandbox-exec").is_file() {
+                return Self::Seatbelt;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if which_exists("bwrap") {
+                return Self::Bubblewrap;
+            }
+        }
+        Self::None
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Seatbelt => "macos-seatbelt",
+            Self::Bubblewrap => "linux-bwrap",
+            Self::None => "none",
+        }
+    }
+}
+
+/// Returns true only when the user explicitly opts out of fail-closed sandbox enforcement.
+pub fn allow_unsandboxed_fallback_from_env() -> bool {
+    matches!(
+        std::env::var("ARIA_SANDBOX_ALLOW_UNSANDBOXED")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "1" | "true" | "yes"
+    )
+}
+
+/// Generate a macOS Seatbelt (SBPL) profile that restricts writes to `workspace` (and `/tmp`),
+/// optionally denies outbound network access, and hides local credential paths (`~/.ssh`, `~/.aws`, etc.)
+/// unless allowlisted in `.aria/settings.json`.
 #[allow(dead_code)]
 pub fn build_macos_seatbelt_profile(workspace: &Path, mode: SandboxMode) -> String {
+    build_macos_seatbelt_profile_with_network(workspace, mode, SandboxNetworkMode::Allow)
+}
+
+#[allow(dead_code)]
+pub fn build_macos_seatbelt_profile_with_network(
+    workspace: &Path,
+    mode: SandboxMode,
+    network: SandboxNetworkMode,
+) -> String {
     let ws = workspace
         .canonicalize()
         .unwrap_or_else(|_| workspace.to_path_buf());
     let ws_str = ws.to_string_lossy().replace('"', "\\\"");
     let policy = super::permissions::PermissionPolicy::load(workspace);
-    let mut cred_denies = String::new();
+    let mut extra_denies = String::new();
+    if network == SandboxNetworkMode::Deny {
+        extra_denies.push_str("(deny network*)\n");
+    }
     if mode != SandboxMode::Off {
         for p in policy.hidden_credential_paths_for_sandbox() {
             let escaped = p.to_string_lossy().replace('"', "\\\"");
-            cred_denies.push_str(&format!(
+            extra_denies.push_str(&format!(
                 "(deny file-read* (subpath \"{escaped}\"))\n(deny file-read* (literal \"{escaped}\"))\n"
             ));
         }
     }
     match mode {
-        SandboxMode::Off => "(version 1)\n(allow default)\n".to_owned(),
+        SandboxMode::Off => format!("(version 1)\n(allow default)\n{extra_denies}"),
         SandboxMode::ReadOnly => format!(
             "(version 1)\n\
 (allow default)\n\
 (deny file-write*)\n\
 (allow file-write* (subpath \"/dev/null\"))\n\
-{cred_denies}"
+{extra_denies}"
         ),
         SandboxMode::WorkspaceWrite => format!(
             "(version 1)\n\
@@ -64,51 +151,87 @@ pub fn build_macos_seatbelt_profile(workspace: &Path, mode: SandboxMode) -> Stri
   (subpath \"/tmp\")\n\
   (subpath \"/private/tmp\")\n\
   (subpath \"/dev/null\"))\n\
-{cred_denies}"
+{extra_denies}"
         ),
     }
 }
 
-/// Build a shell `Command` wrapped in an OS sandbox when `mode != SandboxMode::Off`
-/// and the platform sandbox binary is available.
-pub fn build_sandboxed_shell_command(
+/// Build a shell `Command` wrapped in an OS sandbox.
+///
+/// Fails closed when `mode != SandboxMode::Off` or `network == SandboxNetworkMode::Deny`
+/// and no OS sandbox backend is available, unless `allow_unsandboxed` is explicitly true.
+pub fn try_build_sandboxed_shell_command(
     workspace: &Path,
     command: &str,
     mode: SandboxMode,
-) -> Command {
-    if mode != SandboxMode::Off {
-        #[cfg(target_os = "macos")]
-        {
-            if Path::new("/usr/bin/sandbox-exec").is_file() {
-                let profile = build_macos_seatbelt_profile(workspace, mode);
+    network: SandboxNetworkMode,
+) -> Result<Command, String> {
+    try_build_sandboxed_shell_command_with_backend(
+        workspace,
+        command,
+        mode,
+        network,
+        SandboxBackend::detect(),
+        allow_unsandboxed_fallback_from_env(),
+    )
+}
+
+pub fn try_build_sandboxed_shell_command_with_backend(
+    workspace: &Path,
+    command: &str,
+    mode: SandboxMode,
+    network: SandboxNetworkMode,
+    backend: SandboxBackend,
+    allow_unsandboxed: bool,
+) -> Result<Command, String> {
+    let isolation_requested = mode != SandboxMode::Off || network == SandboxNetworkMode::Deny;
+    if isolation_requested {
+        match backend {
+            SandboxBackend::Seatbelt => {
+                let profile = build_macos_seatbelt_profile_with_network(workspace, mode, network);
                 let mut cmd = Command::new("/usr/bin/sandbox-exec");
                 cmd.args(["-p", &profile, "/bin/sh", "-c", command]);
                 cmd.current_dir(workspace);
-                return cmd;
+                return Ok(cmd);
             }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            if which_exists("bwrap") {
+            SandboxBackend::Bubblewrap => {
                 let ws = workspace
                     .canonicalize()
                     .unwrap_or_else(|_| workspace.to_path_buf());
                 let ws_str = ws.to_string_lossy().into_owned();
                 let mut cmd = Command::new("bwrap");
                 cmd.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
-                if mode == SandboxMode::WorkspaceWrite {
+                if mode == SandboxMode::WorkspaceWrite || mode == SandboxMode::Off {
                     cmd.args(["--bind", &ws_str, &ws_str]);
                 }
-                let policy = super::permissions::PermissionPolicy::load(workspace);
-                for cred in policy.hidden_credential_paths_for_sandbox() {
-                    if cred.is_dir() {
-                        cmd.args(["--tmpfs", &cred.to_string_lossy()]);
-                    } else if cred.is_file() {
-                        cmd.args(["--ro-bind", "/dev/null", &cred.to_string_lossy()]);
+                if network == SandboxNetworkMode::Deny {
+                    cmd.arg("--unshare-net");
+                }
+                if mode != SandboxMode::Off {
+                    let policy = super::permissions::PermissionPolicy::load(workspace);
+                    for cred in policy.hidden_credential_paths_for_sandbox() {
+                        if cred.is_dir() {
+                            cmd.args(["--tmpfs", &cred.to_string_lossy()]);
+                        } else if cred.is_file() {
+                            cmd.args(["--ro-bind", "/dev/null", &cred.to_string_lossy()]);
+                        }
                     }
                 }
                 cmd.args(["--chdir", &ws_str, "/bin/sh", "-c", command]);
-                return cmd;
+                return Ok(cmd);
+            }
+            SandboxBackend::None => {
+                if !allow_unsandboxed {
+                    return Err(format!(
+                        "Sandbox isolation requested (mode={}, network={}, backend={}), but no OS sandbox backend is available. Install bubblewrap (`bwrap`) on Linux, use macOS Seatbelt (`/usr/bin/sandbox-exec`), or explicitly set ARIA_SANDBOX_ALLOW_UNSANDBOXED=1 to bypass.",
+                        mode.as_str(),
+                        match network {
+                            SandboxNetworkMode::Allow => "allow",
+                            SandboxNetworkMode::Deny => "deny",
+                        },
+                        backend.as_str(),
+                    ));
+                }
             }
         }
     }
@@ -126,7 +249,25 @@ pub fn build_sandboxed_shell_command(
         c
     };
     cmd.current_dir(workspace);
-    cmd
+    Ok(cmd)
+}
+
+/// Legacy infallible wrapper retained for tests/compatibility.
+#[allow(dead_code)]
+pub fn build_sandboxed_shell_command(
+    workspace: &Path,
+    command: &str,
+    mode: SandboxMode,
+) -> Command {
+    try_build_sandboxed_shell_command_with_backend(
+        workspace,
+        command,
+        mode,
+        SandboxNetworkMode::from_env(),
+        SandboxBackend::detect(),
+        true,
+    )
+    .expect("unsandboxed fallback enabled")
 }
 
 #[cfg(target_os = "linux")]
@@ -226,5 +367,85 @@ mod tests {
         if crate::engine::permissions::user_home_dir().is_some() {
             assert!(profile2.contains(".aws"));
         }
+    }
+
+    #[test]
+    fn seatbelt_profile_denies_network_when_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow = build_macos_seatbelt_profile_with_network(
+            dir.path(),
+            SandboxMode::WorkspaceWrite,
+            SandboxNetworkMode::Allow,
+        );
+        assert!(!allow.contains("(deny network*)"));
+
+        let deny = build_macos_seatbelt_profile_with_network(
+            dir.path(),
+            SandboxMode::WorkspaceWrite,
+            SandboxNetworkMode::Deny,
+        );
+        assert!(deny.contains("(deny network*)"));
+    }
+
+    #[test]
+    fn fails_closed_when_sandbox_backend_is_unavailable() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = try_build_sandboxed_shell_command_with_backend(
+            dir.path(),
+            "echo hi",
+            SandboxMode::ReadOnly,
+            SandboxNetworkMode::Allow,
+            SandboxBackend::None,
+            false,
+        )
+        .unwrap_err();
+        assert!(err.contains("no OS sandbox backend is available"));
+        assert!(err.contains("ARIA_SANDBOX_ALLOW_UNSANDBOXED=1"));
+
+        let net_err = try_build_sandboxed_shell_command_with_backend(
+            dir.path(),
+            "echo hi",
+            SandboxMode::Off,
+            SandboxNetworkMode::Deny,
+            SandboxBackend::None,
+            false,
+        )
+        .unwrap_err();
+        assert!(net_err.contains("network=deny"));
+
+        assert!(try_build_sandboxed_shell_command_with_backend(
+            dir.path(),
+            "echo hi",
+            SandboxMode::ReadOnly,
+            SandboxNetworkMode::Deny,
+            SandboxBackend::None,
+            true,
+        )
+        .is_ok());
+
+        assert!(try_build_sandboxed_shell_command_with_backend(
+            dir.path(),
+            "echo hi",
+            SandboxMode::Off,
+            SandboxNetworkMode::Allow,
+            SandboxBackend::None,
+            false,
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn parses_network_mode_and_formats_sandbox_mode() {
+        assert_eq!(SandboxMode::Off.as_str(), "off");
+        assert_eq!(SandboxMode::ReadOnly.as_str(), "read-only");
+        assert_eq!(SandboxMode::WorkspaceWrite.as_str(), "workspace-write");
+        assert_eq!(SandboxNetworkMode::parse("deny"), SandboxNetworkMode::Deny);
+        assert_eq!(SandboxNetworkMode::parse("OFF"), SandboxNetworkMode::Deny);
+        assert_eq!(SandboxNetworkMode::parse("none"), SandboxNetworkMode::Deny);
+        assert_eq!(
+            SandboxNetworkMode::parse("allow"),
+            SandboxNetworkMode::Allow
+        );
+        assert_eq!(SandboxNetworkMode::parse(""), SandboxNetworkMode::Allow);
     }
 }
