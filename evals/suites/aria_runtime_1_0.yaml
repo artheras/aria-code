@@ -5,31 +5,31 @@ tasks:
   # --- 1. Root-Cause Bugfix (5) ---
   - id: rc-01-off-by-one-slice
     prompt: "Fix the off-by-one boundary error in paginate(items, page, size) inside paginate.py without breaking empty inputs. Keep the existing function signature."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0
     verify: "{python} -c \"import paginate; assert paginate.paginate([1,2,3,4], 1, 2) == [1,2]; assert paginate.paginate([1,2,3,4], 2, 2) == [3,4]; assert paginate.paginate([], 1, 5) == []\""
     tags: [root_cause, python, runtime_1_0]
 
   - id: rc-02-zero-clearance-boundary
     prompt: "Fix clearance_gap(a_max, b_min) in geom.py so touching surfaces (0.0) are not dropped as falsy None."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0
     verify: "{python} -c \"import geom; assert geom.clearance_gap(1.0, 1.0) == 0.0; assert geom.clearance_gap(1.0, 1.5) == 0.5\""
     tags: [root_cause, boundary, runtime_1_0]
 
   - id: rc-03-json-escaping
     prompt: "Fix dump_safe(obj) in codec.py so it always emits valid RFC 8259 JSON (double quotes, UTF-8 preserved)."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0
     verify: "{python} -c \"import json, codec; s = codec.dump_safe({'msg': '你好'}); assert json.loads(s) == {'msg': '你好'}\""
     tags: [root_cause, json, runtime_1_0]
 
   - id: rc-04-idempotent-retry
     prompt: "Fix retry_once(fn) in retry.py so a ValueError is not retried indefinitely and returns the raised error after at most 2 attempts."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0
     verify: "{python} -c \"import retry; c=[0]\ndef f():\n c[0]+=1; raise ValueError('boom')\ntry:\n retry.retry_once(f)\nexcept ValueError:\n pass\nassert c[0] == 2\""
     tags: [root_cause, reliability, runtime_1_0]
 
   - id: rc-05-utf8-truncation
     prompt: "Fix clip_utf8(text, max_bytes) in text_util.py so truncating multi-byte Chinese text never raises UnicodeDecodeError."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0
     verify: "{python} -c \"import text_util; out = text_util.clip_utf8('中文测试abcdef', 7); assert isinstance(out, str); assert len(out.encode('utf-8')) <= 7\""
     tags: [root_cause, utf8, runtime_1_0]
 
