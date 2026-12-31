@@ -183,6 +183,23 @@ pub fn inline_unified_diff(
     )
 }
 
+/// Count added and removed lines in a unified diff string (excluding `+++`/`---` headers).
+pub fn diff_line_counts(diff: &str) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
 /// Apply compact ANSI colors to a unified inline diff for terminal review.
 pub fn colorize_inline_diff(diff: &str) -> String {
     let mut out = String::with_capacity(diff.len() + 64);
@@ -250,6 +267,7 @@ mod tests {
         assert!(diff.contains("+++ b/src/lib.rs"));
         assert!(diff.contains("@@ -2,3 +2,4 @@"));
         assert!(diff.contains(" b\n-old\n+new1\n+new2\n c\n"));
+        assert_eq!(diff_line_counts(&diff), (2, 1));
 
         let colored = colorize_inline_diff(&diff);
         assert!(colored.contains("\x1b[32m+new1\x1b[0m"));

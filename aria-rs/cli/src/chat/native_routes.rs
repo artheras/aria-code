@@ -1536,7 +1536,9 @@ pub(super) fn try_dispatch_native_turn(
                         "Working tree is clean — no uncommitted diff.".to_owned()
                     }
                 } else {
-                    format!("```diff\n{}\n```", diff_out.trim())
+                    let trimmed = diff_out.trim();
+                    let (added, removed) = crate::engine::change_preview::diff_line_counts(trimmed);
+                    format!("Diff summary: +{added} / -{removed}\n```diff\n{trimmed}\n```")
                 };
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
