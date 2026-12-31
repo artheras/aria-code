@@ -9,6 +9,5 @@ changed. Use [current migration plans](../migrations/README.md) and
 - [Earlier Python migration audit](migrations/python-migration-audit.md)
 - [Earlier Python removal audit](migrations/python-removal-audit.md)
 - [Earlier open-core plan](open-core-plan.md)
-- [Arthera architecture PDF snapshot](Arthera_System_Architecture.pdf)
 
 Archived plans do not change the root LICENSE, NOTICE or contributor agreements.
