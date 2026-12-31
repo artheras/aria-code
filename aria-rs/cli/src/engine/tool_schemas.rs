@@ -466,25 +466,6 @@ pub fn tool_schemas() -> Value {
         {
             "type": "function",
             "function": {
-                "name": "spawn_subagent",
-                "description": "Delegate a bounded coding or research subtask to a native subagent (optionally inside an isolated git worktree or routed to a specific provider such as grok/xai, gemini, openai, anthropic, deepseek, or ollama).",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "role": { "type": "string", "enum": ["research", "coder", "reviewer"] },
-                        "prompt": { "type": "string" },
-                        "max_rounds": { "type": "integer" },
-                        "isolated_worktree": { "type": "boolean" },
-                        "provider": { "type": "string", "description": "Optional provider override (e.g. grok, xai, gemini, openai, anthropic, deepseek, ollama)" },
-                        "model": { "type": "string", "description": "Optional model override for the selected provider" }
-                    },
-                    "required": ["prompt"]
-                }
-            }
-        },
-        {
-            "type": "function",
-            "function": {
                 "name": "web_search",
                 "description": "Search the web via Brave, Tavily, or Google Programmable Search.",
                 "parameters": {
@@ -530,6 +511,39 @@ pub fn tool_schemas() -> Value {
         Value::Array(items) => items,
         _ => Vec::new(),
     };
+    schemas.push(json!({
+        "type": "function",
+        "function": {
+            "name": "spawn_subagent",
+            "description": "Delegate one or up to 8 parallel bounded coding/research subtasks to native subagents (optionally inside isolated git worktrees or routed to a specific provider such as grok/xai, gemini, openai, anthropic, deepseek, or ollama).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "role": { "type": "string", "enum": ["research", "coder", "reviewer"] },
+                    "prompt": { "type": "string" },
+                    "max_rounds": { "type": "integer" },
+                    "isolated_worktree": { "type": "boolean" },
+                    "provider": { "type": "string", "description": "Optional provider override (e.g. grok, xai, gemini, openai, anthropic, deepseek, ollama)" },
+                    "model": { "type": "string", "description": "Optional model override for the selected provider" },
+                    "tasks": {
+                        "type": "array",
+                        "description": "Optional list of up to 8 independent subtasks to run in parallel",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "role": { "type": "string", "enum": ["research", "coder", "reviewer"] },
+                                "prompt": { "type": "string" },
+                                "max_rounds": { "type": "integer" },
+                                "isolated_worktree": { "type": "boolean" }
+                            },
+                            "required": ["prompt"]
+                        }
+                    },
+                    "max_concurrency": { "type": "integer", "description": "Optional parallel worker limit (1-8, default 4)" }
+                }
+            }
+        }
+    }));
     schemas.extend(super::physical_tools::tool_schemas());
     schemas.push(json!({
         "type": "function",

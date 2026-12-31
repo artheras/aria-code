@@ -433,6 +433,24 @@ pub fn list_checkpoints(workspace: &Path) -> Result<Value, String> {
 
 /// Restore the most recent file edit/write saved in `.aria/checkpoints/history.json`.
 pub fn restore_checkpoint(workspace: &Path) -> Result<Value, String> {
+    let multi = restore_checkpoints(workspace, 1)?;
+    let first = multi["restored_items"]
+        .as_array()
+        .and_then(|a| a.first())
+        .cloned()
+        .ok_or_else(|| "No checkpoints available to rewind.".to_owned())?;
+    Ok(json!({
+        "restored": first["path"],
+        "existed": first["existed"],
+        "remaining": multi["remaining"],
+    }))
+}
+
+/// Restore up to `steps` recent file edits/writes saved in `.aria/checkpoints/history.json`.
+pub fn restore_checkpoints(workspace: &Path, steps: usize) -> Result<Value, String> {
+    if steps == 0 {
+        return Err("steps must be at least 1".into());
+    }
     let base = workspace
         .canonicalize()
         .map_err(|e| format!("Invalid workspace: {e}"))?;
@@ -440,41 +458,53 @@ pub fn restore_checkpoint(workspace: &Path) -> Result<Value, String> {
     let raw = fs::read_to_string(&history_path)
         .map_err(|_| "No checkpoints available to rewind.".to_owned())?;
     let mut stack: Vec<Value> = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    let entry = stack
-        .pop()
-        .ok_or_else(|| "No checkpoints available to rewind.".to_owned())?;
-    let rel = entry["path"]
-        .as_str()
-        .ok_or("Corrupt checkpoint entry: missing path")?;
-    let target = resolve_workspace_path(&base, rel)?;
-    let existed = entry["existed"].as_bool().unwrap_or(false);
-    if existed {
-        if let Some(b64) = entry["content_b64"].as_str() {
-            use base64::Engine as _;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .map_err(|e| format!("Corrupt checkpoint base64: {e}"))?;
-            if let Some(parent) = target.parent() {
-                let _ = fs::create_dir_all(parent);
+    if stack.is_empty() {
+        return Err("No checkpoints available to rewind.".into());
+    }
+    let to_restore = steps.min(stack.len());
+    let mut restored_items = Vec::with_capacity(to_restore);
+    for _ in 0..to_restore {
+        let entry = stack
+            .pop()
+            .ok_or_else(|| "No checkpoints available to rewind.".to_owned())?;
+        let rel = entry["path"]
+            .as_str()
+            .ok_or("Corrupt checkpoint entry: missing path")?;
+        let target = resolve_workspace_path(&base, rel)?;
+        let existed = entry["existed"].as_bool().unwrap_or(false);
+        if existed {
+            if let Some(b64) = entry["content_b64"].as_str() {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| format!("Corrupt checkpoint base64: {e}"))?;
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&target, bytes).map_err(|e| format!("Restore failed: {e}"))?;
+            } else {
+                let content = entry["content"]
+                    .as_str()
+                    .ok_or("Corrupt checkpoint entry: missing content")?;
+                if let Some(parent) = target.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&target, content).map_err(|e| format!("Restore failed: {e}"))?;
             }
-            fs::write(&target, bytes).map_err(|e| format!("Restore failed: {e}"))?;
-        } else {
-            let content = entry["content"]
-                .as_str()
-                .ok_or("Corrupt checkpoint entry: missing content")?;
-            if let Some(parent) = target.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            fs::write(&target, content).map_err(|e| format!("Restore failed: {e}"))?;
+        } else if target.exists() {
+            fs::remove_file(&target).map_err(|e| format!("Remove failed: {e}"))?;
         }
-    } else if target.exists() {
-        fs::remove_file(&target).map_err(|e| format!("Remove failed: {e}"))?;
+        restored_items.push(json!({ "path": rel, "existed": existed }));
     }
     let _ = fs::write(
         &history_path,
         serde_json::to_string(&stack).unwrap_or_else(|_| "[]".into()),
     );
-    Ok(json!({ "restored": rel, "existed": existed, "remaining": stack.len() }))
+    Ok(json!({
+        "count": restored_items.len(),
+        "restored_items": restored_items,
+        "remaining": stack.len(),
+    }))
 }
 
 fn match_count(haystack: &str, needle: &str) -> usize {
@@ -1975,39 +2005,12 @@ fn execute_simulate_action(workspace: &Path, args: &Value) -> Result<Value, Stri
     }))
 }
 
-fn execute_subagent_tool(
+fn run_single_subagent(
     workspace: &Path,
+    req: &super::subagent::SubagentRequest,
     args: &Value,
-    allow_write: bool,
-) -> Result<Value, String> {
-    let prompt = args
-        .get("prompt")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if prompt.is_empty() {
-        return Err("spawn_subagent requires a non-empty prompt".into());
-    }
-    let role = super::subagent::SubagentRole::from_str(
-        args.get("role")
-            .and_then(Value::as_str)
-            .unwrap_or("research"),
-    );
-    let isolated_worktree = args
-        .get("isolated_worktree")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if (role.allow_write() || isolated_worktree) && !allow_write {
-        return Err("Subagent write/worktree mode denied: --allow-write is required".into());
-    }
-    let max_rounds = args.get("max_rounds").and_then(Value::as_u64).unwrap_or(4) as usize;
-    let req = super::subagent::SubagentRequest {
-        role,
-        prompt: prompt.to_owned(),
-        max_rounds,
-        isolated_worktree,
-    };
-    let timeout = std::time::Duration::from_secs(60);
+    timeout: std::time::Duration,
+) -> super::subagent::SubagentOutcome {
     let explicit_provider = args
         .get("provider")
         .and_then(Value::as_str)
@@ -2038,15 +2041,14 @@ fn execute_subagent_tool(
                         }
                     })
                     .unwrap_or_else(|| cloud_provider.default_model().to_owned());
-                let out = super::subagent::run_cloud_subagent(
+                return super::subagent::run_cloud_subagent(
                     cloud_provider,
                     &api_key,
                     &model,
                     workspace,
-                    &req,
+                    req,
                     timeout,
                 );
-                return Ok(out.to_json());
             }
         }
     }
@@ -2067,7 +2069,114 @@ fn execute_subagent_tool(
                 .filter(|s| !s.trim().is_empty())
         })
         .unwrap_or_else(|| "qwen2.5-coder:7b".to_owned());
-    let out = super::subagent::run_local_subagent(&base_url, &model, workspace, &req, timeout);
+    super::subagent::run_local_subagent(&base_url, &model, workspace, req, timeout)
+}
+
+fn execute_subagent_tool(
+    workspace: &Path,
+    args: &Value,
+    allow_write: bool,
+) -> Result<Value, String> {
+    let timeout = std::time::Duration::from_secs(60);
+    if let Some(tasks_val) = args.get("tasks") {
+        let arr = tasks_val
+            .as_array()
+            .ok_or_else(|| "spawn_subagent 'tasks' must be an array".to_owned())?;
+        if arr.is_empty() {
+            return Err("spawn_subagent 'tasks' must not be empty".into());
+        }
+        if arr.len() > 8 {
+            return Err("spawn_subagent supports at most 8 parallel tasks".into());
+        }
+        let mut reqs = Vec::with_capacity(arr.len());
+        for (idx, item) in arr.iter().enumerate() {
+            let prompt = item
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if prompt.is_empty() {
+                return Err(format!(
+                    "spawn_subagent tasks[{idx}] requires a non-empty prompt"
+                ));
+            }
+            let role = super::subagent::SubagentRole::from_str(
+                item.get("role")
+                    .or_else(|| args.get("role"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("research"),
+            );
+            let isolated_worktree = item
+                .get("isolated_worktree")
+                .or_else(|| args.get("isolated_worktree"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if (role.allow_write() || isolated_worktree) && !allow_write {
+                return Err(format!(
+                    "Subagent write/worktree mode denied for tasks[{idx}]: --allow-write is required"
+                ));
+            }
+            let max_rounds = item
+                .get("max_rounds")
+                .or_else(|| args.get("max_rounds"))
+                .and_then(Value::as_u64)
+                .unwrap_or(4) as usize;
+            reqs.push(super::subagent::SubagentRequest {
+                role,
+                prompt: prompt.to_owned(),
+                max_rounds,
+                isolated_worktree,
+            });
+        }
+        let max_concurrency = args
+            .get("max_concurrency")
+            .and_then(Value::as_u64)
+            .unwrap_or(4) as usize;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let outcomes =
+            super::subagent::run_subagents_parallel(&reqs, max_concurrency, cancel, |req, _| {
+                run_single_subagent(workspace, req, args, timeout)
+            });
+        let results: Vec<Value> = outcomes.iter().map(|o| o.to_json()).collect();
+        let summaries: Vec<String> = outcomes
+            .iter()
+            .map(|o| o.summary_for_parent(1200))
+            .collect();
+        return Ok(json!({
+            "count": outcomes.len(),
+            "results": results,
+            "summaries": summaries,
+        }));
+    }
+
+    let prompt = args
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if prompt.is_empty() {
+        return Err("spawn_subagent requires a non-empty prompt".into());
+    }
+    let role = super::subagent::SubagentRole::from_str(
+        args.get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("research"),
+    );
+    let isolated_worktree = args
+        .get("isolated_worktree")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if (role.allow_write() || isolated_worktree) && !allow_write {
+        return Err("Subagent write/worktree mode denied: --allow-write is required".into());
+    }
+    let max_rounds = args.get("max_rounds").and_then(Value::as_u64).unwrap_or(4) as usize;
+    let req = super::subagent::SubagentRequest {
+        role,
+        prompt: prompt.to_owned(),
+        max_rounds,
+        isolated_worktree,
+    };
+    let out = run_single_subagent(workspace, &req, args, timeout);
     Ok(out.to_json())
 }
 
@@ -3328,5 +3437,61 @@ mod tests {
 
         let ok_cmd = json!({ "ok": true, "data": { "exit_code": 0 } });
         assert!(recovery_hint_for_tool("run_command", &ok_cmd).is_none());
+    }
+
+    #[test]
+    fn restore_checkpoints_rewinds_multiple_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        write_file(ws, "a.txt", "v1", true).unwrap();
+        write_file(ws, "a.txt", "v2", true).unwrap();
+        write_file(ws, "b.txt", "new", true).unwrap();
+        assert_eq!(list_checkpoints(ws).unwrap()["count"], 3);
+
+        let rewound = restore_checkpoints(ws, 2).unwrap();
+        assert_eq!(rewound["count"], 2);
+        assert_eq!(rewound["remaining"], 1);
+        assert!(!ws.join("b.txt").exists());
+        assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "v1");
+
+        let single = restore_checkpoint(ws).unwrap();
+        assert_eq!(single["restored"], "a.txt");
+        assert_eq!(single["remaining"], 0);
+        assert!(!ws.join("a.txt").exists());
+    }
+
+    #[test]
+    fn spawn_subagent_parallel_tasks_validates_write_mode_and_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+
+        let empty = execute_subagent_tool(ws, &json!({ "tasks": [] }), false).unwrap_err();
+        assert!(empty.contains("must not be empty"));
+
+        let denied = execute_subagent_tool(
+            ws,
+            &json!({
+                "tasks": [
+                    { "role": "research", "prompt": "read README" },
+                    { "role": "coder", "prompt": "edit file" }
+                ]
+            }),
+            false,
+        )
+        .unwrap_err();
+        assert!(denied.contains("tasks[1]"));
+        assert!(denied.contains("--allow-write"));
+
+        let too_many = execute_subagent_tool(
+            ws,
+            &json!({
+                "tasks": (0..9)
+                    .map(|i| json!({ "prompt": format!("task {i}") }))
+                    .collect::<Vec<_>>()
+            }),
+            false,
+        )
+        .unwrap_err();
+        assert!(too_many.contains("at most 8"));
     }
 }
