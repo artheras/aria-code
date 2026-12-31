@@ -845,12 +845,18 @@ pub fn has_verifier(workspace: &Path) -> bool {
         return false;
     };
     base.join("Cargo.toml").is_file()
+        || base.join("aria-rs/Cargo.toml").is_file()
         || base.join("rust/Cargo.toml").is_file()
         || base.join("pyproject.toml").is_file()
         || base.join("pytest.ini").is_file()
         || base.join("tests").is_dir()
         || base.join("package.json").is_file()
         || base.join("go.mod").is_file()
+        || base.join("pom.xml").is_file()
+        || base.join("build.gradle").is_file()
+        || base.join("build.gradle.kts").is_file()
+        || base.join("Package.swift").is_file()
+        || base.join("CMakeLists.txt").is_file()
 }
 
 /// Reject slash commands and high-risk destructive shell patterns before execution.
@@ -1374,7 +1380,7 @@ pub fn impact_structured(workspace: &Path, paths: &[String]) -> Result<Value, St
     }))
 }
 
-/// Run the workspace's detected test/verification command (Cargo, pytest, npm, or Go).
+/// Run the workspace's detected test/verification command (Cargo, pytest, npm, Go, Maven, Gradle, Swift, or CMake/CTest).
 pub fn verify_workspace(workspace: &Path, target: Option<&str>) -> Result<Value, String> {
     let base = workspace
         .canonicalize()
@@ -1382,6 +1388,17 @@ pub fn verify_workspace(workspace: &Path, target: Option<&str>) -> Result<Value,
     let rel = target.map(str::trim).filter(|s| !s.is_empty());
     let (runner, program, args): (&str, &str, Vec<String>) = if base.join("Cargo.toml").is_file() {
         let mut a = vec!["test".into(), "--quiet".into()];
+        if let Some(t) = rel {
+            a.push(t.to_owned());
+        }
+        ("cargo", "cargo", a)
+    } else if base.join("aria-rs/Cargo.toml").is_file() {
+        let mut a = vec![
+            "test".into(),
+            "--manifest-path".into(),
+            "aria-rs/Cargo.toml".into(),
+            "--quiet".into(),
+        ];
         if let Some(t) = rel {
             a.push(t.to_owned());
         }
@@ -1422,9 +1439,22 @@ pub fn verify_workspace(workspace: &Path, target: Option<&str>) -> Result<Value,
         ("npm", "npm", vec!["test".into(), "--silent".into()])
     } else if base.join("go.mod").is_file() {
         ("go", "go", vec!["test".into(), "./...".into()])
+    } else if base.join("pom.xml").is_file() {
+        ("maven", "mvn", vec!["-q".into(), "test".into()])
+    } else if base.join("build.gradle").is_file() || base.join("build.gradle.kts").is_file() {
+        let prog = if base.join("gradlew").is_file() {
+            "./gradlew"
+        } else {
+            "gradle"
+        };
+        ("gradle", prog, vec!["test".into(), "-q".into()])
+    } else if base.join("Package.swift").is_file() {
+        ("swift", "swift", vec!["test".into()])
+    } else if base.join("CMakeLists.txt").is_file() {
+        ("ctest", "ctest", vec!["--output-on-failure".into()])
     } else {
         return Err(
-            "No supported verification runner detected (Cargo.toml, pyproject.toml/tests, package.json, go.mod)".into(),
+            "No supported verification runner detected (Cargo.toml, pyproject.toml/tests, package.json, go.mod, pom.xml, build.gradle(.kts), Package.swift, CMakeLists.txt)".into(),
         );
     };
 
@@ -3666,5 +3696,25 @@ mod tests {
         assert_eq!(rewound["remaining"], 1);
         assert!(!ws.join("b.txt").exists());
         assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "v1");
+    }
+
+    #[test]
+    fn has_verifier_detects_polyglot_manifests() {
+        for manifest in [
+            "aria-rs/Cargo.toml",
+            "pom.xml",
+            "build.gradle.kts",
+            "Package.swift",
+            "CMakeLists.txt",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(!has_verifier(dir.path()));
+            let path = dir.path().join(manifest);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(&path, "").unwrap();
+            assert!(has_verifier(dir.path()), "expected verifier for {manifest}");
+        }
     }
 }
