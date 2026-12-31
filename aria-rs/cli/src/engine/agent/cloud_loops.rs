@@ -134,14 +134,14 @@ impl LoopRetryState {
     }
 }
 
-/// Tracks the latest unresolved 3D/HTML/JSON validation warning emitted by `write_file`.
-/// Clears the pending warning when a subsequent `write_file` succeeds with no warnings.
+/// Tracks the latest unresolved 3D/HTML/JSON/Python validation warning emitted by file-writing tools.
+/// Clears the pending warning when a subsequent write/edit succeeds with no warnings.
 pub(super) fn update_pending_asset_warning(
     pending: &mut Option<String>,
     tool_name: &str,
     result_json: &str,
 ) {
-    if tool_name != "write_file" {
+    if !matches!(tool_name, "write_file" | "edit_file" | "multi_edit") {
         return;
     }
     let Ok(parsed) = serde_json::from_str::<Value>(result_json) else {
@@ -1123,5 +1123,16 @@ mod reasoning_echo_tests {
             .final_answer_nudge("Done")
             .unwrap()
             .contains("Invalid JSON syntax"));
+
+        // edit_file syntax_warning is also tracked and nudged once.
+        let mut py_st = LoopRetryState::default();
+        py_st.mark_tool_call();
+        py_st.record_tool_result(
+            "edit_file",
+            r#"{"ok":true,"syntax_warning":"IndentationError at line 4"}"#,
+        );
+        let pn = py_st.final_answer_nudge("Done").unwrap();
+        assert!(pn.contains("IndentationError at line 4"));
+        assert!(py_st.final_answer_nudge("Fixed").is_none());
     }
 }
