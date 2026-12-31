@@ -41,4 +41,7 @@ impl CancellationToken {
     pub fn check(&self) -> Result<(), Cancelled> {
         ensure_running(self.is_cancelled())
     }
+    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0)
+    }
 }

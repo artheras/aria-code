@@ -597,14 +597,23 @@ fn prompt_workspace_config_trust_if_needed(
     }
 }
 
-fn with_tui_mcp_progress<T>(tx: &NativeEvents, f: impl FnOnce() -> T) -> T {
+fn with_tui_mcp_progress<T>(
+    tx: &NativeEvents,
+    cancel: &aria_core::execution::CancellationToken,
+    f: impl FnOnce() -> T,
+) -> T {
     let tx_progress = tx.clone();
-    crate::engine::mcp::with_progress_sink(
-        Arc::new(move |ev| {
-            let _ = tx_progress.send(ev.to_protocol_event(None));
-        }),
-        f,
-    )
+    let turn_id = crate::engine::tools::next_checkpoint_turn_id();
+    crate::engine::tools::with_checkpoint_turn(&turn_id, || {
+        crate::engine::tools::with_tool_cancel_flag(cancel.cancel_flag(), || {
+            crate::engine::mcp::with_progress_sink(
+                Arc::new(move |ev| {
+                    let _ = tx_progress.send(ev.to_protocol_event(None));
+                }),
+                f,
+            )
+        })
+    })
 }
 
 fn emit_compact_receipt_if_enabled(ws_path: &Path, tx: &NativeEvents, before_ts: u64) {
@@ -2380,7 +2389,7 @@ pub(super) fn try_dispatch_native_turn(
                     &pending_approvals,
                 );
                 let mut streamed = String::new();
-                let res = with_tui_mcp_progress(&tx, || {
+                let res = with_tui_mcp_progress(&tx, &cancel, || {
                     crate::engine::approval::with_approval_scope(approval_ctx, || {
                         crate::engine::agent::run_native_agent_with_history_streaming_steerable(
                             &url,
@@ -2558,7 +2567,7 @@ pub(super) fn try_dispatch_native_turn(
                             &session_grants,
                             &pending_approvals,
                         );
-                        let res = with_tui_mcp_progress(&tx, || {
+                        let res = with_tui_mcp_progress(&tx, &cancel, || {
                             crate::engine::approval::with_approval_scope(approval_ctx, || {
                                 crate::engine::agent::run_cloud_agent_with_history_cancelable(
                                     cloud,
@@ -2694,7 +2703,7 @@ pub(super) fn try_dispatch_native_turn(
                             &pending_approvals,
                         );
                         let mut streamed = String::new();
-                        let res = with_tui_mcp_progress(&tx, || {
+                        let res = with_tui_mcp_progress(&tx, &cancel, || {
                             crate::engine::approval::with_approval_scope(approval_ctx, || {
                                 crate::engine::agent::run_native_agent_with_history_streaming_steerable(
                                     &cfg.base_url,
@@ -2873,7 +2882,7 @@ pub(super) fn try_dispatch_native_turn(
                 if use_agent {
                     let endpoint = cp.agent_endpoint_with_base(&cfg.base_url, &model, &api_key);
                     let ws_path = Path::new(&workspace).to_path_buf();
-                    let res = with_tui_mcp_progress(&tx, || {
+                    let res = with_tui_mcp_progress(&tx, &cancel, || {
                         crate::engine::agent::run_cloud_agent_at_custom_endpoint(
                             cp,
                             &endpoint,

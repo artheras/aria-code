@@ -357,6 +357,8 @@ pub fn search_code(
 std::thread_local! {
     static CURRENT_CHECKPOINT_TURN: std::cell::RefCell<Option<String>> =
         const { std::cell::RefCell::new(None) };
+    static CURRENT_TOOL_CANCEL: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 struct CheckpointTurnGuard(Option<String>);
@@ -367,6 +369,39 @@ impl Drop for CheckpointTurnGuard {
             *cell.borrow_mut() = self.0.take();
         });
     }
+}
+
+struct ToolCancelGuard(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+
+impl Drop for ToolCancelGuard {
+    fn drop(&mut self) {
+        CURRENT_TOOL_CANCEL.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Generate a unique turn identifier for grouping checkpoints within one user turn.
+pub fn next_checkpoint_turn_id() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("turn-{}-{seq}", std::process::id())
+}
+
+/// Bind an active turn cancellation flag so parallel subagents stop when the turn is cancelled.
+pub fn with_tool_cancel_flag<R>(
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let prev = CURRENT_TOOL_CANCEL.with(|cell| cell.borrow_mut().replace(flag));
+    let _guard = ToolCancelGuard(prev);
+    f()
+}
+
+fn current_tool_cancel_flag() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    CURRENT_TOOL_CANCEL
+        .with(|cell| cell.borrow().clone())
+        .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)))
 }
 
 /// Tag all checkpoints saved inside `f` with `turn_id` so `/rewind turn` can revert them together.
@@ -2201,7 +2236,7 @@ fn execute_subagent_tool(
             .get("max_concurrency")
             .and_then(Value::as_u64)
             .unwrap_or(4) as usize;
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = current_tool_cancel_flag();
         let outcomes =
             super::subagent::run_subagents_parallel(&reqs, max_concurrency, cancel, |req, _| {
                 run_single_subagent(workspace, req, args, timeout)
