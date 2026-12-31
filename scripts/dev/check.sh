@@ -24,8 +24,8 @@ done
 
 echo "==> [4/6] Ruff + Python architecture/contract tests"
 "$PY" -m ruff check . --select E9,F821,F823 --statistics
-if [ -z "${ARIA_NATIVE_BINARY:-}" ] && [ -x "$ROOT/aria-rs/target/debug/aria-native" ]; then
-  export ARIA_NATIVE_BINARY="$ROOT/aria-rs/target/debug/aria-native"
+if [ -z "${ARIA_NATIVE_BINARY:-}" ] && [ -x "$ROOT/aria-rs/target/debug/aria" ]; then
+  export ARIA_NATIVE_BINARY="$ROOT/aria-rs/target/debug/aria"
 fi
 "$PY" -m pytest -q \
   tests/test_container_entrypoints.py \

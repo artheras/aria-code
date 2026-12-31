@@ -10,8 +10,8 @@ The BFS planner does not call a model. Existing Nebius model workflows remain se
 ## Run
 
 ```sh
-cd rust
-cargo build --locked -p aria-native -p aria-physical
+cd aria-rs
+cargo build --locked -p aria-cli -p aria-physical
 ./target/debug/aria physical serve --listen 127.0.0.1:8765
 # Standalone binary: ./target/debug/aria-physical serve
 ```

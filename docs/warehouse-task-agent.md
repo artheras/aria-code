@@ -27,12 +27,11 @@ It is exposed as one coherent task-agent capability through Aria and MCP.
 ## Aria Code source preview
 
 ```sh
-cd rust
-cargo build --locked -p aria-physical -p aria-native
+cd aria-rs
+cargo build --locked -p aria-physical -p aria-cli
 cd ..
-python -m pip install -e .
-export ARIA_PHYSICAL_BINARY="$PWD/rust/target/debug/aria-physical"
-python -m aria_code.aria_cli
+export ARIA_PHYSICAL_BINARY="$PWD/aria-rs/target/debug/aria-physical"
+./aria-rs/target/debug/aria chat
 ```
 
 Example user request:

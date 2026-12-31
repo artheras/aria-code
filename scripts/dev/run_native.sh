@@ -12,4 +12,4 @@ fi
 if [[ -d "$native_dev_output/tessdata" && -z "${ARIA_OCR_DATA:-}" ]]; then
   export ARIA_OCR_DATA="$native_dev_output/tessdata"
 fi
-exec "$native_dev_root/aria-rs/target/debug/aria-native" "$@"
+exec "$native_dev_root/aria-rs/target/debug/aria" "$@"
