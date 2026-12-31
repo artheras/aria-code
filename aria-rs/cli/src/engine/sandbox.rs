@@ -40,17 +40,24 @@ impl SandboxMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SandboxNetworkMode {
     Allow,
+    Allowlist,
     Deny,
 }
 
 impl SandboxNetworkMode {
     pub fn from_env() -> Self {
-        Self::parse(&std::env::var("ARIA_SANDBOX_NETWORK").unwrap_or_default())
+        let raw = std::env::var("ARIA_SANDBOX_NETWORK").unwrap_or_default();
+        let parsed = Self::parse(&raw);
+        if raw.trim().is_empty() && !allowed_domains_from_env().is_empty() {
+            return Self::Allowlist;
+        }
+        parsed
     }
 
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "deny" | "off" | "none" | "disabled" => Self::Deny,
+            "allowlist" | "restricted" | "proxy" => Self::Allowlist,
             _ => Self::Allow,
         }
     }
@@ -58,9 +65,68 @@ impl SandboxNetworkMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Allow => "allow",
+            Self::Allowlist => "allowlist",
             Self::Deny => "deny",
         }
     }
+}
+
+/// Parse comma/whitespace-separated domain rules from `ARIA_SANDBOX_ALLOW_DOMAINS`.
+/// Normalizes casing, strips URL schemes/paths, converts `*.example.com` to `.example.com`,
+/// and deduplicates entries while preserving order.
+pub fn parse_allowed_domains(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for token in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        let mut s = token.trim().to_ascii_lowercase();
+        if s.is_empty() {
+            continue;
+        }
+        if let Some(rest) = s
+            .strip_prefix("https://")
+            .or_else(|| s.strip_prefix("http://"))
+        {
+            s = rest.to_owned();
+        }
+        if let Some((host, _)) = s.split_once('/') {
+            s = host.to_owned();
+        }
+        if let Some(rest) = s.strip_prefix("*.") {
+            s = format!(".{rest}");
+        }
+        let s = s.trim_end_matches('.');
+        if !s.is_empty() && !out.iter().any(|existing: &String| existing == s) {
+            out.push(s.to_owned());
+        }
+    }
+    out
+}
+
+pub fn allowed_domains_from_env() -> Vec<String> {
+    parse_allowed_domains(&std::env::var("ARIA_SANDBOX_ALLOW_DOMAINS").unwrap_or_default())
+}
+
+/// Check whether `host` (optionally with `:port`) matches an allowlist rule.
+/// Rules starting with `.` match subdomains and the apex domain (e.g. `.github.com` matches
+/// `api.github.com` and `github.com`, but rejects `notgithub.com`).
+#[allow(dead_code)]
+pub fn is_domain_allowed(host: &str, allowlist: &[String]) -> bool {
+    let raw = host.trim().to_ascii_lowercase();
+    let bare = raw
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(ip, _)| ip))
+        .unwrap_or_else(|| raw.split_once(':').map(|(h, _)| h).unwrap_or(&raw))
+        .trim_end_matches('.');
+    if bare.is_empty() {
+        return false;
+    }
+    allowlist.iter().any(|rule| {
+        let r = rule.trim().to_ascii_lowercase();
+        if let Some(suffix) = r.strip_prefix('.') {
+            bare == suffix || bare.ends_with(&format!(".{suffix}"))
+        } else {
+            bare == r
+        }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,8 +195,18 @@ pub fn build_macos_seatbelt_profile_with_network(
     let ws_str = ws.to_string_lossy().replace('"', "\\\"");
     let policy = super::permissions::PermissionPolicy::load(workspace);
     let mut extra_denies = String::new();
-    if network == SandboxNetworkMode::Deny {
-        extra_denies.push_str("(deny network*)\n");
+    match network {
+        SandboxNetworkMode::Allow => {}
+        SandboxNetworkMode::Deny => {
+            extra_denies.push_str("(deny network*)\n");
+        }
+        SandboxNetworkMode::Allowlist => {
+            extra_denies.push_str(
+                "(deny network*)\n\
+(allow network-outbound (remote ip \"localhost:*\"))\n\
+(allow network-bind (local ip \"localhost:*\"))\n",
+            );
+        }
     }
     if mode != SandboxMode::Off {
         for p in policy.hidden_credential_paths_for_sandbox() {
@@ -191,7 +267,7 @@ pub fn try_build_sandboxed_shell_command_with_backend(
     backend: SandboxBackend,
     allow_unsandboxed: bool,
 ) -> Result<Command, String> {
-    let isolation_requested = mode != SandboxMode::Off || network == SandboxNetworkMode::Deny;
+    let isolation_requested = mode != SandboxMode::Off || network != SandboxNetworkMode::Allow;
     if isolation_requested {
         match backend {
             SandboxBackend::Seatbelt => {
@@ -211,7 +287,7 @@ pub fn try_build_sandboxed_shell_command_with_backend(
                 if mode == SandboxMode::WorkspaceWrite || mode == SandboxMode::Off {
                     cmd.args(["--bind", &ws_str, &ws_str]);
                 }
-                if network == SandboxNetworkMode::Deny {
+                if network != SandboxNetworkMode::Allow {
                     cmd.arg("--unshare-net");
                 }
                 if mode != SandboxMode::Off {
@@ -232,10 +308,7 @@ pub fn try_build_sandboxed_shell_command_with_backend(
                     return Err(format!(
                         "Sandbox isolation requested (mode={}, network={}, backend={}), but no OS sandbox backend is available. Install bubblewrap (`bwrap`) on Linux, use macOS Seatbelt (`/usr/bin/sandbox-exec`), or explicitly set ARIA_SANDBOX_ALLOW_UNSANDBOXED=1 to bypass.",
                         mode.as_str(),
-                        match network {
-                            SandboxNetworkMode::Allow => "allow",
-                            SandboxNetworkMode::Deny => "deny",
-                        },
+                        network.as_str(),
                         backend.as_str(),
                     ));
                 }
@@ -453,6 +526,33 @@ mod tests {
             SandboxNetworkMode::parse("allow"),
             SandboxNetworkMode::Allow
         );
+        assert_eq!(
+            SandboxNetworkMode::parse("allowlist"),
+            SandboxNetworkMode::Allowlist
+        );
         assert_eq!(SandboxNetworkMode::parse(""), SandboxNetworkMode::Allow);
+    }
+
+    #[test]
+    fn allowlist_domain_matching_rejects_suffix_spoofing() {
+        let rules = parse_allowed_domains("https://PyPI.org/simple, *.github.com, pypi.org");
+        assert_eq!(rules, vec!["pypi.org", ".github.com"]);
+        assert!(is_domain_allowed("pypi.org", &rules));
+        assert!(is_domain_allowed("api.github.com:443", &rules));
+        assert!(is_domain_allowed("github.com", &rules));
+        assert!(!is_domain_allowed("notgithub.com", &rules));
+        assert!(!is_domain_allowed("evil.pypi.org", &rules));
+    }
+
+    #[test]
+    fn seatbelt_allowlist_profile_blocks_general_net_and_allows_loopback() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = build_macos_seatbelt_profile_with_network(
+            dir.path(),
+            SandboxMode::WorkspaceWrite,
+            SandboxNetworkMode::Allowlist,
+        );
+        assert!(profile.contains("(deny network*)"));
+        assert!(profile.contains("localhost:*"));
     }
 }

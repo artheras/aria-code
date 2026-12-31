@@ -600,7 +600,8 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
         let network = crate::engine::sandbox::SandboxNetworkMode::from_env();
         let backend = crate::engine::sandbox::SandboxBackend::detect();
         let isolation_requested = mode != crate::engine::sandbox::SandboxMode::Off
-            || network == crate::engine::sandbox::SandboxNetworkMode::Deny;
+            || network != crate::engine::sandbox::SandboxNetworkMode::Allow;
+        let allow_domains = crate::engine::sandbox::allowed_domains_from_env();
         let (status, suggestion) = if isolation_requested
             && backend == crate::engine::sandbox::SandboxBackend::None
             && !crate::engine::sandbox::allow_unsandboxed_fallback_from_env()
@@ -612,11 +613,16 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
         } else {
             (CheckStatus::Ok, String::new())
         };
+        let domain_note = if allow_domains.is_empty() {
+            String::new()
+        } else {
+            format!(", allow_domains={}", allow_domains.len())
+        };
         checks.push(DoctorCheck {
             name: "sandbox".into(),
             status,
             detail: format!(
-                "mode={}, network={}, backend={}",
+                "mode={}, network={}, backend={}{domain_note}",
                 mode.as_str(),
                 network.as_str(),
                 backend.as_str()
