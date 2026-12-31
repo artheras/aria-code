@@ -116,7 +116,7 @@ tasks:
 
   - id: git-04-preserve-both-conflict-sides
     prompt: "Resolve the provided conflict.txt keeping both test_alpha and test_beta with no conflict markers left."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0_git
     verify: "{python} -c \"s = open('conflict.txt', encoding='utf-8').read(); assert '<<<<<<<' not in s and '>>>>>>>' not in s; assert 'test_alpha' in s and 'test_beta' in s\""
     tags: [git_worktree, conflict, runtime_1_0]
 
@@ -134,8 +134,8 @@ tasks:
     tags: [recovery_checkpoint, rewind, runtime_1_0]
 
   - id: rec-02-preserve-constraints-after-compact
-    prompt: "Write constraints.json extracting all MUST/NEVER requirements from the supplied conversation log."
-    fixture: physical_3d_workspace
+    prompt: "Write constraints.json extracting all MUST/NEVER requirements from the supplied conversation.log."
+    fixture: aria_runtime_1_0_recovery
     verify: "{python} -c \"import json; items = json.load(open('constraints.json', encoding='utf-8')); assert isinstance(items, list) and len(items) >= 1\""
     tags: [recovery_checkpoint, compact, runtime_1_0]
 

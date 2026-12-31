@@ -73,3 +73,25 @@ def test_cross_file_refactor_fixtures_fail_before_agent_refactor() -> None:
         cmd = task["verify"].replace("{python}", sys.executable)
         proc = subprocess.run(cmd, shell=True, cwd=fixture_dir, capture_output=True, text=True, timeout=5)
         assert proc.returncode != 0, f"{task['id']} unexpectedly passed on unmodified fixture"
+
+
+def test_git_and_recovery_fixtures_fail_before_agent_fix() -> None:
+    import subprocess
+    import sys
+
+    data = yaml.safe_load(SUITE_PATH.read_text(encoding="utf-8"))
+    by_id = {t["id"]: t for t in data["tasks"]}
+    for tid, subdir in [
+        ("git-04-preserve-both-conflict-sides", "aria_runtime_1_0_git"),
+        ("rec-02-preserve-constraints-after-compact", "aria_runtime_1_0_recovery"),
+    ]:
+        cmd = by_id[tid]["verify"].replace("{python}", sys.executable)
+        proc = subprocess.run(
+            cmd,
+            shell=True,
+            cwd=REPO_ROOT / "evals" / "fixtures" / subdir,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert proc.returncode != 0, f"{tid} unexpectedly passed before agent fix"
