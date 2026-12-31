@@ -220,6 +220,127 @@ pub fn list(workspace: &Path) -> Result<Value, String> {
     Ok(json!({"executions":rows,"skipped":skipped,"truncated":truncated}))
 }
 
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Render a self-contained HTML trace viewer for a validated execution journal record.
+pub fn render_trace_html(record: &Value) -> String {
+    let id = record["id"].as_str().unwrap_or("unknown");
+    let status = record["status"].as_str().unwrap_or("unknown");
+    let created_ms = record["created_at_epoch_ms"].as_str().unwrap_or("—");
+    let title = format!("Aria Execution Trace — {id}");
+    let tools = record["tools"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let failed = tools
+        .iter()
+        .filter(|t| t["succeeded"].as_bool() == Some(false))
+        .count();
+    let unresolved = record["inspection"]["unknown_outcomes"]
+        .as_u64()
+        .unwrap_or(0);
+    let owner_lock = record["inspection"]["owner_lock"]
+        .as_str()
+        .unwrap_or("unknown");
+    let requires_review = record["inspection"]["requires_review"]
+        .as_bool()
+        .unwrap_or(false);
+
+    let mut rows = String::new();
+    for (idx, tool) in tools.iter().enumerate() {
+        let name = tool["name"].as_str().unwrap_or("?");
+        let state = tool["state"].as_str().unwrap_or("unknown");
+        let outcome = tool["outcome"].as_str().unwrap_or("");
+        let succeeded = tool["succeeded"].as_bool();
+        let is_fail = succeeded == Some(false) || matches!(state, "failed" | "error" | "blocked");
+        let row_cls = if is_fail { "row fail" } else { "row" };
+        let badge_cls = if is_fail { "badge fail" } else { "badge" };
+        let status_label = match succeeded {
+            Some(true) => "ok",
+            Some(false) => "fail",
+            None => state,
+        };
+        let payload =
+            escape_html(&serde_json::to_string_pretty(tool).unwrap_or_else(|_| "{}".to_owned()));
+        rows.push_str(&format!(
+            "<div class=\"{row_cls}\">\
+<div class=\"meta\">\
+<span class=\"idx\">#{idx_one}</span>\
+<span class=\"{badge_cls}\">{state_esc}</span>\
+<span class=\"label\">{name_esc}</span>\
+<span class=\"phase\">{outcome_esc}</span>\
+<span class=\"ms\">{status_label_esc}</span>\
+</div>\
+<details><summary>payload</summary><pre>{payload}</pre></details>\
+</div>\n",
+            idx_one = idx + 1,
+            state_esc = escape_html(state),
+            name_esc = escape_html(name),
+            outcome_esc = escape_html(outcome),
+            status_label_esc = escape_html(status_label),
+        ));
+    }
+    if rows.is_empty() {
+        rows.push_str("<p class=\"empty\">No tool events recorded.</p>");
+    }
+
+    format!(
+        "<!doctype html>\n\
+<html lang=\"en\">\n\
+<head>\n\
+<meta charset=\"utf-8\" />\n\
+<title>{title_esc}</title>\n\
+<style>\n\
+  body {{ margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #0a0a0c; color: #e8e8ec; padding: 24px; }}\n\
+  h1 {{ margin: 0 0 12px; font-size: 18px; font-weight: 600; }}\n\
+  .stats {{ display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; font-size: 13px; }}\n\
+  .stat {{ background: #141418; border: 1px solid #26262e; border-radius: 6px; padding: 8px 12px; }}\n\
+  .row {{ background: #121216; border: 1px solid #24242c; border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; }}\n\
+  .row.fail {{ border-color: #7a2d36; }}\n\
+  .meta {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }}\n\
+  .idx {{ color: #8c8c9a; }}\n\
+  .badge {{ background: #1e2d3f; color: #9ad1ff; padding: 2px 6px; border-radius: 4px; }}\n\
+  .badge.fail {{ background: #3f1d24; color: #ff99a8; }}\n\
+  .label {{ color: #f4f4f6; font-weight: 600; }}\n\
+  .phase {{ color: #a7f3d0; }}\n\
+  .ms {{ margin-left: auto; color: #b4b4c0; }}\n\
+  details {{ margin-top: 6px; font-size: 11px; color: #9a9aa8; }}\n\
+  pre {{ background: #0d0d10; border: 1px solid #202028; padding: 8px; border-radius: 4px; overflow-x: auto; color: #d6d6de; }}\n\
+  .empty {{ color: #8c8c9a; }}\n\
+</style>\n\
+</head>\n\
+<body>\n\
+  <h1>{title_esc}</h1>\n\
+  <div class=\"stats\">\n\
+    <div class=\"stat\">Status: {status_esc}</div>\n\
+    <div class=\"stat\">Calls: {call_count}</div>\n\
+    <div class=\"stat\">Failed: {failed}</div>\n\
+    <div class=\"stat\">Unresolved: {unresolved}</div>\n\
+    <div class=\"stat\">Owner lock: {owner_lock_esc}</div>\n\
+    <div class=\"stat\">Review required: {requires_review}</div>\n\
+    <div class=\"stat\">Created (ms): {created_esc}</div>\n\
+  </div>\n\
+  {rows}\
+</body>\n\
+</html>\n",
+        title_esc = escape_html(&title),
+        status_esc = escape_html(status),
+        call_count = tools.len(),
+        owner_lock_esc = escape_html(owner_lock),
+        created_esc = escape_html(created_ms),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +470,33 @@ mod tests {
         }
         assert!(show(dir.path(), "../bad").is_err());
         assert_eq!(list(dir.path()).unwrap()["skipped"], 1);
+    }
+
+    #[test]
+    fn render_trace_html_escapes_and_summarizes_execution_record() {
+        let record = json!({
+            "id": "exec-123",
+            "status": "completed",
+            "created_at_epoch_ms": "1700000000000",
+            "tools": [
+                {"index": 0, "name": "edit_file", "state": "completed", "outcome": "result_recorded", "succeeded": true},
+                {"index": 1, "name": "<script>alert(1)</script>", "state": "completed", "outcome": "result_recorded", "succeeded": false}
+            ],
+            "inspection": {
+                "owner_lock": "available",
+                "requires_review": true,
+                "unknown_outcomes": 0,
+                "failed_results": 1
+            }
+        });
+        let html = render_trace_html(&record);
+        assert!(html.contains("Aria Execution Trace — exec-123"));
+        assert!(html.contains("Status: completed"));
+        assert!(html.contains("Calls: 2"));
+        assert!(html.contains("Failed: 1"));
+        assert!(html.contains("Review required: true"));
+        assert!(html.contains("badge fail"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains("<script>alert(1)</script>"));
     }
 }

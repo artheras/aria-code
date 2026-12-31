@@ -228,6 +228,8 @@ pub(crate) enum Mode {
     },
     Executions {
         id: Option<String>,
+        trace: bool,
+        out: Option<PathBuf>,
     },
     ProofVerify {
         path: Option<PathBuf>,
@@ -808,21 +810,41 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 }
             }
             Some("executions") => {
-                let usage = "Usage: executions list | executions show ID";
+                let usage =
+                    "Usage: executions list | executions show ID | executions trace ID [--out PATH]";
                 let action = utf8(args.next(), usage)?;
-                let id = match action.as_str() {
-                    "list" => None,
+                let (id, trace, out) = match action.as_str() {
+                    "list" => {
+                        if args.next().is_some() {
+                            return Err(usage.into());
+                        }
+                        (None, false, None)
+                    }
                     "show" => {
                         let id = utf8(args.next(), usage)?;
                         sessions::validate_id(&id)?;
-                        Some(id)
+                        if args.next().is_some() {
+                            return Err(usage.into());
+                        }
+                        (Some(id), false, None)
+                    }
+                    "trace" => {
+                        let id = utf8(args.next(), usage)?;
+                        sessions::validate_id(&id)?;
+                        let mut out: Option<PathBuf> = None;
+                        while let Some(arg) = args.next() {
+                            if arg.to_str() == Some("--out") {
+                                let path = utf8(args.next(), usage)?;
+                                out = Some(PathBuf::from(path));
+                            } else {
+                                return Err(usage.into());
+                            }
+                        }
+                        (Some(id), true, out)
                     }
                     _ => return Err(usage.into()),
                 };
-                if args.next().is_some() {
-                    return Err(usage.into());
-                }
-                break Mode::Executions { id };
+                break Mode::Executions { id, trace, out };
             }
             Some("proof") => {
                 let usage = "Usage: proof verify [<PATH>|--latest] [--json|--markdown]";

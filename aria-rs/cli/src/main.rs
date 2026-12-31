@@ -524,12 +524,34 @@ fn run(options: Options) -> Result<i32, String> {
             }
             Ok(0)
         }
-        Mode::Executions { id } => {
-            let value = match id {
-                Some(id) => engine::journal::show(&options.workspace, &id)?,
-                None => engine::journal::list(&options.workspace)?,
-            };
-            println!("{value}");
+        Mode::Executions { id, trace, out } => {
+            if trace {
+                let id = id.ok_or("Missing execution ID for trace")?;
+                let record = engine::journal::show(&options.workspace, &id)?;
+                let html = engine::journal::render_trace_html(&record);
+                if let Some(out_path) = out {
+                    let target = if out_path.is_absolute() {
+                        out_path
+                    } else {
+                        options.workspace.join(out_path)
+                    };
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("Creating {}: {e}", parent.display()))?;
+                    }
+                    std::fs::write(&target, html)
+                        .map_err(|e| format!("Writing trace HTML {}: {e}", target.display()))?;
+                    println!("{}", target.display());
+                } else {
+                    print!("{html}");
+                }
+            } else {
+                let value = match id {
+                    Some(id) => engine::journal::show(&options.workspace, &id)?,
+                    None => engine::journal::list(&options.workspace)?,
+                };
+                println!("{value}");
+            }
             Ok(0)
         }
         Mode::Receipt { action, id, json } => {

@@ -686,4 +686,62 @@ mod tests {
         assert!(md.contains("/rewind turn"));
         assert!(md.contains(&proof.proof_sha256));
     }
+
+    #[test]
+    fn render_proof_markdown_from_value_covers_verified_invalid_and_missing_fields() {
+        let val = json!({
+            "run_id": "run-42",
+            "verified": true,
+            "provider": "ollama",
+            "model": "qwen2.5:7b",
+            "workspace": "/tmp/ws",
+            "proof_sha256": "abc123",
+            "files_changed": [
+                {"path": "src/lib.rs", "op": "edit", "bytes": 120, "sha256_after": "def456"}
+            ],
+            "commands_run": [
+                {"command": "cargo test", "ok": true, "exit_code": 0},
+                {"command": "cargo lint", "ok": false, "exit_code": 1}
+            ],
+            "deliverables": [
+                {"path": "out.csv", "bytes": 512}
+            ]
+        });
+
+        let ok_report = ProofVerificationReport {
+            valid: true,
+            proof_path: "/tmp/ws/.aria/proofs/run-42.json".into(),
+            proof_hash_ok: true,
+            checked_files: 2,
+            mismatches: vec![],
+        };
+        let md_ok = render_proof_markdown_from_value(&val, Some(&ok_report));
+        assert!(md_ok.contains("## Proof of Work (`run-42`)"));
+        assert!(md_ok.contains("- **Status**: `verified`"));
+        assert!(md_ok.contains("`hash_ok=true`, `checked_files=2`, `mismatches=0`"));
+        assert!(md_ok.contains("- `src/lib.rs` (`edit`, 120 bytes, sha256 `def456`)"));
+        assert!(md_ok.contains("- [PASS] `cargo test` (exit `0`)"));
+        assert!(md_ok.contains("- [FAIL] `cargo lint` (exit `1`)"));
+        assert!(md_ok.contains("### Deliverables (1)"));
+        assert!(md_ok.contains("- `out.csv` (512 bytes)"));
+
+        let bad_report = ProofVerificationReport {
+            valid: false,
+            proof_path: "/tmp/ws/.aria/proofs/run-42.json".into(),
+            proof_hash_ok: false,
+            checked_files: 2,
+            mismatches: vec!["proof_sha256 mismatch".into()],
+        };
+        let md_bad = render_proof_markdown_from_value(&val, Some(&bad_report));
+        assert!(md_bad.contains("- **Status**: `INVALID`"));
+        assert!(md_bad.contains("`hash_ok=false`, `checked_files=2`, `mismatches=1`"));
+
+        let minimal = json!({});
+        let md_min = render_proof_markdown_from_value(&minimal, None);
+        assert!(md_min.contains("## Proof of Work (`unknown`)"));
+        assert!(md_min.contains("- **Status**: `unverified`"));
+        assert!(md_min.contains("### Files Changed (0)\n- (none)\n"));
+        assert!(md_min.contains("### Commands Run (0)\n- (none)\n"));
+        assert!(!md_min.contains("### Deliverables"));
+    }
 }
