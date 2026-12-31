@@ -2340,7 +2340,14 @@ fn execute_tool_with_xlsx_write_mode(
             let max_files = args.get("max_files").and_then(Value::as_u64).unwrap_or(60) as usize;
             repo_map(workspace, max_files)
         }
-        "restore_checkpoint" => restore_checkpoint(workspace),
+        "restore_checkpoint" => {
+            let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(1) as usize;
+            if steps <= 1 {
+                restore_checkpoint(workspace)
+            } else {
+                restore_checkpoints(workspace, steps)
+            }
+        }
         "list_checkpoints" => list_checkpoints(workspace),
         "git_worktree" => {
             let action = args.get("action").and_then(Value::as_str).unwrap_or("list");

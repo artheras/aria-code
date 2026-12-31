@@ -33,7 +33,7 @@ pub(super) enum NativeRoute {
     Log(usize),
     Scan,
     Map,
-    Rewind,
+    Rewind(usize),
     Worktree(String, Option<String>),
     Mcp(String),
     Skills,
@@ -151,8 +151,14 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
     if text == "/map" {
         return Some(NativeRoute::Map);
     }
-    if text == "/rewind" {
-        return Some(NativeRoute::Rewind);
+    if text == "/rewind" || text.starts_with("/rewind ") {
+        let rest = text.strip_prefix("/rewind").unwrap_or("").trim();
+        let steps = if rest.is_empty() {
+            1
+        } else {
+            rest.parse::<usize>().ok().filter(|&n| n > 0).unwrap_or(1)
+        };
+        return Some(NativeRoute::Rewind(steps));
     }
     if text == "/worktree" || text.starts_with("/worktree ") {
         let rest = text.strip_prefix("/worktree").unwrap_or("").trim();
@@ -1498,17 +1504,38 @@ pub(super) fn try_dispatch_native_turn(
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
             }
-            NativeRoute::Rewind => {
+            NativeRoute::Rewind(steps) => {
                 let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = match crate::engine::tools::restore_checkpoint(&ws_path) {
-                    Ok(v) => (
-                        format!(
-                            "Rewound `{}` (remaining checkpoints: {}).",
-                            v["restored"].as_str().unwrap_or("?"),
-                            v["remaining"].as_u64().unwrap_or(0)
-                        ),
-                        "ok",
-                    ),
+                let (text, status) = match crate::engine::tools::restore_checkpoints(
+                    &ws_path, steps,
+                ) {
+                    Ok(v) => {
+                        let count = v["count"].as_u64().unwrap_or(0);
+                        let remaining = v["remaining"].as_u64().unwrap_or(0);
+                        let paths: Vec<&str> = v["restored_items"]
+                            .as_array()
+                            .map(|items| {
+                                items.iter().filter_map(|it| it["path"].as_str()).collect()
+                            })
+                            .unwrap_or_default();
+                        if count == 1 {
+                            (
+                                format!(
+                                    "Rewound `{}` (remaining checkpoints: {remaining}).",
+                                    paths.first().copied().unwrap_or("?")
+                                ),
+                                "ok",
+                            )
+                        } else {
+                            (
+                                format!(
+                                    "Rewound {count} edit(s): {} (remaining checkpoints: {remaining}).",
+                                    paths.join(", ")
+                                ),
+                                "ok",
+                            )
+                        }
+                    }
                     Err(e) => (format!("[rewind: {e}]"), "failed"),
                 };
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));

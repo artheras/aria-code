@@ -716,7 +716,7 @@ fn native_commands_json() -> Value {
         {"name": "/log", "description": "Show recent git commit log"},
         {"name": "/verify", "description": "Run workspace test/verification suite"},
         {"name": "/map", "description": "Show workspace symbol map"},
-        {"name": "/rewind", "description": "Rewind the last file edit"},
+        {"name": "/rewind", "description": "Rewind the last file edit (or /rewind N steps)"},
         {"name": "/worktree", "description": "Manage isolated git worktrees (list|create|remove)"},
         {"name": "/mcp", "description": "List, connect, or probe ecosystem MCP servers (/mcp [connect [--uvx]|probe])"},
         {"name": "/skills", "description": "List discovered project, builtin, and MCP server:skill skills"},
@@ -1941,7 +1941,11 @@ mod tests {
         );
         assert_eq!(
             classify_native_route(&app, &json!({"type": "turn.submit", "text": "/rewind"})),
-            Some(NativeRoute::Rewind)
+            Some(NativeRoute::Rewind(1))
+        );
+        assert_eq!(
+            classify_native_route(&app, &json!({"type": "turn.submit", "text": "/rewind 3"})),
+            Some(NativeRoute::Rewind(3))
         );
         assert_eq!(
             classify_native_route(
