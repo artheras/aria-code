@@ -108,25 +108,44 @@ impl SubagentOutcome {
 fn prepare_subagent_workspace(
     workspace: &Path,
     req: &SubagentRequest,
-) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+) -> Result<(std::path::PathBuf, Option<std::path::PathBuf>), String> {
     if req.isolated_worktree && req.role.allow_write() {
-        let branch = next_worktree_branch_name();
-        let target = workspace.join(".aria").join("worktrees").join(&branch);
+        let name = next_worktree_branch_name();
         let created = tools::execute_tool(
             workspace,
             "git_worktree",
             &json!({
-                "action": "add",
-                "path": target.to_string_lossy(),
-                "branch": branch,
+                "action": "create",
+                "name": name,
             }),
             true,
         );
-        if created.get("ok").and_then(Value::as_bool) == Some(true) {
-            return (target.clone(), Some(target));
+        if created.get("ok").and_then(Value::as_bool) != Some(true) {
+            let detail = created
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown git_worktree error");
+            return Err(format!(
+                "isolated worktree creation failed (refusing to run on main workspace): {detail}"
+            ));
         }
+        let rel = created
+            .get("data")
+            .and_then(|d| d.get("created"))
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                "isolated worktree creation failed (refusing to run on main workspace): missing created path".to_owned()
+            })?;
+        let target = workspace.join(rel);
+        if !target.exists() {
+            return Err(format!(
+                "isolated worktree creation failed (refusing to run on main workspace): {} does not exist",
+                target.display()
+            ));
+        }
+        return Ok((target.clone(), Some(target)));
     }
-    (workspace.to_path_buf(), None)
+    Ok((workspace.to_path_buf(), None))
 }
 
 fn build_subagent_outcome(
@@ -335,7 +354,10 @@ pub fn run_local_subagent(
     req: &SubagentRequest,
     timeout: Duration,
 ) -> SubagentOutcome {
-    let (effective_ws, worktree_dir) = prepare_subagent_workspace(workspace, req);
+    let (effective_ws, worktree_dir) = match prepare_subagent_workspace(workspace, req) {
+        Ok(pair) => pair,
+        Err(err) => return build_subagent_outcome(req, Err(err), 0, None, 0, false),
+    };
     let prefixed_prompt = format!(
         "[Subagent role: {}]\n{}",
         req.role.as_str(),
@@ -372,7 +394,10 @@ pub fn run_cloud_subagent(
     req: &SubagentRequest,
     timeout: Duration,
 ) -> SubagentOutcome {
-    let (effective_ws, worktree_dir) = prepare_subagent_workspace(workspace, req);
+    let (effective_ws, worktree_dir) = match prepare_subagent_workspace(workspace, req) {
+        Ok(pair) => pair,
+        Err(err) => return build_subagent_outcome(req, Err(err), 0, None, 0, false),
+    };
     let prefixed_prompt = format!(
         "[Subagent role: {}]\n{}",
         req.role.as_str(),
@@ -672,5 +697,73 @@ mod tests {
             "done"
         );
         assert_eq!(extract_json_result("plain text", &["result"]), "plain text");
+    }
+
+    #[test]
+    fn prepare_subagent_workspace_fails_closed_when_not_a_git_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = SubagentRequest {
+            role: SubagentRole::Coder,
+            prompt: "edit".into(),
+            max_rounds: 2,
+            isolated_worktree: true,
+        };
+        let err = prepare_subagent_workspace(dir.path(), &req).unwrap_err();
+        assert!(err.contains("refusing to run on main workspace"));
+    }
+
+    #[test]
+    fn prepare_subagent_workspace_creates_real_isolated_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        std::process::Command::new("git")
+            .args(["init"])
+            .current_dir(ws)
+            .output()
+            .unwrap();
+        std::process::Command::new("git")
+            .args(["config", "user.email", "aria@example.com"])
+            .current_dir(ws)
+            .output()
+            .unwrap();
+        std::process::Command::new("git")
+            .args(["config", "user.name", "Aria"])
+            .current_dir(ws)
+            .output()
+            .unwrap();
+        std::fs::write(ws.join("README.md"), "init\n").unwrap();
+        std::process::Command::new("git")
+            .args(["add", "."])
+            .current_dir(ws)
+            .output()
+            .unwrap();
+        std::process::Command::new("git")
+            .args(["commit", "-m", "init"])
+            .current_dir(ws)
+            .output()
+            .unwrap();
+
+        let req = SubagentRequest {
+            role: SubagentRole::Coder,
+            prompt: "isolated edit".into(),
+            max_rounds: 2,
+            isolated_worktree: true,
+        };
+        let (effective_ws, wt) = prepare_subagent_workspace(ws, &req).unwrap();
+        let wt_path = wt.expect("expected isolated worktree path");
+        assert_eq!(effective_ws, wt_path);
+        assert_ne!(effective_ws, ws);
+        assert!(wt_path.exists());
+        assert!(wt_path
+            .to_string_lossy()
+            .contains(".aria/worktrees/aria-subagent-"));
+
+        let wt_name = wt_path.file_name().unwrap().to_string_lossy().into_owned();
+        let _ = tools::execute_tool(
+            ws,
+            "git_worktree",
+            &json!({ "action": "discard", "name": wt_name }),
+            true,
+        );
     }
 }
