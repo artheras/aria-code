@@ -1840,11 +1840,7 @@ pub(super) fn try_dispatch_native_turn(
             NativeRoute::Config => {
                 let ws_path = std::path::PathBuf::from(&workspace);
                 let mode = crate::engine::sandbox::SandboxMode::from_env();
-                let mode_str = match mode {
-                    crate::engine::sandbox::SandboxMode::Off => "off",
-                    crate::engine::sandbox::SandboxMode::ReadOnly => "read-only",
-                    crate::engine::sandbox::SandboxMode::WorkspaceWrite => "workspace-write",
-                };
+                let mode_str = mode.as_str();
                 let mcp_count = crate::engine::mcp::load_mcp_server_configs(&ws_path).len();
                 let hooks_count = crate::engine::hooks::HookRegistry::load(&ws_path)
                     .rules()
@@ -1874,11 +1870,7 @@ pub(super) fn try_dispatch_native_turn(
                     }
                 } else {
                     let mode = crate::engine::sandbox::SandboxMode::from_env();
-                    let mode_str = match mode {
-                        crate::engine::sandbox::SandboxMode::Off => "off",
-                        crate::engine::sandbox::SandboxMode::ReadOnly => "read-only",
-                        crate::engine::sandbox::SandboxMode::WorkspaceWrite => "workspace-write",
-                    };
+                    let mode_str = mode.as_str();
                     let hooks_count = crate::engine::hooks::HookRegistry::load(&ws_path)
                         .rules()
                         .len();
@@ -1983,23 +1975,13 @@ pub(super) fn try_dispatch_native_turn(
             }
             NativeRoute::Sandbox => {
                 let mode = crate::engine::sandbox::SandboxMode::from_env();
-                let mode_str = match mode {
-                    crate::engine::sandbox::SandboxMode::Off => "off",
-                    crate::engine::sandbox::SandboxMode::ReadOnly => "read-only",
-                    crate::engine::sandbox::SandboxMode::WorkspaceWrite => "workspace-write",
-                };
-                #[cfg(target_os = "macos")]
-                let backend = if std::path::Path::new("/usr/bin/sandbox-exec").is_file() {
-                    "macOS Seatbelt (`/usr/bin/sandbox-exec` available)"
-                } else {
-                    "macOS Seatbelt unavailable"
-                };
-                #[cfg(target_os = "linux")]
-                let backend = "Linux `bwrap` (when installed on PATH)";
-                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                let backend = "OS process sandbox not available on this platform";
+                let network = crate::engine::sandbox::SandboxNetworkMode::from_env();
+                let backend = crate::engine::sandbox::SandboxBackend::detect();
                 let text = format!(
-                    "Sandbox mode: `{mode_str}` ({backend}).\nSet `ARIA_SANDBOX_MODE=workspace-write` or `read-only` to enforce OS-level shell isolation."
+                    "Sandbox mode: `{}` (network: `{}`, backend: `{}`).\nSet `ARIA_SANDBOX_MODE=workspace-write` or `read-only` to enforce OS-level shell isolation, and `ARIA_SANDBOX_NETWORK=deny` to disable outbound network access. Missing backends fail closed unless `ARIA_SANDBOX_ALLOW_UNSANDBOXED=1`.",
+                    mode.as_str(),
+                    network.as_str(),
+                    backend.as_str(),
                 );
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));

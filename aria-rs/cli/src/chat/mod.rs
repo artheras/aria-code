@@ -840,12 +840,11 @@ fn build_native_doctor_report(workspace: &std::path::Path) -> String {
         hooks.rules().len()
     ));
     let mode = crate::engine::sandbox::SandboxMode::from_env();
-    let mode_str = match mode {
-        crate::engine::sandbox::SandboxMode::Off => "off",
-        crate::engine::sandbox::SandboxMode::ReadOnly => "read-only",
-        crate::engine::sandbox::SandboxMode::WorkspaceWrite => "workspace-write",
-    };
-    lines.push(format!("- Sandbox mode: `{mode_str}`"));
+    let mode_str = mode.as_str();
+    let net_str = crate::engine::sandbox::SandboxNetworkMode::from_env().as_str();
+    lines.push(format!(
+        "- Sandbox mode: `{mode_str}` (network: `{net_str}`)"
+    ));
     let configured_mcp = crate::engine::mcp::load_mcp_server_configs(workspace);
     let sibling_mcp = crate::engine::mcp::discover_ecosystem_mcp_servers(workspace);
     lines.push(format!(

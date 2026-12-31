@@ -108,12 +108,9 @@ pub fn compute_roi_metrics(
     let hook_count = crate::engine::hooks::HookRegistry::load(workspace)
         .rules()
         .len();
-    let sandbox_mode = match crate::engine::sandbox::SandboxMode::from_env() {
-        crate::engine::sandbox::SandboxMode::Off => "off",
-        crate::engine::sandbox::SandboxMode::ReadOnly => "read-only",
-        crate::engine::sandbox::SandboxMode::WorkspaceWrite => "workspace-write",
-    }
-    .to_owned();
+    let sandbox_mode = crate::engine::sandbox::SandboxMode::from_env()
+        .as_str()
+        .to_owned();
     let permission_mode = crate::engine::permissions::PermissionPolicy::load(workspace)
         .mode
         .as_str()

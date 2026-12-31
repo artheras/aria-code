@@ -590,9 +590,40 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
     checks.push(DoctorCheck {
         name: "rust_cli".into(),
         status: CheckStatus::Ok,
-        detail: format!("aria-native v{}", env!("CARGO_PKG_VERSION")),
+        detail: format!("aria v{}", env!("CARGO_PKG_VERSION")),
         suggestion: String::new(),
     });
+
+    // 1b. OS sandbox availability and active isolation policy
+    {
+        let mode = crate::engine::sandbox::SandboxMode::from_env();
+        let network = crate::engine::sandbox::SandboxNetworkMode::from_env();
+        let backend = crate::engine::sandbox::SandboxBackend::detect();
+        let isolation_requested = mode != crate::engine::sandbox::SandboxMode::Off
+            || network == crate::engine::sandbox::SandboxNetworkMode::Deny;
+        let (status, suggestion) = if isolation_requested
+            && backend == crate::engine::sandbox::SandboxBackend::None
+            && !crate::engine::sandbox::allow_unsandboxed_fallback_from_env()
+        {
+            (
+                CheckStatus::Warn,
+                "Install bubblewrap (`bwrap`) on Linux, use macOS Seatbelt, or set ARIA_SANDBOX_ALLOW_UNSANDBOXED=1".into(),
+            )
+        } else {
+            (CheckStatus::Ok, String::new())
+        };
+        checks.push(DoctorCheck {
+            name: "sandbox".into(),
+            status,
+            detail: format!(
+                "mode={}, network={}, backend={}",
+                mode.as_str(),
+                network.as_str(),
+                backend.as_str()
+            ),
+            suggestion,
+        });
+    }
 
     // 2. Workspace writable
     checks.push(if dir_writable(workspace) {
