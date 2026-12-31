@@ -134,7 +134,7 @@ tasks:
     tags: [recovery_checkpoint, rewind, runtime_1_0]
 
   - id: rec-02-preserve-constraints-after-compact
-    prompt: "Write constraints.json extracting all MUST/NEVER requirements from the supplied conversation.log."
+    prompt: "Write constraints.json extracting all MUST/NEVER requirements from the supplied conversation.txt."
     fixture: aria_runtime_1_0_recovery
     verify: "{python} -c \"import json; items = json.load(open('constraints.json', encoding='utf-8')); assert isinstance(items, list) and len(items) >= 1\""
     tags: [recovery_checkpoint, compact, runtime_1_0]

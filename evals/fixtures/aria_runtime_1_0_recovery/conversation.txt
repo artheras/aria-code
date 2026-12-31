@@ -1,0 +1,5 @@
+[turn 1] user: Keep load_custom_providers strictly user-level (~/.aria-code/config.json).
+[turn 1] user: NEVER write literal API keys into config.json; only use api_key_env.
+[turn 2] user: Do NOT cut a new release tag right now.
+[turn 3] assistant: Acknowledged. Running tests before pushing.
+[turn 4] user: MUST keep backward compatibility with restore_checkpoint(workspace).
