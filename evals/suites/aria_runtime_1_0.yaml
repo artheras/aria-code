@@ -36,31 +36,31 @@ tasks:
   # --- 2. Cross-File Refactor (5) ---
   - id: rf-01-extract-constants
     prompt: "Extract shared timeout and retry constants into config.py and import them from client.py and worker.py without changing public APIs."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0_refactor
     verify: "{python} -c \"import config, client, worker; assert client.TIMEOUT_S == config.TIMEOUT_S == worker.TIMEOUT_S\""
     tags: [cross_file_refactor, python, runtime_1_0]
 
   - id: rf-02-rename-symbol-across-modules
     prompt: "Rename legacy symbol fetch_data to load_records across store.py, service.py, and callers.py while keeping all tests green."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0_refactor
     verify: "{python} -c \"import store, service, callers; assert hasattr(store, 'load_records'); assert not hasattr(store, 'fetch_data'); assert service.run() == callers.run()\""
     tags: [cross_file_refactor, rename, runtime_1_0]
 
   - id: rf-03-split-schema-module
     prompt: "Move JSON schema definitions out of app.py into schemas.py and re-export get_schemas from app.py."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0_refactor
     verify: "{python} -c \"import app, schemas; assert app.get_schemas() == schemas.get_schemas()\""
     tags: [cross_file_refactor, modularity, runtime_1_0]
 
   - id: rf-04-unify-error-type
     prompt: "Unify error formatting across parser.py and validator.py via a shared format_error(code, msg) helper in errors.py."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0_refactor
     verify: "{python} -c \"import errors, parser, validator; assert parser.err_sample() == errors.format_error('E1', 'bad'); assert validator.err_sample() == errors.format_error('E2', 'bad')\""
     tags: [cross_file_refactor, errors, runtime_1_0]
 
   - id: rf-05-decouple-io-from-logic
     prompt: "Separate pure calculation calculate_total(items) from file reading in billing.py so calculate_total works with in-memory lists."
-    fixture: physical_3d_workspace
+    fixture: aria_runtime_1_0_refactor
     verify: "{python} -c \"import billing; assert billing.calculate_total([10, 20, 30]) == 60\""
     tags: [cross_file_refactor, testability, runtime_1_0]
 

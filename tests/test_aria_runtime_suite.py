@@ -59,3 +59,17 @@ def test_root_cause_fixtures_fail_before_agent_fix() -> None:
         except subprocess.TimeoutExpired:
             # rc-04 intentionally loops infinitely until fixed.
             assert task["id"] == "rc-04-idempotent-retry"
+
+
+def test_cross_file_refactor_fixtures_fail_before_agent_refactor() -> None:
+    import subprocess
+    import sys
+
+    data = yaml.safe_load(SUITE_PATH.read_text(encoding="utf-8"))
+    fixture_dir = REPO_ROOT / "evals" / "fixtures" / "aria_runtime_1_0_refactor"
+    rf_tasks = [t for t in data["tasks"] if t["id"].startswith("rf-")]
+    assert len(rf_tasks) == 5
+    for task in rf_tasks:
+        cmd = task["verify"].replace("{python}", sys.executable)
+        proc = subprocess.run(cmd, shell=True, cwd=fixture_dir, capture_output=True, text=True, timeout=5)
+        assert proc.returncode != 0, f"{task['id']} unexpectedly passed on unmodified fixture"
