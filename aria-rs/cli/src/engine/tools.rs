@@ -965,9 +965,32 @@ pub fn run_command(workspace: &Path, cmd: &str, allow_write: bool) -> Result<Val
         .map_err(|e| format!("Invalid workspace: {e}"))?;
     let mode = super::sandbox::SandboxMode::from_env();
     let network = super::sandbox::SandboxNetworkMode::from_env();
-    let output = super::sandbox::try_build_sandboxed_shell_command(&base, cmd, mode, network)?
-        .output()
-        .map_err(|e| format!("Spawn failed: {e}"))?;
+    let mut shell = super::sandbox::try_build_sandboxed_shell_command(&base, cmd, mode, network)?;
+    let _allowlist_proxy = if network == super::sandbox::SandboxNetworkMode::Allowlist {
+        let domains = super::sandbox::allowed_domains_from_env();
+        if domains.is_empty() {
+            return Err(
+                "ARIA_SANDBOX_NETWORK=allowlist requires non-empty ARIA_SANDBOX_ALLOW_DOMAINS"
+                    .into(),
+            );
+        }
+        let proxy = super::sandbox_proxy::AllowlistProxy::start(domains)
+            .map_err(|e| format!("Failed to start sandbox allowlist proxy: {e}"))?;
+        let url = proxy.proxy_url();
+        shell
+            .env("HTTP_PROXY", &url)
+            .env("HTTPS_PROXY", &url)
+            .env("ALL_PROXY", &url)
+            .env("http_proxy", &url)
+            .env("https_proxy", &url)
+            .env("all_proxy", &url)
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy");
+        Some(proxy)
+    } else {
+        None
+    };
+    let output = shell.output().map_err(|e| format!("Spawn failed: {e}"))?;
 
     let cap = |bytes: &[u8]| -> String {
         let s = String::from_utf8_lossy(bytes);
