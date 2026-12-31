@@ -64,6 +64,7 @@ pub mod receipt;
 pub mod references;
 pub mod relay_client;
 pub mod report;
+pub mod research_brief;
 pub mod review;
 pub mod risk_policy;
 pub mod roi;

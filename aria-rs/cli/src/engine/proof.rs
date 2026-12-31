@@ -514,6 +514,64 @@ pub fn verify_proof_file(
     })
 }
 
+/// Render a concise, PR/delivery-ready Markdown Proof-of-Work summary for an `ExecutionProof`.
+#[allow(dead_code)]
+pub fn render_proof_markdown(proof: &ExecutionProof) -> String {
+    let status = if proof.verified {
+        "verified"
+    } else {
+        "unverified"
+    };
+    let mut out = format!(
+        "## Proof of Work (`{}`)\n\n\
+- **Status**: `{status}`\n\
+- **Model**: `{}` / `{}`\n\
+- **Workspace**: `{}`\n\
+- **Proof SHA-256**: `{}`\n",
+        proof.run_id, proof.provider, proof.model, proof.workspace, proof.proof_sha256
+    );
+    out.push_str(&format!(
+        "\n### Files Changed ({})\n",
+        proof.files_changed.len()
+    ));
+    if proof.files_changed.is_empty() {
+        out.push_str("- (none)\n");
+    } else {
+        for f in &proof.files_changed {
+            out.push_str(&format!(
+                "- `{}` (`{}`, {} bytes, sha256 `{}`)\n",
+                f.path, f.op, f.bytes, f.sha256_after
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\n### Commands Run ({})\n",
+        proof.commands_run.len()
+    ));
+    if proof.commands_run.is_empty() {
+        out.push_str("- (none)\n");
+    } else {
+        for c in &proof.commands_run {
+            let mark = if c.ok { "PASS" } else { "FAIL" };
+            out.push_str(&format!(
+                "- [{mark}] `{}` (exit `{}`)\n",
+                c.command, c.exit_code
+            ));
+        }
+    }
+    if !proof.deliverables.is_empty() {
+        out.push_str(&format!(
+            "\n### Deliverables ({})\n",
+            proof.deliverables.len()
+        ));
+        for d in &proof.deliverables {
+            out.push_str(&format!("- `{}` ({} bytes)\n", d.path, d.bytes));
+        }
+    }
+    out.push_str("\n> Rollback: run `/rewind turn` to revert the latest turn's file edits and conversation history.\n");
+    out
+}
+
 pub fn format_verification_report(report: &ProofVerificationReport) -> Value {
     json!({
         "valid": report.valid,
@@ -579,7 +637,7 @@ mod tests {
 
         // Restore file, tamper with proof JSON -> proof_hash_ok must fail
         fs::write(ws.join("src/app.rs"), "pub fn run() {}\n").unwrap();
-        let mut altered = proof;
+        let mut altered = proof.clone();
         altered.verified = !altered.verified;
         fs::write(
             &json_path,
@@ -589,5 +647,11 @@ mod tests {
         let tampered_json = verify_proof_file(ws, &json_path).unwrap();
         assert!(!tampered_json.valid);
         assert!(!tampered_json.proof_hash_ok);
+
+        let md = render_proof_markdown(&proof);
+        assert!(md.contains("## Proof of Work"));
+        assert!(md.contains("src/app.rs"));
+        assert!(md.contains("/rewind turn"));
+        assert!(md.contains(&proof.proof_sha256));
     }
 }
