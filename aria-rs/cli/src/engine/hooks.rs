@@ -365,6 +365,9 @@ fn run_shell_hook_with_timeout(
         c.args(["-c", command]);
         c
     };
+    if !super::sandbox::inherit_secrets_from_env() {
+        super::sandbox::strip_sensitive_env(&mut cmd);
+    }
 
     let mut child = cmd
         .current_dir(workspace)

@@ -184,6 +184,54 @@ pub fn build_macos_seatbelt_profile(workspace: &Path, mode: SandboxMode) -> Stri
 }
 
 #[allow(dead_code)]
+/// Protected workspace config files that sandboxed shell commands must never modify or create.
+pub const PROTECTED_ARIA_CONFIG_FILES: &[&str] = &[
+    ".aria/hooks.json",
+    ".aria/settings.json",
+    ".aria/config.json",
+    ".aria/permissions.json",
+];
+
+/// Credential and API key environment variables stripped from sandboxed/hook subprocesses by default.
+pub const SENSITIVE_ENV_VARS: &[&str] = &[
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "XAI_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "OPENROUTER_API_KEY",
+    "GROQ_API_KEY",
+    "TOGETHER_API_KEY",
+    "MISTRAL_API_KEY",
+    "AZURE_OPENAI_API_KEY",
+    "COHERE_API_KEY",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "ARIA_API_KEY",
+    "ARIA_AUTH_TOKEN",
+];
+
+/// Returns true only when the user explicitly opts into passing secret env vars to subprocesses.
+pub fn inherit_secrets_from_env() -> bool {
+    matches!(
+        std::env::var("ARIA_SANDBOX_INHERIT_SECRETS")
+            .ok()
+            .as_deref()
+            .map(str::trim),
+        Some("1") | Some("true") | Some("yes")
+    )
+}
+
+/// Remove sensitive model and cloud credential environment variables from a child command.
+pub fn strip_sensitive_env(cmd: &mut Command) {
+    for key in SENSITIVE_ENV_VARS {
+        cmd.env_remove(key);
+    }
+}
+
 pub fn build_macos_seatbelt_profile_with_network(
     workspace: &Path,
     mode: SandboxMode,
@@ -225,8 +273,16 @@ pub fn build_macos_seatbelt_profile_with_network(
 (allow file-write* (subpath \"/dev/null\"))\n\
 {extra_denies}"
         ),
-        SandboxMode::WorkspaceWrite => format!(
-            "(version 1)\n\
+        SandboxMode::WorkspaceWrite => {
+            let mut protected = format!(
+                "  (subpath \"{ws_str}/.git/hooks\")\n\
+  (literal \"{ws_str}/.git/config\")"
+            );
+            for rel in PROTECTED_ARIA_CONFIG_FILES {
+                protected.push_str(&format!("\n  (literal \"{ws_str}/{rel}\")"));
+            }
+            format!(
+                "(version 1)\n\
 (allow default)\n\
 (deny file-write*)\n\
 (allow file-write*\n\
@@ -235,10 +291,10 @@ pub fn build_macos_seatbelt_profile_with_network(
   (subpath \"/private/tmp\")\n\
   (subpath \"/dev/null\"))\n\
 (deny file-write*\n\
-  (subpath \"{ws_str}/.git/hooks\")\n\
-  (literal \"{ws_str}/.git/config\"))\n\
+{protected})\n\
 {extra_denies}"
-        ),
+            )
+        }
     }
 }
 
@@ -277,6 +333,9 @@ pub fn try_build_sandboxed_shell_command_with_backend(
                 let profile = build_macos_seatbelt_profile_with_network(workspace, mode, network);
                 let mut cmd = Command::new("/usr/bin/sandbox-exec");
                 cmd.args(["-p", &profile, "/bin/sh", "-c", command]);
+                if mode != SandboxMode::Off && !inherit_secrets_from_env() {
+                    strip_sensitive_env(&mut cmd);
+                }
                 cmd.current_dir(workspace);
                 return Ok(cmd);
             }
@@ -301,6 +360,13 @@ pub fn try_build_sandboxed_shell_command_with_backend(
                         let p = git_config.to_string_lossy().into_owned();
                         cmd.args(["--ro-bind", &p, &p]);
                     }
+                    for rel in PROTECTED_ARIA_CONFIG_FILES {
+                        let cfg = ws.join(rel);
+                        if cfg.is_file() {
+                            let p = cfg.to_string_lossy().into_owned();
+                            cmd.args(["--ro-bind", &p, &p]);
+                        }
+                    }
                 }
                 if network != SandboxNetworkMode::Allow {
                     cmd.arg("--unshare-net");
@@ -313,6 +379,9 @@ pub fn try_build_sandboxed_shell_command_with_backend(
                         } else if cred.is_file() {
                             cmd.args(["--ro-bind", "/dev/null", &cred.to_string_lossy()]);
                         }
+                    }
+                    if !inherit_secrets_from_env() {
+                        strip_sensitive_env(&mut cmd);
                     }
                 }
                 cmd.args(["--chdir", &ws_str, "/bin/sh", "-c", command]);
@@ -577,5 +646,26 @@ mod tests {
         let profile = build_macos_seatbelt_profile(dir.path(), SandboxMode::WorkspaceWrite);
         assert!(profile.contains("/.git/hooks\""));
         assert!(profile.contains("/.git/config\""));
+        for rel in PROTECTED_ARIA_CONFIG_FILES {
+            assert!(
+                profile.contains(&format!("/{rel}\"")),
+                "missing Seatbelt protection for {rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_sensitive_env_removes_api_keys_from_child_command() {
+        let mut cmd = Command::new("sh");
+        strip_sensitive_env(&mut cmd);
+        let removed: Vec<&str> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| if v.is_none() { k.to_str() } else { None })
+            .collect();
+        assert!(removed.contains(&"OPENAI_API_KEY"));
+        assert!(removed.contains(&"ANTHROPIC_API_KEY"));
+        assert!(removed.contains(&"AWS_SECRET_ACCESS_KEY"));
+        assert!(removed.contains(&"ARIA_API_KEY"));
+        assert!(!removed.contains(&"PATH"));
     }
 }

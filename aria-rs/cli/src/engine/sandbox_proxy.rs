@@ -8,7 +8,7 @@
 
 use std::{
     io::{self, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -40,28 +40,66 @@ impl ProxyRequestTarget {
     }
 }
 
+fn has_unsafe_host_chars(s: &str) -> bool {
+    s.bytes()
+        .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'@' | b'/' | b'\\' | b'?' | b'#'))
+}
+
+/// Returns true for known cloud instance metadata hosts/literals that must not be reached via proxy.
+pub fn is_metadata_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        h.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "169.254.169.254"
+            | "169.254.170.2"
+            | "fd00:ec2::254"
+    )
+}
+
+fn is_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4 == Ipv4Addr::new(169, 254, 169, 254) || v4 == Ipv4Addr::new(169, 254, 170, 2)
+        }
+        IpAddr::V6(v6) => {
+            v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_metadata_ip(IpAddr::V4(v4)))
+        }
+    }
+}
+
 fn split_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> {
     let trimmed = authority.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || has_unsafe_host_chars(trimmed) {
         return None;
     }
     if let Some(rest) = trimmed.strip_prefix('[') {
         let (ip, after) = rest.split_once(']')?;
+        if ip.is_empty() || has_unsafe_host_chars(ip) {
+            return None;
+        }
         let port = if let Some(p) = after.strip_prefix(':') {
             p.parse::<u16>().ok()?
-        } else {
+        } else if after.is_empty() {
             default_port
+        } else {
+            return None;
         };
-        return (!ip.is_empty()).then(|| (ip.to_owned(), port));
+        return (port > 0).then(|| (ip.to_owned(), port));
     }
     if let Some((h, p)) = trimmed.rsplit_once(':') {
-        if !h.is_empty() {
+        if !h.is_empty() && !h.contains(':') {
             if let Ok(port) = p.parse::<u16>() {
-                return Some((h.to_owned(), port));
+                return (port > 0).then(|| (h.to_owned(), port));
             }
         }
+        return None;
     }
-    Some((trimmed.to_owned(), default_port))
+    (default_port > 0).then(|| (trimmed.to_owned(), default_port))
 }
 
 /// Extract target `(host, port)` from raw HTTP request headers.
@@ -145,13 +183,19 @@ fn handle_client(mut client: TcpStream, allowlist: Arc<Vec<String>>) {
     if raw_head.is_empty() {
         return;
     }
+    if raw_head.contains(&0) {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        return;
+    }
     let head_str = String::from_utf8_lossy(&raw_head);
     let Some(target) = parse_proxy_target(&head_str) else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
         return;
     };
 
-    if !super::sandbox::is_domain_allowed(target.host(), &allowlist) {
+    if is_metadata_host(target.host())
+        || !super::sandbox::is_domain_allowed(target.host(), &allowlist)
+    {
         let body = format!("blocked by ARIA_SANDBOX_ALLOW_DOMAINS: {}\n", target.host());
         let resp = format!(
             "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -170,6 +214,15 @@ fn handle_client(mut client: TcpStream, allowlist: Arc<Vec<String>>) {
         let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
         return;
     };
+    if is_metadata_ip(sock_addr.ip()) {
+        let body = "blocked metadata endpoint\n";
+        let resp = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = client.write_all(resp.as_bytes());
+        return;
+    }
     let Ok(mut upstream) = TcpStream::connect_timeout(&sock_addr, IO_TIMEOUT) else {
         let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
         return;
@@ -316,5 +369,34 @@ mod tests {
         assert!(resp.starts_with("HTTP/1.1 200 OK"));
         assert!(resp.ends_with("ok"));
         up_handle.join().unwrap();
+    }
+
+    #[test]
+    fn rejects_null_byte_userinfo_smuggling_and_metadata_hosts() {
+        assert!(parse_proxy_target("CONNECT evil.com\0.pypi.org:443 HTTP/1.1\r\n\r\n").is_none());
+        assert!(parse_proxy_target("GET http://pypi.org@evil.com/ HTTP/1.1\r\n\r\n").is_none());
+        assert!(parse_proxy_target("CONNECT evil.com:0 HTTP/1.1\r\n\r\n").is_none());
+        assert!(is_metadata_host("169.254.169.254"));
+        assert!(is_metadata_host("metadata.google.internal."));
+        assert!(is_metadata_ip(IpAddr::V4(Ipv4Addr::new(
+            169, 254, 169, 254
+        ))));
+
+        let proxy = AllowlistProxy::start(vec!["169.254.169.254".into()]).unwrap();
+        let mut client = TcpStream::connect(proxy.addr()).unwrap();
+        client
+            .write_all(b"CONNECT 169.254.169.254:80 HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));
+
+        let mut client2 = TcpStream::connect(proxy.addr()).unwrap();
+        client2
+            .write_all(b"CONNECT evil.com\0.pypi.org:443 HTTP/1.1\r\nHost: pypi.org\r\n\r\n")
+            .unwrap();
+        let mut resp2 = String::new();
+        client2.read_to_string(&mut resp2).unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 400 Bad Request"));
     }
 }
