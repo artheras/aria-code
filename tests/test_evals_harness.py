@@ -954,3 +954,34 @@ class TrialIsolationTests(unittest.TestCase):
         self.assertEqual(seen["HOME"], str(Path(tmp) / ".home-t1"))
         self.assertTrue(seen["ARIA_HOME"].startswith(seen["HOME"]))
         self.assertIn("PATH", seen)
+
+    def test_rust_runtime_builds_stream_jsonl_command(self):
+        from aria_code.evals.runner import rust_command
+
+        with TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            ws.mkdir()
+            cmd = rust_command(
+                "fix bug",
+                ws,
+                model="qwen2.5:7b",
+                native="/usr/local/bin/aria",
+                local=True,
+                provider="ollama",
+            )
+            self.assertEqual(
+                cmd,
+                [
+                    "/usr/local/bin/aria",
+                    "-C",
+                    str(ws),
+                    "stream",
+                    "--format=jsonl",
+                    "--prompt=fix bug",
+                    "--provider",
+                    "ollama",
+                    "--model",
+                    "qwen2.5:7b",
+                    "--local",
+                ],
+            )

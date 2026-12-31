@@ -126,6 +126,23 @@ def native_command(prompt: str, workspace: Path, *, model: str = "", native: str
     return command
 
 
+def rust_command(prompt: str, workspace: Path, *, model: str = "", native: str = "",
+                 local: bool = False, provider: str = "") -> list:
+    """The standalone Rust Aria CLI (`aria stream --format=jsonl`) over one task."""
+    import os
+    import shutil
+
+    binary = native or os.environ.get("ARIA_NATIVE_BINARY") or shutil.which("aria") or "aria"
+    command = [binary, "-C", str(workspace), "stream", "--format=jsonl", f"--prompt={prompt}"]
+    if provider:
+        command.extend(["--provider", provider])
+    if model:
+        command.extend(["--model", model])
+    if local:
+        command.append("--local")
+    return command
+
+
 def build_agent_solver(*, model: str = "", timeout: int = 900, local: bool = False,
                        provider: str = "", url: str = "",
                        trajectories: "Trajectories | None" = None, events: bool = False,
@@ -150,6 +167,12 @@ def build_agent_solver(*, model: str = "", timeout: int = 900, local: bool = Fal
             return _run(
                 native_command(prompt, workspace, model=model, native=native,
                                local=local, provider=provider, url=url),
+                prompt, workspace,
+            )
+        if runtime == "rust":
+            return _run(
+                rust_command(prompt, workspace, model=model, native=native,
+                             local=local, provider=provider),
                 prompt, workspace,
             )
         command = [
@@ -192,7 +215,7 @@ def build_agent_solver(*, model: str = "", timeout: int = 900, local: bool = Fal
             usage_file = workspace.parent / f".usage-{workspace.name}.json"
             usage_file.unlink(missing_ok=True)
             env["ARIA_USAGE_FILE"] = str(usage_file)
-            if trajectories is not None or events or runtime == "native":
+            if trajectories is not None or events or runtime in ("native", "rust"):
                 if trajectories is not None or events:
                     env["ARIA_EVENTS_FULL"] = "1"
                 if runtime == "native":
@@ -345,9 +368,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--url", default="", help="override provider base URL (e.g. http://127.0.0.1:11434)")
     parser.add_argument("--local", action="store_true",
                         help="run the agent local-only (Ollama), skipping the cloud backend")
-    parser.add_argument("--runtime", choices=("python", "native"), default="python",
-                        help="agent to run: the Python CLI, or the native Rust/Go runtime that serves Aria's tuned "
-                             "models (default python)")
+    parser.add_argument("--runtime", choices=("python", "native", "rust"), default="python",
+                        help="agent to run: python CLI, native Rust/Go runtime, or standalone Rust CLI "
+                             "(aria stream --format=jsonl) (default python)")
     parser.add_argument("--native-binary", default="", help="aria-native for --runtime native (default: $ARIA_NATIVE_BINARY)")
     parser.add_argument("--go-runtime", default="",
                         help="aria-runtime for --runtime native (default: $ARIA_GO_RUNTIME_BINARY)")
