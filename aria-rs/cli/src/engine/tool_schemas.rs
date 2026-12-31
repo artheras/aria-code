@@ -265,11 +265,11 @@ pub fn tool_schemas() -> Value {
             "type": "function",
             "function": {
                 "name": "git_worktree",
-                "description": "List, create, or remove isolated git worktrees under `.aria/worktrees/`.",
+                "description": "List, create, diff, merge, discard, or remove isolated git worktrees under `.aria/worktrees/`.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["list", "create", "remove"] },
+                        "action": { "type": "string", "enum": ["list", "create", "diff", "merge", "discard", "remove"] },
                         "name": { "type": "string" }
                     },
                     "required": ["action"]

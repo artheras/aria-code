@@ -717,7 +717,7 @@ fn native_commands_json() -> Value {
         {"name": "/verify", "description": "Run workspace test/verification suite"},
         {"name": "/map", "description": "Show workspace symbol map"},
         {"name": "/rewind", "description": "Rewind file edits (/rewind, /rewind N, or /rewind turn)"},
-        {"name": "/worktree", "description": "Manage isolated git worktrees (list|create|remove)"},
+        {"name": "/worktree", "description": "Manage isolated git worktrees (list|create|diff|merge|discard|remove)"},
         {"name": "/mcp", "description": "List, connect, or probe ecosystem MCP servers (/mcp [connect [--uvx]|probe])"},
         {"name": "/skills", "description": "List discovered project, builtin, and MCP server:skill skills"},
         {"name": "/skill", "description": "Run a local, builtin, or MCP server:skill workflow (/skill <name> [prompt])"},
