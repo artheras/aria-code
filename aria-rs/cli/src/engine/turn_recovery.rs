@@ -159,6 +159,36 @@ fn prompt_echo_regex() -> &'static Regex {
     })
 }
 
+fn fenced_tool_call_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?ms)```[^\n]*\n.*?(?:^|\n)\s*(?:write_file|edit_file|multi_edit|read_file|run_command|delete_file)\s*\(",
+        )
+        .expect("valid fenced_tool_call regex")
+    })
+}
+
+fn unverified_edit_claim_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:i\s+(?:have|'ve)\s+(?:saved|updated|edited|modified|written|applied|fixed)|changes?\s+have\s+been\s+(?:saved|applied|written))\b|已保存|已修改|已完成修改",
+        )
+        .expect("valid unverified_edit_claim regex")
+    })
+}
+
+/// Detect small models emitting Aria tool calls (e.g. `write_file(...)`) inside fenced code blocks.
+pub fn looks_like_fenced_tool_call(text: &str) -> bool {
+    !text.is_empty() && fenced_tool_call_regex().is_match(text)
+}
+
+/// Detect claims that files were saved/modified when zero real tool calls ran in this turn.
+pub fn looks_like_unverified_edit_claim(text: &str) -> bool {
+    !text.is_empty() && unverified_edit_claim_regex().is_match(&without_code_spans(text))
+}
+
 pub fn without_code_spans(text: &str) -> String {
     code_span_regex().replace_all(text, "").into_owned()
 }
@@ -258,5 +288,21 @@ mod tests {
             time_budget.tick_step(15),
             BudgetStatus::Exhausted("wall-clock time budget reached")
         );
+    }
+
+    #[test]
+    fn detects_fenced_tool_calls_and_unverified_edit_claims() {
+        let hallucinated = "```python\nwrite_file(\"paginate.py\", \"def paginate(): pass\")\n```\nI have saved the changes.";
+        assert!(looks_like_fenced_tool_call(hallucinated));
+        assert!(looks_like_unverified_edit_claim(hallucinated));
+        assert!(looks_like_unverified_edit_claim(
+            "已修改 paginate.py 并保存。"
+        ));
+        assert!(!looks_like_fenced_tool_call(
+            "```python\nprint('hello')\n```"
+        ));
+        assert!(!looks_like_unverified_edit_claim(
+            "You can edit paginate.py like this."
+        ));
     }
 }

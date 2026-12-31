@@ -235,6 +235,7 @@ pub fn run_native_agent_with_history_streaming_steerable(
     let agent = super::super::ollama::http_agent(base_url, timeout);
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
+    let mut executed_any_tool = false;
     let mut retry_state = cloud_loops::LoopRetryState::default();
     let mut repeat_guard = super::super::turn_recovery::RepeatCallGuard::new(2);
     let max_rounds_clamped = max_rounds.clamp(1, 16);
@@ -335,7 +336,12 @@ pub fn run_native_agent_with_history_streaming_steerable(
             continue;
         }
         if calls.is_empty() {
-            if super::super::turn_recovery::looks_like_text_tool_calls(&content)
+            let fake_tool_or_claim = allow_write
+                && !executed_any_tool
+                && (super::super::turn_recovery::looks_like_fenced_tool_call(&content)
+                    || super::super::turn_recovery::looks_like_unverified_edit_claim(&content));
+            if (super::super::turn_recovery::looks_like_text_tool_calls(&content)
+                || fake_tool_or_claim)
                 && text_tool_retries < super::super::turn_recovery::MAX_TEXT_TOOL_CALL_RETRIES
             {
                 text_tool_retries += 1;
@@ -407,6 +413,7 @@ pub fn run_native_agent_with_history_streaming_steerable(
             })).collect::<Vec<_>>()
         }));
         retry_state.mark_tool_call();
+        executed_any_tool = true;
         let results = guard.execute_batch_cancelable(
             workspace,
             &calls,
