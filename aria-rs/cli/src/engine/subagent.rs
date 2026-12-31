@@ -160,6 +160,60 @@ fn build_subagent_outcome(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct SubagentProgressEvent {
+    pub index: usize,
+    pub total: usize,
+    pub role: String,
+    pub phase: &'static str,
+    pub tool_calls: usize,
+    pub duration_ms: u64,
+}
+
+impl SubagentProgressEvent {
+    pub fn to_protocol_event(&self) -> Value {
+        json!({
+            "protocol": 1,
+            "type": "subagent.progress",
+            "index": self.index,
+            "total": self.total,
+            "role": self.role,
+            "phase": self.phase,
+            "tool_calls": self.tool_calls,
+            "duration_ms": self.duration_ms,
+        })
+    }
+}
+
+pub type SubagentProgressSink = Arc<dyn Fn(&SubagentProgressEvent) + Send + Sync>;
+
+std::thread_local! {
+    static CURRENT_PROGRESS_SINK: std::cell::RefCell<Option<SubagentProgressSink>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct ProgressSinkGuard(Option<SubagentProgressSink>);
+
+impl Drop for ProgressSinkGuard {
+    fn drop(&mut self) {
+        CURRENT_PROGRESS_SINK.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Bind a progress sink on the current thread so parallel subagents spawned inside `f`
+/// emit live `start`/`complete`/`cancel`/`fail` events back to the TUI or desktop client.
+pub fn with_progress_sink<T>(sink: SubagentProgressSink, f: impl FnOnce() -> T) -> T {
+    let prev = CURRENT_PROGRESS_SINK.with(|cell| cell.borrow_mut().replace(sink));
+    let _guard = ProgressSinkGuard(prev);
+    f()
+}
+
+fn current_progress_sink() -> Option<SubagentProgressSink> {
+    CURRENT_PROGRESS_SINK.with(|cell| cell.borrow().clone())
+}
+
 /// Run multiple independent subagent requests concurrently with a bounded concurrency cap
 /// and shared cancellation flag, preserving input order in the returned vector.
 pub fn run_subagents_parallel<F>(
@@ -174,11 +228,12 @@ where
     if requests.is_empty() {
         return Vec::new();
     }
-    let workers = max_concurrency.clamp(1, 8).min(requests.len());
+    let total = requests.len();
+    let workers = max_concurrency.clamp(1, 8).min(total);
     let next = AtomicUsize::new(0);
-    let slots: Vec<std::sync::Mutex<Option<SubagentOutcome>>> = (0..requests.len())
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
+    let slots: Vec<std::sync::Mutex<Option<SubagentOutcome>>> =
+        (0..total).map(|_| std::sync::Mutex::new(None)).collect();
+    let sink = current_progress_sink();
 
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -186,13 +241,24 @@ where
             let slots_ref = &slots;
             let cancel_ref = &cancel;
             let runner_ref = &runner;
+            let sink_ref = &sink;
             scope.spawn(move || loop {
                 let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                if idx >= requests.len() {
+                if idx >= total {
                     break;
                 }
                 let req = &requests[idx];
                 let outcome = if cancel_ref.load(Ordering::Relaxed) {
+                    if let Some(s) = sink_ref {
+                        s(&SubagentProgressEvent {
+                            index: idx,
+                            total,
+                            role: req.role.as_str().to_owned(),
+                            phase: "cancelled",
+                            tool_calls: 0,
+                            duration_ms: 0,
+                        });
+                    }
                     build_subagent_outcome(
                         req,
                         Err("cancelled before start".to_owned()),
@@ -202,10 +268,37 @@ where
                         true,
                     )
                 } else {
+                    if let Some(s) = sink_ref {
+                        s(&SubagentProgressEvent {
+                            index: idx,
+                            total,
+                            role: req.role.as_str().to_owned(),
+                            phase: "started",
+                            tool_calls: 0,
+                            duration_ms: 0,
+                        });
+                    }
                     let started = Instant::now();
                     let mut out = runner_ref(req, cancel_ref);
                     if out.duration_ms == 0 {
                         out.duration_ms = started.elapsed().as_millis() as u64;
+                    }
+                    if let Some(s) = sink_ref {
+                        let phase = if out.cancelled {
+                            "cancelled"
+                        } else if out.ok {
+                            "completed"
+                        } else {
+                            "failed"
+                        };
+                        s(&SubagentProgressEvent {
+                            index: idx,
+                            total,
+                            role: out.role.clone(),
+                            phase,
+                            tool_calls: out.tool_calls,
+                            duration_ms: out.duration_ms,
+                        });
                     }
                     out
                 };
@@ -500,6 +593,58 @@ mod tests {
         let summary = out.summary_for_parent(4);
         assert!(summary.contains("[subagent:reviewer status=ok tool_calls=1 duration_ms=12]"));
         assert!(summary.contains("abcd… [truncated]"));
+    }
+
+    #[test]
+    fn parallel_subagents_emit_live_progress_events() {
+        let reqs = vec![
+            SubagentRequest {
+                role: SubagentRole::Research,
+                prompt: "one".into(),
+                max_rounds: 1,
+                isolated_worktree: false,
+            },
+            SubagentRequest {
+                role: SubagentRole::Reviewer,
+                prompt: "two".into(),
+                max_rounds: 1,
+                isolated_worktree: false,
+            },
+        ];
+        let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let events_sink = Arc::clone(&events);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let results = with_progress_sink(
+            Arc::new(move |ev| {
+                events_sink.lock().unwrap().push(ev.to_protocol_event());
+            }),
+            || {
+                run_subagents_parallel(&reqs, 2, cancel, |req, _| SubagentOutcome {
+                    role: req.role.as_str().to_owned(),
+                    ok: true,
+                    answer: "ok".into(),
+                    tool_calls: 2,
+                    worktree_path: None,
+                    duration_ms: 7,
+                    cancelled: false,
+                })
+            },
+        );
+        assert_eq!(results.len(), 2);
+        let captured = events.lock().unwrap();
+        assert_eq!(captured.len(), 4);
+        assert!(captured.iter().all(|e| e["type"] == "subagent.progress"));
+        assert_eq!(
+            captured.iter().filter(|e| e["phase"] == "started").count(),
+            2
+        );
+        assert_eq!(
+            captured
+                .iter()
+                .filter(|e| e["phase"] == "completed")
+                .count(),
+            2
+        );
     }
 
     #[test]

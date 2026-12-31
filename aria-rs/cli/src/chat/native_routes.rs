@@ -603,14 +603,22 @@ fn with_tui_mcp_progress<T>(
     f: impl FnOnce() -> T,
 ) -> T {
     let tx_progress = tx.clone();
+    let tx_subagent = tx.clone();
     let turn_id = crate::engine::tools::next_checkpoint_turn_id();
     crate::engine::tools::with_checkpoint_turn(&turn_id, || {
         crate::engine::tools::with_tool_cancel_flag(cancel.cancel_flag(), || {
-            crate::engine::mcp::with_progress_sink(
+            crate::engine::subagent::with_progress_sink(
                 Arc::new(move |ev| {
-                    let _ = tx_progress.send(ev.to_protocol_event(None));
+                    let _ = tx_subagent.send(ev.to_protocol_event());
                 }),
-                f,
+                || {
+                    crate::engine::mcp::with_progress_sink(
+                        Arc::new(move |ev| {
+                            let _ = tx_progress.send(ev.to_protocol_event(None));
+                        }),
+                        f,
+                    )
+                },
             )
         })
     })
@@ -798,6 +806,63 @@ pub(super) fn try_dispatch_native_turn(
         let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
         let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
         let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+        return true;
+    }
+    if matches!(route, NativeRoute::Rewind(RewindTarget::Turn)) {
+        let ws_path = Path::new(&app.workspace);
+        let (file_summary, file_ok) = match crate::engine::tools::restore_last_turn_checkpoints(
+            ws_path,
+        ) {
+            Ok(v) => {
+                let count = v["count"].as_u64().unwrap_or(0);
+                let remaining = v["remaining"].as_u64().unwrap_or(0);
+                let turn_suffix = v["turn_id"]
+                    .as_str()
+                    .map(|tid| format!(" from turn `{tid}`"))
+                    .unwrap_or_default();
+                let paths: Vec<&str> = v["restored_items"]
+                    .as_array()
+                    .map(|items| items.iter().filter_map(|it| it["path"].as_str()).collect())
+                    .unwrap_or_default();
+                if count == 1 {
+                    (
+                        format!(
+                            "Rewound `{}`{turn_suffix} (remaining checkpoints: {remaining})",
+                            paths.first().copied().unwrap_or("?")
+                        ),
+                        true,
+                    )
+                } else {
+                    (
+                            format!(
+                                "Rewound {count} edit(s){turn_suffix}: {} (remaining checkpoints: {remaining})",
+                                paths.join(", ")
+                            ),
+                            true,
+                        )
+                }
+            }
+            Err(e) => (format!("file checkpoints: {e}"), false),
+        };
+        let mut removed = 0usize;
+        for role in ["assistant", "user"] {
+            if let Some(pos) = app.entries.iter().rposition(|e| e.role == role) {
+                app.entries.remove(pos);
+                removed += 1;
+            }
+        }
+        let msg = format!(
+            "{file_summary}; conversation history rewound ({removed} message(s) removed, {} remaining).",
+            app.entries.len()
+        );
+        let status = if file_ok || removed > 0 {
+            "ok"
+        } else {
+            "failed"
+        };
+        let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
+        let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
+        let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
         return true;
     }
     if matches!(route, NativeRoute::Undo) {
@@ -1034,7 +1099,10 @@ pub(super) fn try_dispatch_native_turn(
     thread::spawn(move || {
         let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
         match route {
-            NativeRoute::Clear | NativeRoute::Status | NativeRoute::Resume(_) => {}
+            NativeRoute::Clear
+            | NativeRoute::Status
+            | NativeRoute::Resume(_)
+            | NativeRoute::Rewind(RewindTarget::Turn) => {}
             NativeRoute::Help => {
                 let text = if zh {
                     "**Aria Code 原生命令：**\n\
