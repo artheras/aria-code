@@ -569,5 +569,26 @@ pub fn tool_schemas() -> Value {
         }
     }));
     schemas.extend(super::quant_tools::tool_schemas());
+    schemas.push(json!({
+        "type": "function",
+        "function": {
+            "name": "research_brief",
+            "description": "Persist, list, or load structured project Research Briefs under `.aria/research/<slug>.md` with findings, source citations, open questions, and decisions.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "load", "save"] },
+                    "slug": { "type": "string", "description": "Short topic slug (e.g. auth-refresh)" },
+                    "title": { "type": "string" },
+                    "goal": { "type": "string" },
+                    "findings": { "type": "array", "items": { "type": "string" } },
+                    "sources": { "type": "array", "items": { "type": "string" } },
+                    "open_questions": { "type": "array", "items": { "type": "string" } },
+                    "decision": { "type": "string" }
+                },
+                "required": ["action"]
+            }
+        }
+    }));
     Value::Array(schemas)
 }

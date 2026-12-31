@@ -2521,6 +2521,74 @@ fn execute_tool_with_xlsx_write_mode(
             }
         }
         "list_checkpoints" => list_checkpoints(workspace),
+        "research_brief" => (|| -> Result<Value, String> {
+            let action = args
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("list")
+                .trim()
+                .to_ascii_lowercase();
+            match action.as_str() {
+                "list" => Ok(json!({
+                    "briefs": super::research_brief::list_research_briefs(workspace),
+                })),
+                "load" => {
+                    let slug = args.get("slug").and_then(Value::as_str).unwrap_or("");
+                    let content = super::research_brief::load_research_brief(workspace, slug)?;
+                    Ok(json!({ "slug": slug, "content": content }))
+                }
+                "save" => {
+                    if !allow_write {
+                        return Err("research_brief save denied: --allow-write is required".into());
+                    }
+                    let str_list = |key: &str| -> Vec<String> {
+                        args.get(key)
+                            .and_then(Value::as_array)
+                            .map(|items| {
+                                items
+                                    .iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    let brief = super::research_brief::ResearchBrief {
+                        slug: args
+                            .get("slug")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        title: args
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        goal: args
+                            .get("goal")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        findings: str_list("findings"),
+                        sources: str_list("sources"),
+                        open_questions: str_list("open_questions"),
+                        decision: args
+                            .get("decision")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                    };
+                    let path = super::research_brief::save_research_brief(workspace, &brief)?;
+                    Ok(json!({
+                        "saved": path.to_string_lossy(),
+                        "slug": super::research_brief::sanitize_slug(&brief.slug)?,
+                    }))
+                }
+                other => Err(format!(
+                    "Unknown research_brief action `{other}` (expected list, load, save)"
+                )),
+            }
+        })(),
         "git_worktree" => {
             let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
             let name = args.get("name").and_then(Value::as_str);

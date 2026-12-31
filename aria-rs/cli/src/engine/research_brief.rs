@@ -3,8 +3,6 @@
 //! Keeps evidence, citations, open questions, and decisions anchored on disk so
 //! long-running projects survive context compaction and model switches.
 
-#![allow(dead_code)]
-
 use std::{
     fs,
     path::{Path, PathBuf},
