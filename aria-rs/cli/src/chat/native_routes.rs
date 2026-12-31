@@ -18,6 +18,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RewindTarget {
+    Steps(usize),
+    Turn,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum NativeRoute {
     Help,
@@ -33,7 +39,7 @@ pub(super) enum NativeRoute {
     Log(usize),
     Scan,
     Map,
-    Rewind(usize),
+    Rewind(RewindTarget),
     Worktree(String, Option<String>),
     Mcp(String),
     Skills,
@@ -153,12 +159,15 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
     }
     if text == "/rewind" || text.starts_with("/rewind ") {
         let rest = text.strip_prefix("/rewind").unwrap_or("").trim();
-        let steps = if rest.is_empty() {
-            1
+        let target = if rest.eq_ignore_ascii_case("turn") || rest.eq_ignore_ascii_case("last-turn")
+        {
+            RewindTarget::Turn
+        } else if rest.is_empty() {
+            RewindTarget::Steps(1)
         } else {
-            rest.parse::<usize>().ok().filter(|&n| n > 0).unwrap_or(1)
+            RewindTarget::Steps(rest.parse::<usize>().ok().filter(|&n| n > 0).unwrap_or(1))
         };
-        return Some(NativeRoute::Rewind(steps));
+        return Some(NativeRoute::Rewind(target));
     }
     if text == "/worktree" || text.starts_with("/worktree ") {
         let rest = text.strip_prefix("/worktree").unwrap_or("").trim();
@@ -1504,14 +1513,24 @@ pub(super) fn try_dispatch_native_turn(
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
             }
-            NativeRoute::Rewind(steps) => {
+            NativeRoute::Rewind(target) => {
                 let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = match crate::engine::tools::restore_checkpoints(
-                    &ws_path, steps,
-                ) {
+                let result = match target {
+                    RewindTarget::Steps(steps) => {
+                        crate::engine::tools::restore_checkpoints(&ws_path, steps)
+                    }
+                    RewindTarget::Turn => {
+                        crate::engine::tools::restore_last_turn_checkpoints(&ws_path)
+                    }
+                };
+                let (text, status) = match result {
                     Ok(v) => {
                         let count = v["count"].as_u64().unwrap_or(0);
                         let remaining = v["remaining"].as_u64().unwrap_or(0);
+                        let turn_suffix = v["turn_id"]
+                            .as_str()
+                            .map(|tid| format!(" from turn `{tid}`"))
+                            .unwrap_or_default();
                         let paths: Vec<&str> = v["restored_items"]
                             .as_array()
                             .map(|items| {
@@ -1521,7 +1540,7 @@ pub(super) fn try_dispatch_native_turn(
                         if count == 1 {
                             (
                                 format!(
-                                    "Rewound `{}` (remaining checkpoints: {remaining}).",
+                                    "Rewound `{}`{turn_suffix} (remaining checkpoints: {remaining}).",
                                     paths.first().copied().unwrap_or("?")
                                 ),
                                 "ok",
@@ -1529,7 +1548,7 @@ pub(super) fn try_dispatch_native_turn(
                         } else {
                             (
                                 format!(
-                                    "Rewound {count} edit(s): {} (remaining checkpoints: {remaining}).",
+                                    "Rewound {count} edit(s){turn_suffix}: {} (remaining checkpoints: {remaining}).",
                                     paths.join(", ")
                                 ),
                                 "ok",

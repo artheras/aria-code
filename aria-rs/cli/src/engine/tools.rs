@@ -354,6 +354,36 @@ pub fn search_code(
     Ok(hits)
 }
 
+std::thread_local! {
+    static CURRENT_CHECKPOINT_TURN: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+struct CheckpointTurnGuard(Option<String>);
+
+impl Drop for CheckpointTurnGuard {
+    fn drop(&mut self) {
+        CURRENT_CHECKPOINT_TURN.with(|cell| {
+            *cell.borrow_mut() = self.0.take();
+        });
+    }
+}
+
+/// Tag all checkpoints saved inside `f` with `turn_id` so `/rewind turn` can revert them together.
+#[allow(dead_code)]
+pub fn with_checkpoint_turn<R>(turn_id: &str, f: impl FnOnce() -> R) -> R {
+    let trimmed = turn_id.trim();
+    let prev = CURRENT_CHECKPOINT_TURN.with(|cell| {
+        cell.borrow_mut().replace(if trimmed.is_empty() {
+            return None;
+        } else {
+            trimmed.to_owned()
+        })
+    });
+    let _guard = CheckpointTurnGuard(prev);
+    f()
+}
+
 fn save_checkpoint(workspace: &Path, target: &Path, rel: &str) {
     let Ok(base) = workspace.canonicalize() else {
         return;
@@ -371,6 +401,9 @@ fn save_checkpoint(workspace: &Path, target: &Path, rel: &str) {
     let mut entry = serde_json::Map::new();
     entry.insert("path".into(), json!(rel));
     entry.insert("existed".into(), json!(existed));
+    if let Some(tid) = CURRENT_CHECKPOINT_TURN.with(|cell| cell.borrow().clone()) {
+        entry.insert("turn_id".into(), json!(tid));
+    }
     if existed {
         if let Ok(bytes) = fs::read(target) {
             if let Ok(text) = String::from_utf8(bytes.clone()) {
@@ -422,6 +455,7 @@ pub fn list_checkpoints(workspace: &Path) -> Result<Value, String> {
                 "path": entry["path"],
                 "existed": existed,
                 "kind": kind,
+                "turn_id": entry.get("turn_id").cloned().unwrap_or(Value::Null),
             })
         })
         .collect();
@@ -505,6 +539,41 @@ pub fn restore_checkpoints(workspace: &Path, steps: usize) -> Result<Value, Stri
         "restored_items": restored_items,
         "remaining": stack.len(),
     }))
+}
+
+/// Restore all contiguous checkpoints belonging to the most recent `turn_id`.
+/// Falls back to restoring 1 edit if the latest checkpoint has no `turn_id`.
+pub fn restore_last_turn_checkpoints(workspace: &Path) -> Result<Value, String> {
+    let base = workspace
+        .canonicalize()
+        .map_err(|e| format!("Invalid workspace: {e}"))?;
+    let history_path = base.join(".aria").join("checkpoints").join("history.json");
+    let raw = fs::read_to_string(&history_path)
+        .map_err(|_| "No checkpoints available to rewind.".to_owned())?;
+    let stack: Vec<Value> = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let last = stack
+        .last()
+        .ok_or_else(|| "No checkpoints available to rewind.".to_owned())?;
+    let turn_id = last
+        .get("turn_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let steps = if let Some(ref tid) = turn_id {
+        stack
+            .iter()
+            .rev()
+            .take_while(|entry| entry.get("turn_id").and_then(Value::as_str) == Some(tid.as_str()))
+            .count()
+    } else {
+        1
+    };
+    let mut out = restore_checkpoints(workspace, steps)?;
+    if let Value::Object(ref mut map) = out {
+        map.insert("turn_id".into(), json!(turn_id));
+    }
+    Ok(out)
 }
 
 fn match_count(haystack: &str, needle: &str) -> usize {
@@ -2341,11 +2410,15 @@ fn execute_tool_with_xlsx_write_mode(
             repo_map(workspace, max_files)
         }
         "restore_checkpoint" => {
-            let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(1) as usize;
-            if steps <= 1 {
-                restore_checkpoint(workspace)
+            if args.get("scope").and_then(Value::as_str) == Some("turn") {
+                restore_last_turn_checkpoints(workspace)
             } else {
-                restore_checkpoints(workspace, steps)
+                let steps = args.get("steps").and_then(Value::as_u64).unwrap_or(1) as usize;
+                if steps <= 1 {
+                    restore_checkpoint(workspace)
+                } else {
+                    restore_checkpoints(workspace, steps)
+                }
             }
         }
         "list_checkpoints" => list_checkpoints(workspace),
@@ -3500,5 +3573,29 @@ mod tests {
         )
         .unwrap_err();
         assert!(too_many.contains("at most 8"));
+    }
+
+    #[test]
+    fn restore_last_turn_checkpoints_rewinds_entire_turn_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+        with_checkpoint_turn("turn-1", || {
+            write_file(ws, "a.txt", "v1", true).unwrap();
+        });
+        with_checkpoint_turn("turn-2", || {
+            write_file(ws, "a.txt", "v2", true).unwrap();
+            write_file(ws, "b.txt", "new", true).unwrap();
+        });
+        let listed = list_checkpoints(ws).unwrap();
+        assert_eq!(listed["count"], 3);
+        assert_eq!(listed["checkpoints"][0]["turn_id"], "turn-2");
+        assert_eq!(listed["checkpoints"][2]["turn_id"], "turn-1");
+
+        let rewound = restore_last_turn_checkpoints(ws).unwrap();
+        assert_eq!(rewound["turn_id"], "turn-2");
+        assert_eq!(rewound["count"], 2);
+        assert_eq!(rewound["remaining"], 1);
+        assert!(!ws.join("b.txt").exists());
+        assert_eq!(fs::read_to_string(ws.join("a.txt")).unwrap(), "v1");
     }
 }
