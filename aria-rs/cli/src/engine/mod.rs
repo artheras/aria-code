@@ -70,6 +70,7 @@ pub mod roi;
 pub mod role_router;
 pub mod routing;
 pub mod sandbox;
+pub mod sandbox_proxy;
 pub mod skills;
 pub mod sql_readonly;
 pub mod stream_mode;
