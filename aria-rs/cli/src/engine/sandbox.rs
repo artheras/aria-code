@@ -234,6 +234,9 @@ pub fn build_macos_seatbelt_profile_with_network(
   (subpath \"/tmp\")\n\
   (subpath \"/private/tmp\")\n\
   (subpath \"/dev/null\"))\n\
+(deny file-write*\n\
+  (subpath \"{ws_str}/.git/hooks\")\n\
+  (literal \"{ws_str}/.git/config\"))\n\
 {extra_denies}"
         ),
     }
@@ -286,6 +289,18 @@ pub fn try_build_sandboxed_shell_command_with_backend(
                 cmd.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]);
                 if mode == SandboxMode::WorkspaceWrite || mode == SandboxMode::Off {
                     cmd.args(["--bind", &ws_str, &ws_str]);
+                }
+                if mode == SandboxMode::WorkspaceWrite {
+                    let git_hooks = ws.join(".git").join("hooks");
+                    if git_hooks.is_dir() {
+                        let p = git_hooks.to_string_lossy().into_owned();
+                        cmd.args(["--ro-bind", &p, &p]);
+                    }
+                    let git_config = ws.join(".git").join("config");
+                    if git_config.is_file() {
+                        let p = git_config.to_string_lossy().into_owned();
+                        cmd.args(["--ro-bind", &p, &p]);
+                    }
                 }
                 if network != SandboxNetworkMode::Allow {
                     cmd.arg("--unshare-net");
@@ -554,5 +569,13 @@ mod tests {
         );
         assert!(profile.contains("(deny network*)"));
         assert!(profile.contains("localhost:*"));
+    }
+
+    #[test]
+    fn seatbelt_workspace_write_protects_git_hooks_and_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = build_macos_seatbelt_profile(dir.path(), SandboxMode::WorkspaceWrite);
+        assert!(profile.contains("/.git/hooks\""));
+        assert!(profile.contains("/.git/config\""));
     }
 }
