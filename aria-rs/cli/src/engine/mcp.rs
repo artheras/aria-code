@@ -369,6 +369,9 @@ impl McpStdioClient {
         env: &HashMap<String, String>,
     ) -> Result<Self, String> {
         let mut cmd = Command::new(program);
+        if !super::sandbox::inherit_secrets_from_env() {
+            super::sandbox::strip_sensitive_env(&mut cmd);
+        }
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -657,7 +660,7 @@ impl McpHttpClient {
             return false;
         };
         let cmd = cmd.trim();
-        if cmd.is_empty() {
+        if cmd.is_empty() || cmd.contains('\0') {
             return false;
         }
         let output = if cfg!(windows) {

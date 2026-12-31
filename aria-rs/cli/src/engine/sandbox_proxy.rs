@@ -173,6 +173,12 @@ fn relay_bidirectional(mut client: TcpStream, mut upstream: TcpStream) {
     let _ = t1.join();
 }
 
+fn send_and_close(client: &mut TcpStream, resp: &[u8]) {
+    let _ = client.write_all(resp);
+    let _ = client.flush();
+    let _ = client.shutdown(std::net::Shutdown::Write);
+}
+
 fn handle_client(mut client: TcpStream, allowlist: Arc<Vec<String>>) {
     let _ = client.set_read_timeout(Some(IO_TIMEOUT));
     let _ = client.set_write_timeout(Some(IO_TIMEOUT));
@@ -184,12 +190,18 @@ fn handle_client(mut client: TcpStream, allowlist: Arc<Vec<String>>) {
         return;
     }
     if raw_head.contains(&0) {
-        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        send_and_close(
+            &mut client,
+            b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n",
+        );
         return;
     }
     let head_str = String::from_utf8_lossy(&raw_head);
     let Some(target) = parse_proxy_target(&head_str) else {
-        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        send_and_close(
+            &mut client,
+            b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n",
+        );
         return;
     };
 
@@ -201,17 +213,23 @@ fn handle_client(mut client: TcpStream, allowlist: Arc<Vec<String>>) {
             "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        let _ = client.write_all(resp.as_bytes());
+        send_and_close(&mut client, resp.as_bytes());
         return;
     }
 
     let addr_str = format!("{}:{}", target.host(), target.port());
     let Ok(mut addrs) = addr_str.to_socket_addrs() else {
-        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+        send_and_close(
+            &mut client,
+            b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n",
+        );
         return;
     };
     let Some(sock_addr) = addrs.next() else {
-        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+        send_and_close(
+            &mut client,
+            b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n",
+        );
         return;
     };
     if is_metadata_ip(sock_addr.ip()) {
@@ -220,11 +238,14 @@ fn handle_client(mut client: TcpStream, allowlist: Arc<Vec<String>>) {
             "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
-        let _ = client.write_all(resp.as_bytes());
+        send_and_close(&mut client, resp.as_bytes());
         return;
     }
     let Ok(mut upstream) = TcpStream::connect_timeout(&sock_addr, IO_TIMEOUT) else {
-        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+        send_and_close(
+            &mut client,
+            b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n",
+        );
         return;
     };
     let _ = upstream.set_read_timeout(Some(IO_TIMEOUT));

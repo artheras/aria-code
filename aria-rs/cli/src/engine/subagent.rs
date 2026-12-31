@@ -233,6 +233,18 @@ fn current_progress_sink() -> Option<SubagentProgressSink> {
     CURRENT_PROGRESS_SINK.with(|cell| cell.borrow().clone())
 }
 
+/// Default upper bound on tasks accepted in a single parallel subagent fan-out.
+pub const DEFAULT_MAX_PARALLEL_TASKS: usize = 8;
+
+/// Resolve the maximum parallel subagent task batch size from `ARIA_SUBAGENT_MAX_TASKS` (1..=16).
+pub fn max_parallel_tasks_from_env() -> usize {
+    std::env::var("ARIA_SUBAGENT_MAX_TASKS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| n.clamp(1, 16))
+        .unwrap_or(DEFAULT_MAX_PARALLEL_TASKS)
+}
+
 /// Run multiple independent subagent requests concurrently with a bounded concurrency cap
 /// and shared cancellation flag, preserving input order in the returned vector.
 pub fn run_subagents_parallel<F>(
@@ -244,11 +256,31 @@ pub fn run_subagents_parallel<F>(
 where
     F: Fn(&SubagentRequest, &AtomicBool) -> SubagentOutcome + Sync,
 {
+    run_subagents_parallel_with_limit(
+        requests,
+        max_concurrency,
+        max_parallel_tasks_from_env(),
+        cancel,
+        runner,
+    )
+}
+
+pub fn run_subagents_parallel_with_limit<F>(
+    requests: &[SubagentRequest],
+    max_concurrency: usize,
+    max_tasks: usize,
+    cancel: Arc<AtomicBool>,
+    runner: F,
+) -> Vec<SubagentOutcome>
+where
+    F: Fn(&SubagentRequest, &AtomicBool) -> SubagentOutcome + Sync,
+{
     if requests.is_empty() {
         return Vec::new();
     }
     let total = requests.len();
-    let workers = max_concurrency.clamp(1, 8).min(total);
+    let allowed = total.min(max_tasks.max(1));
+    let workers = max_concurrency.clamp(1, 8).min(allowed);
     let next = AtomicUsize::new(0);
     let slots: Vec<std::sync::Mutex<Option<SubagentOutcome>>> =
         (0..total).map(|_| std::sync::Mutex::new(None)).collect();
@@ -263,7 +295,7 @@ where
             let sink_ref = &sink;
             scope.spawn(move || loop {
                 let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                if idx >= total {
+                if idx >= allowed {
                     break;
                 }
                 let req = &requests[idx];
@@ -333,14 +365,27 @@ where
         .enumerate()
         .map(|(idx, slot)| {
             slot.into_inner().ok().flatten().unwrap_or_else(|| {
-                build_subagent_outcome(
-                    &requests[idx],
-                    Err("subagent worker did not produce an outcome".to_owned()),
-                    0,
-                    None,
-                    0,
-                    false,
-                )
+                if idx >= allowed {
+                    build_subagent_outcome(
+                        &requests[idx],
+                        Err(format!(
+                            "subagent task rejected by parallel budget cap (limit={allowed}, total={total}; adjust ARIA_SUBAGENT_MAX_TASKS)"
+                        )),
+                        0,
+                        None,
+                        0,
+                        false,
+                    )
+                } else {
+                    build_subagent_outcome(
+                        &requests[idx],
+                        Err("subagent worker did not produce an outcome".to_owned()),
+                        0,
+                        None,
+                        0,
+                        false,
+                    )
+                }
             })
         })
         .collect()
@@ -765,5 +810,36 @@ mod tests {
             &json!({ "action": "discard", "name": wt_name }),
             true,
         );
+    }
+
+    #[test]
+    fn parallel_subagent_runner_enforces_task_budget_cap() {
+        let reqs: Vec<SubagentRequest> = (0..4)
+            .map(|i| SubagentRequest {
+                role: SubagentRole::Research,
+                prompt: format!("task {i}"),
+                max_rounds: 1,
+                isolated_worktree: false,
+            })
+            .collect();
+        let ran = AtomicUsize::new(0);
+        let outcomes = run_subagents_parallel_with_limit(
+            &reqs,
+            4,
+            2,
+            Arc::new(AtomicBool::new(false)),
+            |req, _| {
+                ran.fetch_add(1, Ordering::Relaxed);
+                build_subagent_outcome(req, Ok("done".into()), 1, None, 5, false)
+            },
+        );
+        assert_eq!(ran.load(Ordering::Relaxed), 2);
+        assert_eq!(outcomes.len(), 4);
+        assert!(outcomes[0].ok);
+        assert!(outcomes[1].ok);
+        assert!(!outcomes[2].ok);
+        assert!(outcomes[2].answer.contains("budget cap"));
+        assert!(!outcomes[3].ok);
+        assert!(outcomes[3].answer.contains("budget cap"));
     }
 }
