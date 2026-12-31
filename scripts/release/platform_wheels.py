@@ -4,7 +4,7 @@
 A plain ``pip install aria-code`` gets the pure wheel and runs the Python
 engine. This script takes that wheel and the five native release archives
 (``aria-code-{linux-x64,linux-arm64,macos-arm64,macos-x64,windows-x64}``)
-and writes one wheel per platform with ``aria-native``, ``aria-runtime``,
+and writes one wheel per platform with ``aria`` (legacy ``aria-native``), ``aria-runtime``,
 and ``aria-quant`` in ``aria_code/_bin/``. pip
 picks the wheel for its platform; ``aria`` then starts the Rust frontend,
 which runs the Go engine beside it (``aria-rs/cli/src/runtime.rs``).
@@ -93,7 +93,7 @@ def read_binaries(archive: Path, suffix: str) -> dict[str, bytes]:
         base = path.rsplit("/", 1)[-1]
         name = wanted.get(base)
         # The frontend's own copy is aria-code-bin; the indexer copy in
-        # _internal/ is the same aria-native build.
+        # _internal/ is the same aria (legacy aria-native) build.
         if name and name not in found:
             if size > MAX_BINARY:
                 raise ValueError(f"{archive.name}: {path} is larger than {MAX_BINARY >> 20} MiB")

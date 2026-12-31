@@ -93,7 +93,7 @@ echo "── Running PyInstaller (--onedir) ──"
 # SKIP_NATIVE_INDEXER=1 builds without it on a machine with no Rust toolchain.
 if [[ "${SKIP_NATIVE_INDEXER:-}" != "1" ]]; then
   command -v go >/dev/null || { echo "Go is required to assemble native releases." >&2; exit 1; }
-  echo "── Bundling the native indexer (aria-native) ──"
+  echo "── Bundling the native indexer (aria) ──"
   if command -v rustup >/dev/null 2>&1; then
     (cd "$PROJECT_ROOT/aria-rs" && rustup show >/dev/null)   # the toolchain rust-toolchain.toml pins
   fi
@@ -122,7 +122,7 @@ echo "── Running PyInstaller for the MCP server binary (--onedir) ──"
   --copy-metadata aria-code \
   "$PROJECT_ROOT/src/aria_code/aria_mcp_server.py"
 
-# aria-code-mcp hands over to the Rust engine beside it (`aria-native mcp-serve`);
+# aria-code-mcp hands over to the Rust engine beside it (`aria mcp-serve`);
 # the signing loop below signs it with the rest of the folder.
 if [[ "${SKIP_NATIVE_INDEXER:-}" != "1" ]]; then
   echo "── Bundling the Rust engine for the MCP server ──"
@@ -240,7 +240,7 @@ for i in "${!BIN_PATHS[@]}"; do
     fi
   done < <(find "$d/_internal" -type f -print0)
 
-  # The renamed Python worker (or bundled aria-native) is a sibling of the launcher.
+  # The renamed Python worker (or bundled aria binary) is a sibling of the launcher.
   if [[ -f "$d/aria-code-worker" ]]; then
     codesign_retry --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
       --entitlements "$ENTITLEMENTS" "$d/aria-code-worker"

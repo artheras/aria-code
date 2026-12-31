@@ -194,7 +194,7 @@ jobs:
           $(python scripts/release/pyinstaller_collect_args.py)
           --collect-all rich --collect-all prompt_toolkit
           src/aria_code/apps/cli/main.py
-      - name: Bundle the native indexer (aria-native)
+      - name: Bundle the native indexer (aria)
         # The Rust project-graph indexer, in _internal/ where the frozen CLI
         # looks for it (services/go/buildtools). Builds and runs it.
         shell: bash
@@ -221,7 +221,7 @@ jobs:
           --copy-metadata aria-code
           src/aria_code/aria_mcp_server.py
       - name: Bundle the Rust engine for the MCP server
-        # aria-code-mcp hands over to `aria-native mcp-serve` beside it.
+        # aria-code-mcp hands over to `aria mcp-serve` beside it.
         shell: bash
         run: go -C services/go/buildtools run . runtime --root "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/dist-native/dist/${{ env.MCP_BIN_NAME }}"
       - name: Smoke test (MCP server binary)
@@ -284,7 +284,7 @@ jobs:
           $(python scripts/release/pyinstaller_collect_args.py)
           --collect-all rich --collect-all prompt_toolkit
           src/aria_code/apps/cli/main.py
-      - name: Bundle the native indexer (aria-native)
+      - name: Bundle the native indexer (aria)
         # The Rust project-graph indexer, in _internal/ where the frozen CLI
         # looks for it (services/go/buildtools). Builds and runs it.
         env:
@@ -300,7 +300,7 @@ jobs:
           spec = importlib.util.spec_from_file_location("platform_wheels", "scripts/release/platform_wheels.py")
           wheels = importlib.util.module_from_spec(spec); spec.loader.exec_module(wheels)
           minor = wheels.glibc_minor(open(sys.argv[1], "rb").read())
-          print(f"aria-native needs glibc 2.{minor}")
+          print(f"aria needs glibc 2.{minor}")
           sys.exit(0 if minor <= 17 else 1)
           CHECK
       - name: Smoke test
@@ -321,7 +321,7 @@ jobs:
           --copy-metadata aria-code
           src/aria_code/aria_mcp_server.py
       - name: Bundle the Rust engine for the MCP server
-        # aria-code-mcp hands over to `aria-native mcp-serve` beside it.
+        # aria-code-mcp hands over to `aria mcp-serve` beside it.
         run: go -C services/go/buildtools run . runtime --root "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/dist-native/dist/${{ env.MCP_BIN_NAME }}"
       - name: Smoke test (MCP server binary)
         run: |

@@ -142,7 +142,7 @@ jobs:
       - name: Upload opt-in prototype and measurements
         uses: actions/upload-artifact@v7
         with:
-          name: aria-native-prototype-${{ matrix.os }}
+          name: aria-cli-prototype-${{ matrix.os }}
           path: |
             aria-rs/target/release/aria${{ matrix.exe }}
             aria-rs/target/release/aria-quant${{ matrix.exe }}

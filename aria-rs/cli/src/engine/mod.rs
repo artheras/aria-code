@@ -85,6 +85,7 @@ pub mod trust;
 pub mod turn_recovery;
 pub mod ui_sequence;
 pub mod usage;
+pub mod web_tools;
 mod workbook;
 pub mod workflow;
 pub mod worktree;
