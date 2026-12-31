@@ -232,6 +232,7 @@ pub(crate) enum Mode {
     ProofVerify {
         path: Option<PathBuf>,
         json: bool,
+        markdown: bool,
     },
     Receipt {
         action: String,
@@ -824,21 +825,28 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 break Mode::Executions { id };
             }
             Some("proof") => {
+                let usage = "Usage: proof verify [<PATH>|--latest] [--json|--markdown]";
                 let sub = args.next();
                 if sub.as_deref().and_then(|s| s.to_str()) != Some("verify") {
-                    return Err("Usage: proof verify [<PATH>|--latest] [--json]".into());
+                    return Err(usage.into());
                 }
                 let mut path: Option<PathBuf> = None;
                 let mut json = false;
+                let mut markdown = false;
                 for arg in args.by_ref() {
                     match arg.to_str() {
                         Some("--json") => json = true,
+                        Some("--markdown") | Some("--md") => markdown = true,
                         Some("--latest") => path = None,
                         Some(other) if !other.starts_with('-') => path = Some(PathBuf::from(other)),
-                        _ => return Err("Usage: proof verify [<PATH>|--latest] [--json]".into()),
+                        _ => return Err(usage.into()),
                     }
                 }
-                break Mode::ProofVerify { path, json };
+                break Mode::ProofVerify {
+                    path,
+                    json,
+                    markdown,
+                };
             }
             Some("receipt") => {
                 let usage = "Usage: receipt [latest|show <ID>|verify [<ID>|latest]] [--json]";

@@ -514,62 +514,94 @@ pub fn verify_proof_file(
     })
 }
 
-/// Render a concise, PR/delivery-ready Markdown Proof-of-Work summary for an `ExecutionProof`.
-#[allow(dead_code)]
-pub fn render_proof_markdown(proof: &ExecutionProof) -> String {
-    let status = if proof.verified {
-        "verified"
-    } else {
-        "unverified"
+/// Render a concise, PR/delivery-ready Markdown Proof-of-Work summary from a saved proof JSON value.
+pub fn render_proof_markdown_from_value(
+    val: &Value,
+    report: Option<&ProofVerificationReport>,
+) -> String {
+    let run_id = val["run_id"].as_str().unwrap_or("unknown");
+    let status = match report {
+        Some(r) if r.valid => "verified",
+        Some(_) => "INVALID",
+        None if val["verified"].as_bool() == Some(true) => "verified",
+        None => "unverified",
     };
+    let provider = val["provider"].as_str().unwrap_or("unknown");
+    let model = val["model"].as_str().unwrap_or("unknown");
+    let workspace = val["workspace"].as_str().unwrap_or(".");
+    let proof_sha = val["proof_sha256"].as_str().unwrap_or("");
     let mut out = format!(
-        "## Proof of Work (`{}`)\n\n\
+        "## Proof of Work (`{run_id}`)\n\n\
 - **Status**: `{status}`\n\
-- **Model**: `{}` / `{}`\n\
-- **Workspace**: `{}`\n\
-- **Proof SHA-256**: `{}`\n",
-        proof.run_id, proof.provider, proof.model, proof.workspace, proof.proof_sha256
+- **Model**: `{provider}` / `{model}`\n\
+- **Workspace**: `{workspace}`\n\
+- **Proof SHA-256**: `{proof_sha}`\n"
     );
-    out.push_str(&format!(
-        "\n### Files Changed ({})\n",
-        proof.files_changed.len()
-    ));
-    if proof.files_changed.is_empty() {
+    if let Some(r) = report {
+        out.push_str(&format!(
+            "- **Integrity Check**: `hash_ok={}`, `checked_files={}`, `mismatches={}`\n",
+            r.proof_hash_ok,
+            r.checked_files,
+            r.mismatches.len()
+        ));
+    }
+    let files = val["files_changed"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    out.push_str(&format!("\n### Files Changed ({})\n", files.len()));
+    if files.is_empty() {
         out.push_str("- (none)\n");
     } else {
-        for f in &proof.files_changed {
+        for f in files {
             out.push_str(&format!(
                 "- `{}` (`{}`, {} bytes, sha256 `{}`)\n",
-                f.path, f.op, f.bytes, f.sha256_after
+                f["path"].as_str().unwrap_or("?"),
+                f["op"].as_str().unwrap_or("edit"),
+                f["bytes"].as_u64().unwrap_or(0),
+                f["sha256_after"].as_str().unwrap_or("")
             ));
         }
     }
-    out.push_str(&format!(
-        "\n### Commands Run ({})\n",
-        proof.commands_run.len()
-    ));
-    if proof.commands_run.is_empty() {
+    let cmds = val["commands_run"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    out.push_str(&format!("\n### Commands Run ({})\n", cmds.len()));
+    if cmds.is_empty() {
         out.push_str("- (none)\n");
     } else {
-        for c in &proof.commands_run {
-            let mark = if c.ok { "PASS" } else { "FAIL" };
+        for c in cmds {
+            let mark = if c["ok"].as_bool() == Some(true) {
+                "PASS"
+            } else {
+                "FAIL"
+            };
             out.push_str(&format!(
                 "- [{mark}] `{}` (exit `{}`)\n",
-                c.command, c.exit_code
+                c["command"].as_str().unwrap_or("?"),
+                c["exit_code"].as_i64().unwrap_or(-1)
             ));
         }
     }
-    if !proof.deliverables.is_empty() {
-        out.push_str(&format!(
-            "\n### Deliverables ({})\n",
-            proof.deliverables.len()
-        ));
-        for d in &proof.deliverables {
-            out.push_str(&format!("- `{}` ({} bytes)\n", d.path, d.bytes));
+    if let Some(deliv) = val["deliverables"].as_array().filter(|d| !d.is_empty()) {
+        out.push_str(&format!("\n### Deliverables ({})\n", deliv.len()));
+        for d in deliv {
+            out.push_str(&format!(
+                "- `{}` ({} bytes)\n",
+                d["path"].as_str().unwrap_or("?"),
+                d["bytes"].as_u64().unwrap_or(0)
+            ));
         }
     }
     out.push_str("\n> Rollback: run `/rewind turn` to revert the latest turn's file edits and conversation history.\n");
     out
+}
+
+/// Render a concise, PR/delivery-ready Markdown Proof-of-Work summary for an `ExecutionProof`.
+#[allow(dead_code)]
+pub fn render_proof_markdown(proof: &ExecutionProof) -> String {
+    render_proof_markdown_from_value(&proof.to_json_value(), None)
 }
 
 pub fn format_verification_report(report: &ProofVerificationReport) -> Value {

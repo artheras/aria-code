@@ -572,7 +572,11 @@ fn run(options: Options) -> Result<i32, String> {
                 Ok(0)
             }
         }
-        Mode::ProofVerify { path, json } => {
+        Mode::ProofVerify {
+            path,
+            json,
+            markdown,
+        } => {
             let target = match path {
                 Some(p) if p.is_absolute() => p,
                 Some(p) => options.workspace.join(p),
@@ -590,6 +594,15 @@ fn run(options: Options) -> Result<i32, String> {
                         &report
                     ))
                     .map_err(|e| format!("Serializing proof report: {e}"))?
+                );
+            } else if markdown {
+                let raw = std::fs::read_to_string(&target)
+                    .map_err(|e| format!("Reading proof file {}: {e}", target.display()))?;
+                let val: Value = serde_json::from_str(&raw)
+                    .map_err(|e| format!("Parsing proof JSON {}: {e}", target.display()))?;
+                print!(
+                    "{}",
+                    engine::proof::render_proof_markdown_from_value(&val, Some(&report))
                 );
             } else {
                 println!(
