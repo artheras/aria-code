@@ -15,27 +15,39 @@ use std::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
+    SessionStart,
+    SessionEnd,
+    UserPromptSubmit,
     PreToolUse,
     PostToolUse,
     Stop,
+    Interrupt,
     PreSkillShellCommand,
 }
 
 impl HookEvent {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::SessionStart => "SessionStart",
+            Self::SessionEnd => "SessionEnd",
+            Self::UserPromptSubmit => "UserPromptSubmit",
             Self::PreToolUse => "PreToolUse",
             Self::PostToolUse => "PostToolUse",
             Self::Stop => "Stop",
+            Self::Interrupt => "Interrupt",
             Self::PreSkillShellCommand => "PreSkillShellCommand",
         }
     }
 
     fn from_key(key: &str) -> Option<Self> {
         match key {
+            "SessionStart" | "session_start" => Some(Self::SessionStart),
+            "SessionEnd" | "session_end" => Some(Self::SessionEnd),
+            "UserPromptSubmit" | "user_prompt_submit" => Some(Self::UserPromptSubmit),
             "PreToolUse" | "pre_tool_use" => Some(Self::PreToolUse),
             "PostToolUse" | "post_tool_use" => Some(Self::PostToolUse),
             "Stop" | "stop" => Some(Self::Stop),
+            "Interrupt" | "interrupt" => Some(Self::Interrupt),
             "PreSkillShellCommand" | "pre_skill_shell_command" => Some(Self::PreSkillShellCommand),
             _ => None,
         }
@@ -222,6 +234,37 @@ impl HookRegistry {
             }
         }
         notes
+    }
+
+    /// Run all hooks matching a lifecycle event (`SessionStart`, `SessionEnd`,
+    /// `UserPromptSubmit`, `Interrupt`, `Stop`). For `UserPromptSubmit`, a non-zero exit
+    /// denies submission; for notification-only events, failures are returned as notes.
+    #[allow(dead_code)]
+    pub fn run_lifecycle_event(
+        &self,
+        workspace: &Path,
+        event: HookEvent,
+        detail: Value,
+    ) -> (HookOutcome, Vec<String>) {
+        let payload = json!({
+            "event": event.as_str(),
+            "workspace": workspace.to_string_lossy(),
+            "detail": detail,
+        });
+        let blocking = matches!(event, HookEvent::UserPromptSubmit);
+        let mut notes = Vec::new();
+        for rule in &self.rules {
+            if rule.event != event {
+                continue;
+            }
+            if let Err(err) = run_shell_hook(workspace, &rule.command, &payload) {
+                if blocking {
+                    return (HookOutcome::deny(err), notes);
+                }
+                notes.push(err);
+            }
+        }
+        (HookOutcome::allow(), notes)
     }
 
     /// Run all matching `PreSkillShellCommand` hooks before loading/executing shell snippets
@@ -540,5 +583,54 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("timed out"));
+    }
+
+    #[test]
+    fn parses_and_runs_extended_lifecycle_hooks() {
+        for (key, expected) in [
+            ("SessionStart", HookEvent::SessionStart),
+            ("session_end", HookEvent::SessionEnd),
+            ("UserPromptSubmit", HookEvent::UserPromptSubmit),
+            ("interrupt", HookEvent::Interrupt),
+        ] {
+            assert_eq!(HookEvent::from_key(key), Some(expected));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let aria_dir = dir.path().join(".aria");
+        std::fs::create_dir_all(&aria_dir).unwrap();
+        #[cfg(windows)]
+        let block_cmd = "echo prompt rejected 1>&2 & exit /b 2";
+        #[cfg(not(windows))]
+        let block_cmd = "echo 'prompt rejected' >&2; exit 2";
+        std::fs::write(
+            aria_dir.join("hooks.json"),
+            json!({
+                "UserPromptSubmit": [{ "command": block_cmd }],
+                "SessionStart": [{ "command": "exit 0" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let registry = crate::engine::trust::with_trust_workspace_config(true, || {
+            HookRegistry::load(dir.path())
+        });
+        let (start_out, start_notes) =
+            registry.run_lifecycle_event(dir.path(), HookEvent::SessionStart, json!({}));
+        assert!(start_out.allowed);
+        assert!(start_notes.is_empty());
+
+        let (prompt_out, _) = registry.run_lifecycle_event(
+            dir.path(),
+            HookEvent::UserPromptSubmit,
+            json!({"prompt": "hi"}),
+        );
+        assert!(!prompt_out.allowed);
+        assert!(prompt_out
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("prompt rejected"));
     }
 }
