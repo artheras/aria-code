@@ -742,6 +742,30 @@ impl App {
                 }
                 self.status = format!("{tool}: {summary}");
             }
+            "subagent.progress" => {
+                let idx = v["index"].as_u64().unwrap_or(0) + 1;
+                let total = v["total"].as_u64().unwrap_or(1).max(1);
+                let role = safe(v["role"].as_str().unwrap_or("subagent"));
+                let phase = safe(v["phase"].as_str().unwrap_or("running"));
+                let calls = v["tool_calls"].as_u64().unwrap_or(0);
+                let ms = v["duration_ms"].as_u64().unwrap_or(0);
+                let summary = if phase == "completed" || phase == "failed" {
+                    format!("subagent {idx}/{total} ({role}) {phase} ({calls} calls, {ms}ms)")
+                } else {
+                    format!("subagent {idx}/{total} ({role}) {phase}")
+                };
+                let start = self.current_start();
+                if let Some(entry) = self.entries.iter_mut().skip(start).find(|e| {
+                    e.action
+                        .as_ref()
+                        .is_some_and(|a| !a.done && a.tool == "spawn_subagent")
+                }) {
+                    if let Some(action) = entry.action.as_mut() {
+                        action.service_line = summary.clone();
+                    }
+                }
+                self.status = summary;
+            }
             "tool.completed" => {
                 self.approval_context.clear();
                 let ok = v["success"]
@@ -2082,6 +2106,48 @@ mod branch_tests {
         .unwrap();
         assert_eq!(git_branch(&root.join("wt")), "task-7");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn subagent_progress_updates_active_action_and_status() {
+        let mut a = super::App {
+            ready: true,
+            ..super::App::default()
+        };
+        a.editor.insert("run parallel research");
+        assert!(a.submit().is_some());
+        a.event(serde_json::json!({
+            "protocol": 1,
+            "type": "tool.started",
+            "turn_id": "turn-1",
+            "tool": "spawn_subagent",
+            "params": {}
+        }))
+        .unwrap();
+        a.event(serde_json::json!({
+            "protocol": 1,
+            "type": "subagent.progress",
+            "index": 1,
+            "total": 3,
+            "role": "reviewer",
+            "phase": "completed",
+            "tool_calls": 2,
+            "duration_ms": 420
+        }))
+        .unwrap();
+        assert_eq!(
+            a.status,
+            "subagent 2/3 (reviewer) completed (2 calls, 420ms)"
+        );
+        let action = a
+            .entries
+            .iter()
+            .find_map(|e| e.action.as_ref())
+            .expect("spawn_subagent action");
+        assert_eq!(
+            action.service_line,
+            "subagent 2/3 (reviewer) completed (2 calls, 420ms)"
+        );
     }
 }
 
