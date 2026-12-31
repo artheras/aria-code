@@ -23,6 +23,8 @@ def classify_failure(entry: dict[str, Any]) -> str:
     combined = f"{tail}\n{err}".lower()
     if "timeout" in combined or entry.get("agent_rc") == -1:
         return "timeout"
+    if "indentationerror" in combined or "syntaxerror" in combined:
+        return "syntax_error"
     if "jsondecodeerror" in combined or "invalid json" in combined:
         return "invalid_json"
     if "filenotfounderror" in combined or "no such file or directory" in combined:

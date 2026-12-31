@@ -2399,7 +2399,7 @@ fn execute_tool_with_xlsx_write_mode(
             );
             Ok(result)
         })(),
-        "edit_file" => {
+        "edit_file" => (|| -> Result<Value, String> {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
             let old_s = args.get("old_string").and_then(Value::as_str).unwrap_or("");
             let new_s = args.get("new_string").and_then(Value::as_str).unwrap_or("");
@@ -2407,8 +2407,19 @@ fn execute_tool_with_xlsx_write_mode(
                 .get("replace_all")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            edit_file(workspace, rel, old_s, new_s, allow_write, replace_all)
-        }
+            let mut result = edit_file(workspace, rel, old_s, new_s, allow_write, replace_all)?;
+            if let Ok(resolved) = resolve_read_path(workspace, rel) {
+                if let Ok(updated) = fs::read_to_string(&resolved) {
+                    super::physical_tools::attach_post_write_asset_checks(
+                        rel,
+                        &updated,
+                        Some(&resolved),
+                        &mut result,
+                    );
+                }
+            }
+            Ok(result)
+        })(),
         "multi_edit" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
             let edits = args

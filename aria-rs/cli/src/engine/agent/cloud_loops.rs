@@ -159,6 +159,9 @@ pub(super) fn update_pending_asset_warning(
         if let Some(w) = parsed.get("json_warning").and_then(Value::as_str) {
             found.push(w.to_owned());
         }
+        if let Some(w) = parsed.get("syntax_warning").and_then(Value::as_str) {
+            found.push(w.to_owned());
+        }
         if let Some(arr) = parsed.get("html_warnings").and_then(Value::as_array) {
             for item in arr.iter().filter_map(Value::as_str) {
                 found.push(item.to_owned());

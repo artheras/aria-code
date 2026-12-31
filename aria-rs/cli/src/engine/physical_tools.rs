@@ -285,9 +285,48 @@ pub fn attach_post_write_asset_checks(
             warnings.push(w);
         }
     }
+    if lower.ends_with(".py") {
+        if let Some(w) = check_python_syntax(rel, content) {
+            result["syntax_warning"] = json!(&w);
+            warnings.push(w);
+        }
+    }
     if !warnings.is_empty() {
         result["warnings"] = json!(warnings);
     }
+}
+
+fn check_python_syntax(rel: &str, content: &str) -> Option<String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let py = if cfg!(windows) { "python" } else { "python3" };
+    let mut child = Command::new(py)
+        .args([
+            "-c",
+            "import ast, sys\ntry:\n ast.parse(sys.stdin.read(), filename=sys.argv[1])\nexcept SyntaxError as e:\n print(f'{type(e).__name__} at line {e.lineno}: {e.msg}', file=sys.stderr)\n sys.exit(1)\n",
+            rel,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(content.as_bytes());
+    }
+    let out = child.wait_with_output().ok()?;
+    if out.status.success() {
+        return None;
+    }
+    let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    if detail.is_empty() {
+        return Some(format!(
+            "Invalid Python syntax in `{rel}`. Fix the syntax/indentation before finishing."
+        ));
+    }
+    Some(format!(
+        "Invalid Python syntax in `{rel}`: {detail}. Fix the syntax/indentation before finishing."
+    ))
 }
 
 #[cfg(test)]
@@ -345,5 +384,34 @@ mod tests {
             &mut good,
         );
         assert!(good.get("json_warning").is_none());
+    }
+
+    #[test]
+    fn attach_post_write_asset_checks_flags_python_indentation_error() {
+        let mut bad = json!({"ok": true});
+        attach_post_write_asset_checks(
+            "retry.py",
+            "def retry_once(fn):\nattempts = 0\nreturn attempts\n",
+            None,
+            &mut bad,
+        );
+        assert!(bad["syntax_warning"]
+            .as_str()
+            .unwrap()
+            .contains("IndentationError"));
+        assert!(bad["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("IndentationError")));
+
+        let mut good = json!({"ok": true});
+        attach_post_write_asset_checks(
+            "retry.py",
+            "def retry_once(fn):\n    return fn()\n",
+            None,
+            &mut good,
+        );
+        assert!(good.get("syntax_warning").is_none());
     }
 }
