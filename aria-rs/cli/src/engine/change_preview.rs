@@ -87,6 +87,130 @@ pub fn command_output(data: &Value) -> String {
     out
 }
 
+/// Summary statistics for a single file diff hunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffStats {
+    pub added: usize,
+    pub removed: usize,
+    pub hunk_line: usize,
+}
+
+/// Build a unified inline diff with surrounding context lines suitable for TUI/desktop review.
+pub fn inline_unified_diff(
+    rel_path: &str,
+    before: &str,
+    after: &str,
+    context_lines: usize,
+) -> (String, DiffStats) {
+    let before_norm = before.replace("\r\n", "\n");
+    let after_norm = after.replace("\r\n", "\n");
+    let before_lines: Vec<&str> = before_norm.split('\n').collect();
+    let after_lines: Vec<&str> = after_norm.split('\n').collect();
+
+    let mut start = 0usize;
+    while start < before_lines.len()
+        && start < after_lines.len()
+        && before_lines[start] == after_lines[start]
+    {
+        start += 1;
+    }
+    let mut old_end = before_lines.len();
+    let mut new_end = after_lines.len();
+    while old_end > start
+        && new_end > start
+        && before_lines[old_end - 1] == after_lines[new_end - 1]
+    {
+        old_end -= 1;
+        new_end -= 1;
+    }
+
+    let removed = old_end.saturating_sub(start);
+    let added = new_end.saturating_sub(start);
+    if removed == 0 && added == 0 {
+        return (
+            String::new(),
+            DiffStats {
+                added: 0,
+                removed: 0,
+                hunk_line: 0,
+            },
+        );
+    }
+
+    let ctx_start = start.saturating_sub(context_lines);
+    let old_ctx_end = (old_end + context_lines).min(before_lines.len());
+    let new_ctx_end = (new_end + context_lines).min(after_lines.len());
+    let old_len = old_ctx_end - ctx_start;
+    let new_len = new_ctx_end - ctx_start;
+
+    let mut out = String::new();
+    out.push_str(&format!("--- a/{rel_path}\n"));
+    out.push_str(&format!("+++ b/{rel_path}\n"));
+    out.push_str(&format!(
+        "@@ -{},{} +{},{} @@\n",
+        ctx_start + 1,
+        old_len,
+        ctx_start + 1,
+        new_len
+    ));
+    for line in &before_lines[ctx_start..start] {
+        out.push_str(" ");
+        out.push_str(&cap_text(line, PREVIEW_CHAR_LIMIT));
+        out.push('\n');
+    }
+    for line in &before_lines[start..old_end] {
+        out.push_str("-");
+        out.push_str(&cap_text(line, PREVIEW_CHAR_LIMIT));
+        out.push('\n');
+    }
+    for line in &after_lines[start..new_end] {
+        out.push_str("+");
+        out.push_str(&cap_text(line, PREVIEW_CHAR_LIMIT));
+        out.push('\n');
+    }
+    for line in &before_lines[old_end..old_ctx_end] {
+        out.push_str(" ");
+        out.push_str(&cap_text(line, PREVIEW_CHAR_LIMIT));
+        out.push('\n');
+    }
+    (
+        out,
+        DiffStats {
+            added,
+            removed,
+            hunk_line: start + 1,
+        },
+    )
+}
+
+/// Apply compact ANSI colors to a unified inline diff for terminal review.
+pub fn colorize_inline_diff(diff: &str) -> String {
+    let mut out = String::with_capacity(diff.len() + 64);
+    for line in diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            out.push_str("\x1b[1m");
+            out.push_str(line);
+            out.push_str("\x1b[0m\n");
+        } else if line.starts_with("@@") {
+            out.push_str("\x1b[36m");
+            out.push_str(line);
+            out.push_str("\x1b[0m\n");
+        } else if line.starts_with('+') {
+            out.push_str("\x1b[32m");
+            out.push_str(line);
+            out.push_str("\x1b[0m\n");
+        } else if line.starts_with('-') {
+            out.push_str("\x1b[31m");
+            out.push_str(line);
+            out.push_str("\x1b[0m\n");
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +236,29 @@ mod tests {
 
         let out = command_output(&json!({"stdout": "ok", "stderr": "warn"}));
         assert_eq!(out, "stdout:\nok\nstderr:\nwarn\n");
+    }
+
+    #[test]
+    fn inline_unified_diff_includes_context_stats_and_ansi_colors() {
+        let before = "a\nb\nold\nc\nd\n";
+        let after = "a\nb\nnew1\nnew2\nc\nd\n";
+        let (diff, stats) = inline_unified_diff("src/lib.rs", before, after, 1);
+        assert_eq!(stats.added, 2);
+        assert_eq!(stats.removed, 1);
+        assert_eq!(stats.hunk_line, 3);
+        assert!(diff.contains("--- a/src/lib.rs"));
+        assert!(diff.contains("+++ b/src/lib.rs"));
+        assert!(diff.contains("@@ -2,3 +2,4 @@"));
+        assert!(diff.contains(" b\n-old\n+new1\n+new2\n c\n"));
+
+        let colored = colorize_inline_diff(&diff);
+        assert!(colored.contains("\x1b[32m+new1\x1b[0m"));
+        assert!(colored.contains("\x1b[31m-old\x1b[0m"));
+        assert!(colored.contains("\x1b[36m@@"));
+
+        let (empty, empty_stats) = inline_unified_diff("src/lib.rs", before, before, 1);
+        assert!(empty.is_empty());
+        assert_eq!(empty_stats.added, 0);
+        assert_eq!(empty_stats.removed, 0);
     }
 }
