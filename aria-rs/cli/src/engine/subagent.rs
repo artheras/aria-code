@@ -8,8 +8,11 @@ use super::{agent, tools};
 use serde_json::{json, Value};
 use std::{
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
 
 fn next_worktree_branch_name() -> String {
@@ -62,6 +65,8 @@ pub struct SubagentOutcome {
     pub answer: String,
     pub tool_calls: usize,
     pub worktree_path: Option<String>,
+    pub duration_ms: u64,
+    pub cancelled: bool,
 }
 
 impl SubagentOutcome {
@@ -72,7 +77,31 @@ impl SubagentOutcome {
             "answer": self.answer,
             "tool_calls": self.tool_calls,
             "worktree_path": self.worktree_path,
+            "duration_ms": self.duration_ms,
+            "cancelled": self.cancelled,
         })
+    }
+
+    /// Compact summary suitable for returning into a parent agent's context window.
+    pub fn summary_for_parent(&self, max_chars: usize) -> String {
+        let status = if self.cancelled {
+            "cancelled"
+        } else if self.ok {
+            "ok"
+        } else {
+            "failed"
+        };
+        let body = self.answer.trim();
+        let clipped = if max_chars > 0 && body.chars().count() > max_chars {
+            let prefix: String = body.chars().take(max_chars).collect();
+            format!("{prefix}… [truncated]")
+        } else {
+            body.to_owned()
+        };
+        format!(
+            "[subagent:{} status={} tool_calls={} duration_ms={}]\n{}",
+            self.role, status, self.tool_calls, self.duration_ms, clipped
+        )
     }
 }
 
@@ -105,15 +134,19 @@ fn build_subagent_outcome(
     res: Result<String, String>,
     tool_calls: usize,
     worktree_dir: Option<std::path::PathBuf>,
+    duration_ms: u64,
+    cancelled: bool,
 ) -> SubagentOutcome {
     let worktree_path = worktree_dir.map(|p| p.to_string_lossy().into_owned());
     match res {
         Ok(answer) => SubagentOutcome {
             role: req.role.as_str().to_owned(),
-            ok: true,
+            ok: !cancelled,
             answer,
             tool_calls,
             worktree_path,
+            duration_ms,
+            cancelled,
         },
         Err(err) => SubagentOutcome {
             role: req.role.as_str().to_owned(),
@@ -121,8 +154,84 @@ fn build_subagent_outcome(
             answer: err,
             tool_calls,
             worktree_path,
+            duration_ms,
+            cancelled,
         },
     }
+}
+
+/// Run multiple independent subagent requests concurrently with a bounded concurrency cap
+/// and shared cancellation flag, preserving input order in the returned vector.
+pub fn run_subagents_parallel<F>(
+    requests: &[SubagentRequest],
+    max_concurrency: usize,
+    cancel: Arc<AtomicBool>,
+    runner: F,
+) -> Vec<SubagentOutcome>
+where
+    F: Fn(&SubagentRequest, &AtomicBool) -> SubagentOutcome + Sync,
+{
+    if requests.is_empty() {
+        return Vec::new();
+    }
+    let workers = max_concurrency.clamp(1, 8).min(requests.len());
+    let next = AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<SubagentOutcome>>> = (0..requests.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            let next_ref = &next;
+            let slots_ref = &slots;
+            let cancel_ref = &cancel;
+            let runner_ref = &runner;
+            scope.spawn(move || loop {
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                if idx >= requests.len() {
+                    break;
+                }
+                let req = &requests[idx];
+                let outcome = if cancel_ref.load(Ordering::Relaxed) {
+                    build_subagent_outcome(
+                        req,
+                        Err("cancelled before start".to_owned()),
+                        0,
+                        None,
+                        0,
+                        true,
+                    )
+                } else {
+                    let started = Instant::now();
+                    let mut out = runner_ref(req, cancel_ref);
+                    if out.duration_ms == 0 {
+                        out.duration_ms = started.elapsed().as_millis() as u64;
+                    }
+                    out
+                };
+                if let Ok(mut guard) = slots_ref[idx].lock() {
+                    *guard = Some(outcome);
+                }
+            });
+        }
+    });
+
+    slots
+        .into_iter()
+        .enumerate()
+        .map(|(idx, slot)| {
+            slot.into_inner().ok().flatten().unwrap_or_else(|| {
+                build_subagent_outcome(
+                    &requests[idx],
+                    Err("subagent worker did not produce an outcome".to_owned()),
+                    0,
+                    None,
+                    0,
+                    false,
+                )
+            })
+        })
+        .collect()
 }
 
 /// Execute a bounded subagent turn against an Ollama endpoint, optionally inside a fresh git worktree.
@@ -139,6 +248,7 @@ pub fn run_local_subagent(
         req.role.as_str(),
         req.prompt.trim()
     );
+    let started = Instant::now();
     let mut count = 0usize;
     let res = agent::run_native_agent(
         base_url,
@@ -150,7 +260,14 @@ pub fn run_local_subagent(
         timeout,
         |_, _, _| count += 1,
     );
-    build_subagent_outcome(req, res, count, worktree_dir)
+    build_subagent_outcome(
+        req,
+        res,
+        count,
+        worktree_dir,
+        started.elapsed().as_millis() as u64,
+        false,
+    )
 }
 
 /// Execute a bounded subagent turn against a configured CloudProvider, optionally inside a fresh git worktree.
@@ -187,6 +304,7 @@ pub fn run_cloud_subagent(
         model
     };
 
+    let started = Instant::now();
     let mut count = 0usize;
     let res = agent::run_cloud_agent(
         effective_provider,
@@ -199,7 +317,14 @@ pub fn run_cloud_subagent(
         timeout,
         |_, _, _| count += 1,
     );
-    build_subagent_outcome(req, res, count, worktree_dir)
+    build_subagent_outcome(
+        req,
+        res,
+        count,
+        worktree_dir,
+        started.elapsed().as_millis() as u64,
+        false,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,11 +438,68 @@ mod tests {
             answer: "found 3 callers".into(),
             tool_calls: 2,
             worktree_path: None,
+            duration_ms: 42,
+            cancelled: false,
         };
         let v = out.to_json();
         assert_eq!(v["role"], "research");
         assert_eq!(v["ok"], true);
         assert_eq!(v["tool_calls"], 2);
+        assert_eq!(v["duration_ms"], 42);
+        assert_eq!(v["cancelled"], false);
+    }
+
+    #[test]
+    fn runs_parallel_subagents_in_order_and_respects_cancel() {
+        let reqs: Vec<SubagentRequest> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|p| SubagentRequest {
+                role: SubagentRole::Research,
+                prompt: (*p).to_owned(),
+                max_rounds: 2,
+                isolated_worktree: false,
+            })
+            .collect();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let results = run_subagents_parallel(&reqs, 2, cancel, |req, _| SubagentOutcome {
+            role: req.role.as_str().to_owned(),
+            ok: true,
+            answer: format!("done:{}", req.prompt),
+            tool_calls: 1,
+            worktree_path: None,
+            duration_ms: 5,
+            cancelled: false,
+        });
+        assert_eq!(results.len(), 4);
+        assert_eq!(
+            results
+                .iter()
+                .map(|r| r.answer.as_str())
+                .collect::<Vec<_>>(),
+            vec!["done:a", "done:b", "done:c", "done:d"]
+        );
+
+        let pre_cancelled = Arc::new(AtomicBool::new(true));
+        let cancelled = run_subagents_parallel(&reqs, 2, pre_cancelled, |_, _| {
+            panic!("runner must not execute when cancelled before start");
+        });
+        assert!(cancelled.iter().all(|r| !r.ok && r.cancelled));
+    }
+
+    #[test]
+    fn summary_for_parent_clips_long_answers() {
+        let out = SubagentOutcome {
+            role: "reviewer".into(),
+            ok: true,
+            answer: "abcdefghij".into(),
+            tool_calls: 1,
+            worktree_path: None,
+            duration_ms: 12,
+            cancelled: false,
+        };
+        let summary = out.summary_for_parent(4);
+        assert!(summary.contains("[subagent:reviewer status=ok tool_calls=1 duration_ms=12]"));
+        assert!(summary.contains("abcd… [truncated]"));
     }
 
     #[test]
