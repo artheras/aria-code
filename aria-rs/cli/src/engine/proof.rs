@@ -577,9 +577,9 @@ pub fn render_proof_markdown_from_value(
             } else {
                 "FAIL"
             };
+            let cmd_safe = super::redact::redact_secrets(c["command"].as_str().unwrap_or("?"));
             out.push_str(&format!(
-                "- [{mark}] `{}` (exit `{}`)\n",
-                c["command"].as_str().unwrap_or("?"),
+                "- [{mark}] `{cmd_safe}` (exit `{}`)\n",
                 c["exit_code"].as_i64().unwrap_or(-1)
             ));
         }

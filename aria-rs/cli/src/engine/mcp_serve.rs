@@ -807,13 +807,56 @@ pub fn handle_http_request(
     }
 }
 
+pub fn is_loopback_bind_addr(addr: &str) -> bool {
+    let trimmed = addr.trim();
+    if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
+        return sock.ip().is_loopback();
+    }
+    let host = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        trimmed.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+pub fn is_allowed_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(ipv6) = authority.strip_prefix('[') {
+        ipv6.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
 pub fn serve_http(workspace: &Path, allow_write: bool, addr: &str) -> Result<(), String> {
     use std::io::Read;
     use std::net::TcpListener;
 
+    let expected_bearer = std::env::var("ARIA_MCP_BEARER_TOKEN").ok();
+    let has_bearer = expected_bearer
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let allow_insecure_bind = std::env::var("ARIA_MCP_ALLOW_INSECURE_BIND")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"));
+    if !is_loopback_bind_addr(addr) && !has_bearer && !allow_insecure_bind {
+        return Err(format!(
+            "Refusing to bind MCP HTTP to non-loopback address {addr} without ARIA_MCP_BEARER_TOKEN (set ARIA_MCP_ALLOW_INSECURE_BIND=1 to override)."
+        ));
+    }
+
     let listener =
         TcpListener::bind(addr).map_err(|e| format!("Failed to bind MCP HTTP {addr}: {e}"))?;
-    let expected_bearer = std::env::var("ARIA_MCP_BEARER_TOKEN").ok();
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
         let mut reader = io::BufReader::new(match stream.try_clone() {
@@ -829,6 +872,7 @@ pub fn serve_http(workspace: &Path, allow_write: bool, addr: &str) -> Result<(),
         let path = parts.next().unwrap_or("/");
         let mut content_length: usize = 0;
         let mut auth_header: Option<String> = None;
+        let mut origin_header: Option<String> = None;
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -843,7 +887,22 @@ pub fn serve_http(workspace: &Path, allow_write: bool, addr: &str) -> Result<(),
                     content_length = v.trim().parse().unwrap_or(0);
                 } else if k.eq_ignore_ascii_case("authorization") {
                     auth_header = Some(v.trim().to_string());
+                } else if k.eq_ignore_ascii_case("origin") {
+                    origin_header = Some(v.trim().to_string());
                 }
+            }
+        }
+        if let Some(origin) = origin_header.as_deref() {
+            if !is_allowed_origin(origin) {
+                let body = r#"{"error":"Forbidden cross-origin request"}"#;
+                let header = format!(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+                let _ = stream.flush();
+                continue;
             }
         }
         let mut buf = vec![0u8; content_length.min(4 * 1024 * 1024)];
@@ -865,6 +924,7 @@ pub fn serve_http(workspace: &Path, allow_write: bool, addr: &str) -> Result<(),
             202 => "Accepted",
             400 => "Bad Request",
             401 => "Unauthorized",
+            403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
             _ => "Error",
@@ -1268,5 +1328,20 @@ mod tests {
             serde_json::from_str(lines[2]["result"]["content"][0]["text"].as_str().unwrap())
                 .unwrap();
         assert_eq!(opt_payload["ok"], true);
+    }
+
+    #[test]
+    fn http_loopback_bind_and_origin_guards_reject_external_hosts() {
+        assert!(is_loopback_bind_addr("127.0.0.1:8765"));
+        assert!(is_loopback_bind_addr("localhost:8765"));
+        assert!(is_loopback_bind_addr("[::1]:8765"));
+        assert!(!is_loopback_bind_addr("0.0.0.0:8765"));
+        assert!(!is_loopback_bind_addr("[::]:8765"));
+
+        assert!(is_allowed_origin("http://127.0.0.1:3000"));
+        assert!(is_allowed_origin("https://localhost:5173"));
+        assert!(is_allowed_origin("http://[::1]:8080"));
+        assert!(!is_allowed_origin("https://evil.example"));
+        assert!(!is_allowed_origin("null"));
     }
 }

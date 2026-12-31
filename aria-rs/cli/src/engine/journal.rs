@@ -270,8 +270,8 @@ pub fn render_trace_html(record: &Value) -> String {
             Some(false) => "fail",
             None => state,
         };
-        let payload =
-            escape_html(&serde_json::to_string_pretty(tool).unwrap_or_else(|_| "{}".to_owned()));
+        let payload_raw = serde_json::to_string_pretty(tool).unwrap_or_else(|_| "{}".to_owned());
+        let payload = escape_html(&super::redact::redact_secrets(&payload_raw));
         rows.push_str(&format!(
             "<div class=\"{row_cls}\">\
 <div class=\"meta\">\

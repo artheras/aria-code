@@ -61,6 +61,7 @@ pub mod proxy;
 pub mod quant_tools;
 pub mod rate_limit;
 pub mod receipt;
+pub mod redact;
 pub mod references;
 pub mod relay_client;
 pub mod report;
