@@ -700,6 +700,35 @@ pub(super) fn try_dispatch_native_turn(
     let Ok(tx) = tx.for_turn(Some(id)) else {
         return false;
     };
+    if matches!(
+        route,
+        NativeRoute::OllamaChat
+            | NativeRoute::OllamaAgent
+            | NativeRoute::CloudChat(_)
+            | NativeRoute::CustomCloudChat(_)
+    ) {
+        let ws_path = Path::new(&app.workspace);
+        let hooks = crate::engine::hooks::HookRegistry::load(ws_path);
+        let prompt = request["text"].as_str().unwrap_or("");
+        let (outcome, _) = hooks.run_lifecycle_event(
+            ws_path,
+            crate::engine::hooks::HookEvent::UserPromptSubmit,
+            json!({ "turn_id": id, "prompt": prompt }),
+        );
+        if !outcome.allowed {
+            let reason = outcome
+                .reason
+                .unwrap_or_else(|| "blocked by UserPromptSubmit hook".to_owned());
+            let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
+            let _ = tx.send(json!({
+                "protocol": 1,
+                "type": "answer.delta",
+                "text": format!("[hook blocked UserPromptSubmit: {reason}]")
+            }));
+            let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "failed"}));
+            return true;
+        }
+    }
     cancel.cancel();
     *cancel = aria_core::execution::CancellationToken::default();
     if let Ok(mut q) = steer.lock() {

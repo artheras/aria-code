@@ -239,7 +239,6 @@ impl HookRegistry {
     /// Run all hooks matching a lifecycle event (`SessionStart`, `SessionEnd`,
     /// `UserPromptSubmit`, `Interrupt`, `Stop`). For `UserPromptSubmit`, a non-zero exit
     /// denies submission; for notification-only events, failures are returned as notes.
-    #[allow(dead_code)]
     pub fn run_lifecycle_event(
         &self,
         workspace: &Path,
