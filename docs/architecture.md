@@ -99,31 +99,30 @@ is rule 1 — an *unguarded* import of an already-private subpackage is not a
 degradation but a crash in every public checkout, on a path that works on a
 developer machine with the private repository checked out beside it.
 
-## Dual-Engine SSOT Boundary (`rust/cli` vs `go/runtime`)
+## Runtime Language Boundary (`aria-rs` Rust vs Python)
 
-To prevent behavioral drift between the native Rust CLI (`rust/cli/src/engine/`)
-and the Go runtime (`go/runtime/`):
+Consistent with production terminal coding agents (such as Codex CLI and Grok Build),
+**end-user runtime execution is Rust-only** and **Python stays outside the shipping CLI**:
 
-- **Rust (`aria`)** is the single source of truth for:
-  - Terminal UI (`rust/cli/src/chat/`), workspace `doctor` diagnostics,
-    `mcp-serve` (including `verify_proof`, `save_context_handoff`, `get_clean_handoff`),
-    `aria proxy` (OpenAI + Anthropic context-hygiene gateway),
-    `aria index` (`imports`, `symbols`, `changes`, `find-symbol` — which
-    `go/runtime/code_intel.go` delegates to when `aria` is available),
-    workspace git read-only tools (`git_status`, `git_diff`, `git_log` — which `go/runtime/git_tools.go`
-    delegates to when `aria` is available),
-    workspace `glob` (`go/runtime/search.go` delegates to `aria tool glob`
-    when available), workspace `search_code`, `list_files`, and `read_file` (`go/runtime/search.go`
-    and `go/runtime/files.go` delegate to `aria tool search_code|list_files|read_file`
-    when available), and the
-    built-in `/eval` coding regression harness (`rust/cli/src/engine/eval.rs`).
-- **Go (`aria-runtime`)** is the single source of truth for:
-  - Server/daemon JSONL streaming, Google GenAI / Vertex provider adapters,
-    multi-channel bot/gateway hosting, and domain quantitative/logistics tool execution.
-- **Shared Cross-Language Contracts (`tests/fixtures/*.json`)**:
-  - Behaviors implemented on both sides—such as stale tool-result eviction in
-    `rust/cli/src/engine/compact.rs` and `go/runtime/auto_compact.go`, or
-    Black-Scholes pricing/Greeks in `rust/quant/src/black_scholes.rs` and
-    `go/runtime/quant/options.go`—must pass the same shared fixture contracts
-    (`tests/fixtures/stale_eviction_contract.json`, `tests/fixtures/quant_bs_contract.json`)
-    in both `cargo test` and `go test`.
+- **Rust (`aria-rs/`) — Single Source of Truth for Runtime & Distribution**:
+  - Standalone CLI and Terminal UI (`aria-rs/cli/src/chat/`), headless JSONL streaming
+    (`aria stream --format=jsonl`), and workspace `doctor` diagnostics.
+  - Agent loop (`aria-rs/cli/src/engine/agent/`), tool execution (`tools.rs`, `web_tools.rs`),
+    `edit_file` closest-line hints, structured multi-language failure diagnostics and targeted
+    verification planning (`auto_verify.rs`), and local constraint persistence (`feedback.rs`).
+  - Hard security boundaries: OS sandboxing (`sandbox.rs` Seatbelt/Bubblewrap with fail-closed
+    defaults and protected `.aria/` configs), loopback domain-allowlist proxy (`sandbox_proxy.rs`),
+    subprocess secret stripping, unified `redact_secrets` (`redact.rs`), and `mcp-serve`
+    loopback/Origin guards (`mcp_serve.rs`).
+  - Verifiable delivery: cross-repo `Proof of Work` verification (`proof.rs` for
+    `ExecutionProof`, `doc_proof`, and `desktop_proof`), execution journal HTML trace export
+    (`journal.rs`), and workspace checkpoint/rewind.
+- **Python (`src/aria_code/evals/`, sibling repos) — Evals, Training & Vertical Services**:
+  - Verifiable evaluation suites (`src/aria_code/evals/`, including `--runtime rust` adapter).
+  - Private holdout suites and single-factor harness ablation (`artheras/aria-evals-holdout`).
+  - Future Aria primary model training, data pipelines, and isolated MCP vertical services
+    (e.g. `arthera-doc-studio`), decoupled via MCP / JSONL and verified through shared
+    SHA-256 `Proof of Work` receipts.
+- **Boundary Rule**:
+  - Do not add new execution-loop features to the legacy Python `aria_cli.py`.
+  - Keep all private/holdout eval suites and raw traces outside this public repository.
