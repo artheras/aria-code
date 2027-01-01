@@ -8,9 +8,9 @@ mod labels;
 mod mark;
 mod markdown;
 mod model_routing;
-mod native_routes;
 mod phase;
 mod robot;
+mod routes;
 mod theme;
 mod transport;
 mod ui;
@@ -36,9 +36,9 @@ use model_routing::{
 };
 #[cfg(test)]
 use model_routing::{model_check_note, split_model_selection, validate_native_model_provider};
-use native_routes::try_dispatch_native_turn;
+use routes::try_dispatch_native_turn;
 #[cfg(test)]
-use native_routes::{classify_native_route, NativeRoute};
+use routes::{classify_native_route, NativeRoute};
 
 pub(super) type PendingApprovals =
     Arc<std::sync::Mutex<std::collections::HashMap<String, mpsc::Sender<i64>>>>;
@@ -1941,18 +1941,18 @@ mod tests {
         );
         assert_eq!(
             classify_native_route(&app, &json!({"type": "turn.submit", "text": "/rewind"})),
-            Some(NativeRoute::Rewind(native_routes::RewindTarget::Steps(1)))
+            Some(NativeRoute::Rewind(routes::RewindTarget::Steps(1)))
         );
         assert_eq!(
             classify_native_route(&app, &json!({"type": "turn.submit", "text": "/rewind 3"})),
-            Some(NativeRoute::Rewind(native_routes::RewindTarget::Steps(3)))
+            Some(NativeRoute::Rewind(routes::RewindTarget::Steps(3)))
         );
         assert_eq!(
             classify_native_route(
                 &app,
                 &json!({"type": "turn.submit", "text": "/rewind turn"})
             ),
-            Some(NativeRoute::Rewind(native_routes::RewindTarget::Turn))
+            Some(NativeRoute::Rewind(routes::RewindTarget::Turn))
         );
         assert_eq!(
             classify_native_route(
