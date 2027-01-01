@@ -48,7 +48,7 @@ def test_native_dev_launcher_resolves_root_with_spaces_from_another_cwd(tmp_path
     script = tree / "scripts/dev/run_native.sh"
     script.parent.mkdir(parents=True)
     shutil.copy2(ROOT / "scripts/dev/run_native.sh", script)
-    native = tree / "aria-rs/target/debug/aria-native"
+    native = tree / "aria-rs/target/debug/aria"
     native.parent.mkdir(parents=True)
     tools = tmp_path / "tools"
     tools.mkdir()

@@ -154,22 +154,22 @@ pub fn inline_unified_diff(
         new_len
     ));
     for line in &before_lines[ctx_start..start] {
-        out.push_str(" ");
+        out.push(' ');
         out.push_str(&cap_text(line, PREVIEW_CHAR_LIMIT));
         out.push('\n');
     }
     for line in &before_lines[start..old_end] {
-        out.push_str("-");
+        out.push('-');
         out.push_str(&cap_text(line, PREVIEW_CHAR_LIMIT));
         out.push('\n');
     }
     for line in &after_lines[start..new_end] {
-        out.push_str("+");
+        out.push('+');
         out.push_str(&cap_text(line, PREVIEW_CHAR_LIMIT));
         out.push('\n');
     }
     for line in &before_lines[old_end..old_ctx_end] {
-        out.push_str(" ");
+        out.push(' ');
         out.push_str(&cap_text(line, PREVIEW_CHAR_LIMIT));
         out.push('\n');
     }

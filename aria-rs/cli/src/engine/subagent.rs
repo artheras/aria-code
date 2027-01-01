@@ -801,6 +801,7 @@ mod tests {
         assert!(wt_path.exists());
         assert!(wt_path
             .to_string_lossy()
+            .replace('\\', "/")
             .contains(".aria/worktrees/aria-subagent-"));
 
         let wt_name = wt_path.file_name().unwrap().to_string_lossy().into_owned();
