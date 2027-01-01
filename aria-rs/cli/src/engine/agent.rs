@@ -149,6 +149,10 @@ fn build_system_prompt_for_turn(workspace: &Path, user_prompt: &str) -> String {
         prompt.push_str("\n\n[Domain Guardrails]");
         prompt.push_str(&guardrails);
     }
+    if let Some(constraints) = super::feedback::format_constraints_prompt(workspace, 12) {
+        prompt.push_str("\n\n");
+        prompt.push_str(&constraints);
+    }
     prompt
 }
 

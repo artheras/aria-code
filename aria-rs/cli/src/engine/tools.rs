@@ -862,11 +862,16 @@ pub fn edit_file(
     };
     save_checkpoint(workspace, &path, rel);
     fs::write(&path, &updated).map_err(|e| format!("Write failed: {e}"))?;
-    Ok(json!({
+    let mut result = json!({
         "message": format!("Updated {rel}"),
         "replacements": count,
         "diff": change_preview(&content, &updated),
-    }))
+    });
+    let suggested = super::auto_verify::plan_targeted_verification(&[rel]);
+    if !suggested.is_empty() {
+        result["suggested_verify"] = json!(suggested);
+    }
+    Ok(result)
 }
 
 /// Apply several unique replacements to one file, or leave the file unchanged.
@@ -1064,11 +1069,39 @@ pub fn run_command(workspace: &Path, cmd: &str, allow_write: bool) -> Result<Val
         let s = truncate_utf8(bytes, 16_384);
         super::redact::redact_secrets(&s)
     };
-    Ok(json!({
-        "exit_code": output.status.code().unwrap_or(-1),
-        "stdout": cap(&output.stdout),
-        "stderr": cap(&output.stderr),
-    }))
+    let exit_code = output.status.code().unwrap_or(-1);
+    let stdout = cap(&output.stdout);
+    let stderr = cap(&output.stderr);
+    let mut result = json!({
+        "exit_code": exit_code,
+        "stdout": stdout,
+        "stderr": stderr,
+    });
+    if exit_code != 0 {
+        let combined = if stderr.is_empty() {
+            stdout.clone()
+        } else if stdout.is_empty() {
+            stderr.clone()
+        } else {
+            format!("{stdout}\n{stderr}")
+        };
+        let diags: Vec<Value> = super::auto_verify::parse_failure_diagnostics(&combined)
+            .into_iter()
+            .take(10)
+            .map(|d| {
+                json!({
+                    "file": d.file,
+                    "line": d.line,
+                    "code": d.code,
+                    "message": d.message,
+                })
+            })
+            .collect();
+        if !diags.is_empty() {
+            result["diagnostics"] = Value::Array(diags);
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn truncate_utf8(bytes: &[u8], limit: usize) -> String {
