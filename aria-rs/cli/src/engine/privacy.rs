@@ -218,13 +218,45 @@ pub fn handle_feedback_command(
     let vote = parts.next().unwrap_or("").to_ascii_lowercase();
     let comment = parts.next().unwrap_or("").trim();
 
+    if vote == "constraint" {
+        if comment.is_empty() {
+            return ("Usage: `/feedback constraint <rule>`".to_owned(), "ok");
+        }
+        return match super::feedback::record_feedback(workspace, "constraint", "", comment) {
+            Ok(entry) => (
+                format!(
+                    "Saved local constraint `{}` (active in future turns):\n- {}",
+                    entry.id, entry.constraint
+                ),
+                "ok",
+            ),
+            Err(e) => (format!("[feedback error: {e}]"), "failed"),
+        };
+    }
+    if vote == "list" {
+        let items = super::feedback::list_feedback(workspace, 20);
+        if items.is_empty() {
+            return (
+                "No local constraints recorded yet. Use `/feedback constraint <rule>`.".to_owned(),
+                "ok",
+            );
+        }
+        let body = items
+            .into_iter()
+            .filter(|e| !e.constraint.is_empty())
+            .map(|e| format!("- [{}] {}", e.kind, e.constraint))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return (format!("Active local constraints:\n{body}"), "ok");
+    }
+
     let rating = match vote.as_str() {
         "good" | "up" | "1" | "+" => "positive",
         "bad" | "down" | "0" | "-" => "negative",
         "note" => "note",
         _ => {
             return (
-                "Usage: `/feedback good|bad [comment]` or `/feedback note <comment>`".to_owned(),
+                "Usage: `/feedback good|bad [comment]`, `/feedback note <comment>`, `/feedback constraint <rule>`, or `/feedback list`".to_owned(),
                 "ok",
             );
         }
@@ -323,5 +355,22 @@ mod tests {
         let (_, del_st) = handle_privacy_command(dir.path(), "delete", false);
         assert_eq!(del_st, "ok");
         assert_eq!(count_feedback(dir.path()), 0);
+    }
+
+    #[test]
+    fn feedback_constraint_and_list_persist_to_feedback_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let (msg, st) = handle_feedback_command(
+            dir.path(),
+            "ollama/qwen",
+            &[],
+            "constraint Always run pytest",
+        );
+        assert_eq!(st, "ok");
+        assert!(msg.contains("Always run pytest"));
+
+        let (list_msg, list_st) = handle_feedback_command(dir.path(), "ollama/qwen", &[], "list");
+        assert_eq!(list_st, "ok");
+        assert!(list_msg.contains("Always run pytest"));
     }
 }
