@@ -28,6 +28,7 @@ pub mod eval;
 pub mod evidence_context;
 pub mod evidence_finance;
 pub mod evidence_provenance;
+pub mod feedback;
 pub mod hooks;
 pub mod journal;
 pub mod license;
