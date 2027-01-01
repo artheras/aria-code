@@ -1,4 +1,4 @@
-//! Arthera remote device relay worker client (`aria-native relay`).
+//! Arthera remote device relay worker client (`aria relay`).
 //!
 //! Migrated from `go/runtime/relay_client.go` directly into Rust so `go/runtime`
 //! stays frozen. Registers workstation heartbeats, polls queued tasks,

@@ -1,4 +1,4 @@
-//! Risk assessment for agent commands and tool calls (`aria-native risk`).
+//! Risk assessment for agent commands and tool calls (`aria risk`).
 
 use regex::Regex;
 use serde_json::{json, Value};

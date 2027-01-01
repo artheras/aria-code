@@ -1,4 +1,4 @@
-//! Verification command planner for `aria-native verify-plan`.
+//! Verification command planner for `aria verify-plan`.
 
 use regex::Regex;
 use serde_json::{json, Value};

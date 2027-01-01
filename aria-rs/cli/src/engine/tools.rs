@@ -999,12 +999,8 @@ pub fn run_command(workspace: &Path, cmd: &str, allow_write: bool) -> Result<Val
     let output = shell.output().map_err(|e| format!("Spawn failed: {e}"))?;
 
     let cap = |bytes: &[u8]| -> String {
-        let s = String::from_utf8_lossy(bytes);
-        if s.len() > 16_384 {
-            format!("{}…\n[truncated]", &s[..16_384])
-        } else {
-            s.into_owned()
-        }
+        let s = truncate_utf8(bytes, 16_384);
+        super::redact::redact_secrets(&s)
     };
     Ok(json!({
         "exit_code": output.status.code().unwrap_or(-1),

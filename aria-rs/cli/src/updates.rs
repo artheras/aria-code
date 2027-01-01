@@ -100,7 +100,7 @@ fn fetch_using(agent: &ureq::Agent, url: &str) -> Result<Value, String> {
     let mut response = agent
         .get(url)
         .header("Accept", "application/json")
-        .header("User-Agent", "aria-native-update-check")
+        .header("User-Agent", "aria-code-update-check")
         .call()
         .map_err(|e| match e {
             ureq::Error::StatusCode(code) => {

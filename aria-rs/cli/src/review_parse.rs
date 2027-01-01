@@ -1,4 +1,4 @@
-//! Diff slicing and structured review-JSON parsing for `aria-native review-parse`.
+//! Diff slicing and structured review-JSON parsing for `aria review-parse`.
 
 use regex::Regex;
 use serde_json::{json, Value};

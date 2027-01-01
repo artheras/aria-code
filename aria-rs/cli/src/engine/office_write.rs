@@ -1,7 +1,7 @@
 //! Zero-dependency OOXML generator (`export_xlsx`, `export_docx`, `export_pptx`),
 //! migrated from Go `xlsx_write.go` & `office_deliverables.go`.
 //!
-//! Uses `flate2::write::DeflateEncoder` + `flate2::Crc` (already in `aria-native`)
+//! Uses `flate2::write::DeflateEncoder` + `flate2::Crc` (already in `aria`)
 //! to emit valid standard ZIP/OOXML archives without adding external crates.
 
 use flate2::{write::DeflateEncoder, Compression, Crc};

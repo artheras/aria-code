@@ -1,4 +1,4 @@
-//! Review gate parsing, formatting, and prompt construction for `aria-native review-gate`.
+//! Review gate parsing, formatting, and prompt construction for `aria review-gate`.
 
 use regex::Regex;
 use serde_json::{json, Value};

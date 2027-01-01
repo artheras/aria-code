@@ -1,4 +1,4 @@
-//! Headless `stream --format=jsonl --prompt=...` runner for `aria-native`.
+//! Headless `stream --format=jsonl --prompt=...` runner for `aria`.
 //!
 //! Aligns with `aria-runtime stream` flags and `protocol: 1` JSONL events
 //! while executing directly on `engine::agent` (cloud or local Ollama).

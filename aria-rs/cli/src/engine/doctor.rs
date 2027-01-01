@@ -618,11 +618,16 @@ pub fn run_doctor(workspace: &Path, check_network: bool) -> DoctorReport {
         } else {
             format!(", allow_domains={}", allow_domains.len())
         };
+        let secret_strip = if crate::engine::sandbox::inherit_secrets_from_env() {
+            "off"
+        } else {
+            "on"
+        };
         checks.push(DoctorCheck {
             name: "sandbox".into(),
             status,
             detail: format!(
-                "mode={}, network={}, backend={}{domain_note}",
+                "mode={}, network={}, backend={}{domain_note}, secret_strip={secret_strip}, redact=on",
                 mode.as_str(),
                 network.as_str(),
                 backend.as_str()

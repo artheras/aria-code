@@ -1,4 +1,4 @@
-//! Model filtering, natural version sorting, and preset suggestions for `aria-native model-select`.
+//! Model filtering, natural version sorting, and preset suggestions for `aria model-select`.
 
 use regex::Regex;
 use serde_json::{json, Value};

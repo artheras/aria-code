@@ -1,4 +1,4 @@
-//! Multi-language code diagnostics runner and parser for `aria-native diagnostics`.
+//! Multi-language code diagnostics runner and parser for `aria diagnostics`.
 
 use regex::Regex;
 use serde_json::{json, Value};
