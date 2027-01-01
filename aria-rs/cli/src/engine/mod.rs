@@ -83,6 +83,7 @@ pub mod tabular_tool;
 pub mod tool_policy;
 pub mod tool_schemas;
 pub mod tools;
+pub mod tournament;
 pub mod training_compare;
 pub mod trajectory;
 pub mod trust;
