@@ -460,7 +460,98 @@ fn render_proof_html(proof: &ExecutionProof) -> String {
     )
 }
 
-/// Verify an existing `ExecutionProof` JSON file against its canonical hash and workspace files.
+fn write_canonical_json(value: &Value, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => {
+            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned()))
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (idx, k) in keys.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_owned()));
+                out.push(':');
+                write_canonical_json(&map[*k], out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn verify_cross_repo_receipt(
+    proof_path: &Path,
+    val: &Value,
+    kind: &str,
+) -> ProofVerificationReport {
+    let mut unsigned = val.clone();
+    if let Some(obj) = unsigned.as_object_mut() {
+        obj.remove("receipt_sha256");
+    }
+    let mut canonical = String::new();
+    write_canonical_json(&unsigned, &mut canonical);
+    let computed_hash = sha256_hex(canonical.as_bytes());
+    let recorded_hash = val["receipt_sha256"].as_str().unwrap_or("");
+    let proof_hash_ok = !recorded_hash.is_empty() && recorded_hash == computed_hash;
+
+    let mut mismatches = Vec::new();
+    if !proof_hash_ok {
+        mismatches.push(format!(
+            "receipt_sha256 mismatch: recorded {recorded_hash}, computed {computed_hash}"
+        ));
+    }
+
+    let mut checked_files = 0usize;
+    if kind == "doc_proof" {
+        if let (Some(out_path), Some(expected_sha)) = (
+            val["output"]["path"].as_str(),
+            val["output"]["sha256"].as_str(),
+        ) {
+            checked_files += 1;
+            match fs::read(out_path) {
+                Ok(bytes) => {
+                    let actual_sha = sha256_hex(&bytes);
+                    if actual_sha != expected_sha {
+                        mismatches.push(format!(
+                            "output {out_path} sha256 mismatch: expected {expected_sha}, got {actual_sha}"
+                        ));
+                    }
+                }
+                Err(_) => mismatches.push(format!("output file missing: {out_path}")),
+            }
+        } else {
+            mismatches.push("doc_proof missing output.path or output.sha256".into());
+        }
+    } else if kind == "desktop_proof" && val["lease_released"].as_bool() != Some(true) {
+        mismatches.push("desktop lease not released".into());
+    }
+
+    ProofVerificationReport {
+        valid: proof_hash_ok && mismatches.is_empty(),
+        proof_path: proof_path.display().to_string(),
+        proof_hash_ok,
+        checked_files,
+        mismatches,
+    }
+}
+
+/// Verify an existing `ExecutionProof`, `doc_proof`, or `desktop_proof` JSON file.
 pub fn verify_proof_file(
     workspace: &Path,
     proof_path: &Path,
@@ -469,6 +560,9 @@ pub fn verify_proof_file(
         .map_err(|e| format!("Reading proof {}: {e}", proof_path.display()))?;
     let val: Value = serde_json::from_str(&raw)
         .map_err(|e| format!("Parsing proof {}: {e}", proof_path.display()))?;
+    if let Some(kind @ ("doc_proof" | "desktop_proof")) = val.get("kind").and_then(Value::as_str) {
+        return Ok(verify_cross_repo_receipt(proof_path, &val, kind));
+    }
     let proof = ExecutionProof::from_json_value(&val)?;
 
     let expected_hash = compute_canonical_proof_hash(&proof)?;
@@ -743,5 +837,56 @@ mod tests {
         assert!(md_min.contains("### Files Changed (0)\n- (none)\n"));
         assert!(md_min.contains("### Commands Run (0)\n- (none)\n"));
         assert!(!md_min.contains("### Deliverables"));
+    }
+
+    #[test]
+    fn verifies_doc_proof_and_desktop_proof_receipts() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path();
+
+        let out_file = ws.join("out.docx");
+        fs::write(&out_file, b"doc-bytes").unwrap();
+        let out_sha = sha256_hex(b"doc-bytes");
+        let mut doc_receipt = json!({
+            "schema_version": 1,
+            "kind": "doc_proof",
+            "operation": "docx_replace_text",
+            "output": { "path": out_file.to_string_lossy(), "bytes": 9, "sha256": out_sha }
+        });
+        let mut canon = String::new();
+        write_canonical_json(&doc_receipt, &mut canon);
+        doc_receipt["receipt_sha256"] = json!(sha256_hex(canon.as_bytes()));
+        let doc_path = ws.join("doc_proof.json");
+        fs::write(&doc_path, serde_json::to_vec(&doc_receipt).unwrap()).unwrap();
+
+        let ok_doc = verify_proof_file(ws, &doc_path).unwrap();
+        assert!(ok_doc.valid);
+        assert!(ok_doc.proof_hash_ok);
+        assert_eq!(ok_doc.checked_files, 1);
+
+        fs::write(&out_file, b"tampered").unwrap();
+        let bad_doc = verify_proof_file(ws, &doc_path).unwrap();
+        assert!(!bad_doc.valid);
+        assert!(bad_doc.proof_hash_ok);
+
+        let mut desk_receipt = json!({
+            "schema_version": 1,
+            "kind": "desktop_proof",
+            "operation": "click",
+            "lease_released": false
+        });
+        let mut dcanon = String::new();
+        write_canonical_json(&desk_receipt, &mut dcanon);
+        desk_receipt["receipt_sha256"] = json!(sha256_hex(dcanon.as_bytes()));
+        let desk_path = ws.join("desktop_proof.json");
+        fs::write(&desk_path, serde_json::to_vec(&desk_receipt).unwrap()).unwrap();
+
+        let bad_lease = verify_proof_file(ws, &desk_path).unwrap();
+        assert!(!bad_lease.valid);
+        assert!(bad_lease.proof_hash_ok);
+        assert!(bad_lease
+            .mismatches
+            .iter()
+            .any(|m| m.contains("lease not released")));
     }
 }
