@@ -148,3 +148,11 @@ regexes = [
     '''sk-1234567890abcdef''',
     '''my-secret-token''',
 ]
+
+[[allowlists]]
+description = "Synthetic secret-redaction test fixture in Rust redact unit tests (commit d55fcc08)."
+condition = "AND"
+paths = ['''(^|/)aria-rs/cli/src/engine/redact\.rs$''']
+regexes = [
+    '''sk-proj-1234567890abcdefghij12345''',
+]
