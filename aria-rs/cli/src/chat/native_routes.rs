@@ -71,6 +71,8 @@ pub(super) enum NativeRoute {
     Feedback(String),
     Ecosystem(String),
     Eval(String),
+    Proof(String),
+    Brief(String),
     Undo,
     Verify(Option<String>),
     WriteMode(Option<bool>),
@@ -338,6 +340,14 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
     if text == "/eval" || text.starts_with("/eval ") {
         let arg = text.strip_prefix("/eval").unwrap_or("").trim().to_owned();
         return Some(NativeRoute::Eval(arg));
+    }
+    if text == "/proof" || text.starts_with("/proof ") {
+        let arg = text.strip_prefix("/proof").unwrap_or("").trim().to_owned();
+        return Some(NativeRoute::Proof(arg));
+    }
+    if text == "/brief" || text.starts_with("/brief ") {
+        let arg = text.strip_prefix("/brief").unwrap_or("").trim().to_owned();
+        return Some(NativeRoute::Brief(arg));
     }
     if text == "/undo" && is_ollama {
         return Some(NativeRoute::Undo);
@@ -2292,6 +2302,73 @@ pub(super) fn try_dispatch_native_turn(
                 let ws_path = std::path::PathBuf::from(&workspace);
                 let (text, status) =
                     crate::engine::eval::handle_eval_command(&ws_path, &arg, allow_write, zh);
+                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
+            }
+            NativeRoute::Proof(arg) => {
+                let ws_path = std::path::PathBuf::from(&workspace);
+                let target = if arg.is_empty() || arg == "latest" || arg == "--latest" {
+                    ws_path.join(".aria/proofs/latest.json")
+                } else {
+                    let p = std::path::PathBuf::from(&arg);
+                    if p.is_absolute() {
+                        p
+                    } else {
+                        ws_path.join(p)
+                    }
+                };
+                let (text, status) =
+                    match crate::engine::proof::verify_proof_file(&ws_path, &target) {
+                        Ok(report) => {
+                            let raw = std::fs::read_to_string(&target).unwrap_or_default();
+                            let val: Value =
+                                serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+                            let md = crate::engine::proof::render_proof_markdown_from_value(
+                                &val,
+                                Some(&report),
+                            );
+                            let st = if report.valid { "ok" } else { "failed" };
+                            (md, st)
+                        }
+                        Err(e) => (format!("Proof verification unavailable: {e}"), "failed"),
+                    };
+                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
+            }
+            NativeRoute::Brief(arg) => {
+                let ws_path = std::path::PathBuf::from(&workspace);
+                let mut parts = arg.split_whitespace();
+                let (text, status) = match parts.next() {
+                    None | Some("list") => {
+                        let slugs = crate::engine::research_brief::list_research_briefs(&ws_path);
+                        if slugs.is_empty() {
+                            ("No research briefs saved yet. Use `research_brief` tool (action=save) to create one.".to_owned(), "ok")
+                        } else {
+                            let body = slugs
+                                .into_iter()
+                                .map(|s| format!("- `{s}`"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            (format!("Saved research briefs:\n{body}\n\nUse `/brief show <slug>` to load."), "ok")
+                        }
+                    }
+                    Some("show") | Some("load") => match parts.next() {
+                        Some(slug) => {
+                            match crate::engine::research_brief::load_research_brief(&ws_path, slug)
+                            {
+                                Ok(md) => (md, "ok"),
+                                Err(e) => (format!("Failed to load brief `{slug}`: {e}"), "failed"),
+                            }
+                        }
+                        None => ("Usage: /brief [list | show <slug>]".to_owned(), "failed"),
+                    },
+                    Some(slug) => {
+                        match crate::engine::research_brief::load_research_brief(&ws_path, slug) {
+                            Ok(md) => (md, "ok"),
+                            Err(e) => (format!("Failed to load brief `{slug}`: {e}"), "failed"),
+                        }
+                    }
+                };
                 let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
                 let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
             }
