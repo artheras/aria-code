@@ -288,6 +288,7 @@ impl AllowlistProxy {
             while !stop_bg.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         let rules_cl = Arc::clone(&rules);
                         thread::spawn(move || handle_client(stream, rules_cl));
                     }
@@ -362,6 +363,7 @@ mod tests {
         client
             .write_all(b"CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n")
             .unwrap();
+        let _ = client.shutdown(std::net::Shutdown::Write);
         let mut resp = String::new();
         client.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 403 Forbidden"));

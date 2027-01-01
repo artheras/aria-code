@@ -715,6 +715,68 @@ fn line_spans(text: &str) -> Vec<(usize, usize, &str)> {
     spans
 }
 
+fn closest_match_hint(content: &str, old_text: &str, rel: &str) -> String {
+    let needle_trimmed: Vec<&str> = old_text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if needle_trimmed.is_empty() {
+        return "Target text not found in file".into();
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    let mut best_score = 0usize;
+    let mut best_idx = 0usize;
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t == needle_trimmed[0] {
+            let mut score = 1usize;
+            for (offset, n) in needle_trimmed.iter().enumerate().skip(1) {
+                if lines
+                    .get(idx + offset)
+                    .is_some_and(|cand| cand.trim() == *n)
+                {
+                    score += 1;
+                }
+            }
+            if score > best_score {
+                best_score = score;
+                best_idx = idx;
+            }
+        }
+    }
+    let mut notes = Vec::new();
+    if content.contains("\r\n") != old_text.contains("\r\n") {
+        notes.push("line endings differ (CRLF vs LF)");
+    }
+    if best_score > 0 {
+        let start = best_idx.saturating_sub(1);
+        let end = (best_idx + needle_trimmed.len() + 1).min(lines.len());
+        let snippet: String = lines[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| format!("{}: {l}", start + i + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let suffix = if notes.is_empty() {
+            "indentation or whitespace may differ".to_owned()
+        } else {
+            notes.join("; ")
+        };
+        return format!(
+            "Target text not found in {rel} ({suffix}). Closest lines {start_one}..={end}:\n{snippet}",
+            start_one = start + 1
+        );
+    }
+    if !notes.is_empty() {
+        return format!("Target text not found in {rel} ({})", notes.join("; "));
+    }
+    "Target text not found in file".into()
+}
+
 /// Replace `old_text` in `content` using exact matching first, and if zero exact
 /// matches exist, fall back to a unique line-by-line `trim_end()` match.
 fn replace_unique_or_trimmed_lines(
@@ -741,7 +803,7 @@ fn replace_unique_or_trimmed_lines(
     }
     let spans = line_spans(content);
     if spans.len() < needle_lines.len() {
-        return Err("Target text not found in file".into());
+        return Err(closest_match_hint(content, old_text, rel));
     }
     let mut hit_ranges = Vec::new();
     for i in 0..=(spans.len() - needle_lines.len()) {
@@ -755,7 +817,7 @@ fn replace_unique_or_trimmed_lines(
         }
     }
     match hit_ranges.len() {
-        0 => Err("Target text not found in file".into()),
+        0 => Err(closest_match_hint(content, old_text, rel)),
         1 => {
             let (start, end) = hit_ranges[0];
             let mut out = String::with_capacity(content.len() + new_text.len());

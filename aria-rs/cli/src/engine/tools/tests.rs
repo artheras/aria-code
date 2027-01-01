@@ -958,3 +958,18 @@ fn has_verifier_detects_polyglot_manifests() {
         assert!(has_verifier(dir.path()), "expected verifier for {manifest}");
     }
 }
+
+#[test]
+fn closest_match_hint_surfaces_line_window_and_indentation_note() {
+    let content = "fn main() {\n    let x = 1;\n    let y = 2;\n}\n";
+    let miss = replace_unique_or_trimmed_lines(
+        content,
+        "  let x = 1;\n  let y = 3;",
+        "  let x = 2;",
+        "src/main.rs",
+    )
+    .unwrap_err();
+    assert!(miss.contains("Closest lines 1..=4"));
+    assert!(miss.contains("2:     let x = 1;"));
+    assert!(miss.contains("indentation or whitespace may differ"));
+}

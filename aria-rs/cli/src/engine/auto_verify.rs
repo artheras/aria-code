@@ -6,9 +6,135 @@
 //! down to the key failing lines (up to 40 lines / 3000 chars) for rapid
 //! self-repair.
 
+use regex::Regex;
+use std::sync::OnceLock;
+
 const MAX_DIAG_LINES: usize = 40;
 const FALLBACK_TAIL_LINES: usize = 25;
 const MAX_DIAG_CHARS: usize = 3000;
+
+/// Structured failure diagnostic parsed from compiler or test output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailureDiagnostic {
+    pub file: Option<String>,
+    pub line: Option<usize>,
+    pub code: Option<String>,
+    pub message: String,
+}
+
+fn rust_err_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^error(?:\[(E\d+)\])?:\s+(.+)$").unwrap())
+}
+
+fn rust_loc_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"-->\s+([^:\s]+):(\d+):(\d+)").unwrap())
+}
+
+fn ts_err_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^([^(\s]+)\((\d+),\d+\):\s+error\s+(TS\d+):\s+(.+)$").unwrap())
+}
+
+fn py_file_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"File\s+"([^"]+)",\s+line\s+(\d+)"#).unwrap())
+}
+
+fn go_loc_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^([^:\s]+\.go):(\d+)(?::\d+)?:\s+(.+)$").unwrap())
+}
+
+/// Extract structured failure locations from Rust, Python/pytest, TypeScript, and Go logs.
+pub fn parse_failure_diagnostics(output: &str) -> Vec<FailureDiagnostic> {
+    let normalized = output.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut out = Vec::new();
+
+    for (i, raw) in lines.iter().enumerate() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(cap) = rust_err_re().captures(trimmed) {
+            let code = cap.get(1).map(|m| m.as_str().to_owned());
+            let message = cap[2].to_owned();
+            let mut file = None;
+            let mut line = None;
+            if let Some(next) = lines.get(i + 1) {
+                if let Some(loc) = rust_loc_re().captures(next.trim()) {
+                    file = Some(loc[1].to_owned());
+                    line = loc[2].parse().ok();
+                }
+            }
+            out.push(FailureDiagnostic {
+                file,
+                line,
+                code,
+                message,
+            });
+            continue;
+        }
+        if let Some(cap) = ts_err_re().captures(trimmed) {
+            out.push(FailureDiagnostic {
+                file: Some(cap[1].to_owned()),
+                line: cap[2].parse().ok(),
+                code: Some(cap[3].to_owned()),
+                message: cap[4].to_owned(),
+            });
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("FAILED ") {
+            let target = rest.split_whitespace().next().unwrap_or(rest);
+            let file = target.split("::").next().map(str::to_owned);
+            out.push(FailureDiagnostic {
+                file,
+                line: None,
+                code: Some("PYTEST_FAIL".into()),
+                message: rest.to_owned(),
+            });
+            continue;
+        }
+        if let Some(cap) = py_file_re().captures(trimmed) {
+            let msg = lines
+                .iter()
+                .skip(i + 1)
+                .map(|l| l.trim())
+                .find(|l| !l.is_empty() && !l.starts_with("File "))
+                .unwrap_or(trimmed);
+            out.push(FailureDiagnostic {
+                file: Some(cap[1].to_owned()),
+                line: cap[2].parse().ok(),
+                code: None,
+                message: msg.to_owned(),
+            });
+            continue;
+        }
+        if let Some(cap) = go_loc_re().captures(trimmed) {
+            out.push(FailureDiagnostic {
+                file: Some(cap[1].to_owned()),
+                line: cap[2].parse().ok(),
+                code: None,
+                message: cap[3].to_owned(),
+            });
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("--- FAIL:") {
+            out.push(FailureDiagnostic {
+                file: None,
+                line: None,
+                code: Some("GO_FAIL".into()),
+                message: rest.trim().to_owned(),
+            });
+        }
+        if out.len() >= MAX_DIAG_LINES {
+            break;
+        }
+    }
+    out
+}
 
 /// Distills verbose test/compiler logs down to key failing lines and up to
 /// 2 trailing context lines per marker.
@@ -92,5 +218,42 @@ mod tests {
         let huge = format!("ERROR: {}", "x".repeat(4000));
         let capped = extract_failure_diagnostics(&huge);
         assert!(capped.ends_with("\n... [truncated]"));
+    }
+
+    #[test]
+    fn parse_failure_diagnostics_handles_rust_ts_python_and_go() {
+        let log = [
+            "error[E0308]: mismatched types",
+            "  --> src/main.rs:14:9",
+            "src/app.ts(22,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+            "FAILED tests/test_math.py::test_add - AssertionError",
+            "  File \"pkg/math.py\", line 8, in add",
+            "    return a - b",
+            "--- FAIL: TestSum (0.00s)",
+            "    sum_test.go:19: expected 3, got 1",
+        ]
+        .join("\n");
+
+        let parsed = parse_failure_diagnostics(&log);
+        assert!(parsed
+            .iter()
+            .any(|d| d.file.as_deref() == Some("src/main.rs")
+                && d.line == Some(14)
+                && d.code.as_deref() == Some("E0308")));
+        assert!(parsed
+            .iter()
+            .any(|d| d.file.as_deref() == Some("src/app.ts")
+                && d.line == Some(22)
+                && d.code.as_deref() == Some("TS2322")));
+        assert!(parsed
+            .iter()
+            .any(|d| d.file.as_deref() == Some("tests/test_math.py")
+                && d.code.as_deref() == Some("PYTEST_FAIL")));
+        assert!(parsed
+            .iter()
+            .any(|d| d.file.as_deref() == Some("pkg/math.py") && d.line == Some(8)));
+        assert!(parsed
+            .iter()
+            .any(|d| d.file.as_deref() == Some("sum_test.go") && d.line == Some(19)));
     }
 }
