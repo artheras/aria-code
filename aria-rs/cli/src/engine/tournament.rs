@@ -163,6 +163,39 @@ pub fn render_tournament_markdown(decision: &TournamentDecision) -> String {
     out
 }
 
+/// Export secret-redacted DPO preference pairs (`{prompt, chosen, rejected, reason, verified}`)
+/// for a verified tournament outcome. Returns an empty Vec if there is no passing winner.
+///
+/// Strictly local-only helper: never writes to disk or transmits anything automatically.
+pub fn export_preference_pairs(prompt: &str, decision: &TournamentDecision) -> Vec<Value> {
+    let Some(winner) = decision.winner.as_ref() else {
+        return Vec::new();
+    };
+    if !winner.security_ok || !winner.verify_passed {
+        return Vec::new();
+    }
+    let clean_prompt = super::redact::redact_secrets(prompt.trim());
+    let clean_chosen = super::redact::redact_secrets(winner.summary.trim());
+    let clean_reason = super::redact::redact_secrets(decision.reason.trim());
+    decision
+        .discarded
+        .iter()
+        .map(|loser| {
+            json!({
+                "schema_version": 1,
+                "kind": "preference_pair",
+                "prompt": clean_prompt,
+                "chosen": clean_chosen,
+                "chosen_id": winner.id,
+                "rejected": super::redact::redact_secrets(loser.summary.trim()),
+                "rejected_id": loser.id,
+                "reason": clean_reason,
+                "verified": true,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +251,36 @@ mod tests {
         assert!(decision.winner.is_none());
         assert_eq!(decision.discarded.len(), 2);
         assert!(decision.reason.contains("no candidate passed"));
+        assert!(export_preference_pairs("fix bug", &decision).is_empty());
+    }
+
+    #[test]
+    fn export_preference_pairs_redacts_secrets_and_tags_verified() {
+        let fake_key = format!("sk-proj-{}", "1234567890abcdefghij12345");
+        let mut winner = cand("win", true, true, 0, 2, 1, 120);
+        winner.summary = format!("fixed using key OPENAI_API_KEY={fake_key}");
+        let mut loser = cand("lose", true, false, 1, 8, 4, 240);
+        loser.summary = "broke unit test".into();
+
+        let decision = select_tournament_winner(&[loser, winner]);
+        let pairs = export_preference_pairs(&format!("prompt {fake_key}"), &decision);
+        assert_eq!(pairs.len(), 1);
+        let pair = &pairs[0];
+        assert_eq!(pair["kind"], "preference_pair");
+        assert_eq!(pair["verified"], true);
+        assert_eq!(pair["chosen_id"], "win");
+        assert_eq!(pair["rejected_id"], "lose");
+        assert!(!pair["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("sk-proj-1234567890"));
+        assert!(!pair["chosen"]
+            .as_str()
+            .unwrap()
+            .contains("sk-proj-1234567890"));
+        assert!(pair["chosen"]
+            .as_str()
+            .unwrap()
+            .contains("[REDACTED_API_KEY]"));
     }
 }
