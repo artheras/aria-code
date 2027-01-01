@@ -899,11 +899,16 @@ pub fn multi_edit(
     }
     save_checkpoint(workspace, &path, rel);
     fs::write(&path, &updated).map_err(|e| format!("Write failed: {e}"))?;
-    Ok(json!({
+    let mut result = json!({
         "message": format!("Applied {} edits to {rel}", edits.len()),
         "replacements": edits.len(),
         "diff": change_preview(&original, &updated),
-    }))
+    });
+    let suggested = super::auto_verify::plan_targeted_verification(&[rel]);
+    if !suggested.is_empty() {
+        result["suggested_verify"] = json!(suggested);
+    }
+    Ok(result)
 }
 
 /// True when the workspace has a runner `verify_workspace` knows how to start.

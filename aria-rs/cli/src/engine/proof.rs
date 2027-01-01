@@ -613,13 +613,87 @@ pub fn render_proof_markdown_from_value(
     val: &Value,
     report: Option<&ProofVerificationReport>,
 ) -> String {
-    let run_id = val["run_id"].as_str().unwrap_or("unknown");
     let status = match report {
         Some(r) if r.valid => "verified",
         Some(_) => "INVALID",
         None if val["verified"].as_bool() == Some(true) => "verified",
         None => "unverified",
     };
+    if let Some("doc_proof") = val.get("kind").and_then(Value::as_str) {
+        let op = val["operation"].as_str().unwrap_or("unknown");
+        let changed = val["changed"].as_bool().unwrap_or(false);
+        let sha = val["receipt_sha256"].as_str().unwrap_or("");
+        let mut out = format!(
+            "## Document Proof of Work (`{op}`)\n\n\
+- **Status**: `{status}`\n\
+- **Changed**: `{changed}`\n\
+- **Receipt SHA-256**: `{sha}`\n"
+        );
+        if let Some(r) = report {
+            out.push_str(&format!(
+                "- **Integrity Check**: `hash_ok={}`, `checked_files={}`, `mismatches={}`\n",
+                r.proof_hash_ok,
+                r.checked_files,
+                r.mismatches.len()
+            ));
+        }
+        if let Some(inp) = val.get("input").filter(|v| v.is_object()) {
+            out.push_str(&format!(
+                "\n- **Input**: `{}` ({} bytes, sha256 `{}`)\n",
+                inp["path"].as_str().unwrap_or("?"),
+                inp["bytes"].as_u64().unwrap_or(0),
+                inp["sha256"].as_str().unwrap_or("")
+            ));
+        }
+        out.push_str(&format!(
+            "- **Output**: `{}` ({} bytes, sha256 `{}`)\n",
+            val["output"]["path"].as_str().unwrap_or("?"),
+            val["output"]["bytes"].as_u64().unwrap_or(0),
+            val["output"]["sha256"].as_str().unwrap_or("")
+        ));
+        return out;
+    }
+    if let Some("desktop_proof") = val.get("kind").and_then(Value::as_str) {
+        let op = val["operation"].as_str().unwrap_or("unknown");
+        let broker = val["broker_id"].as_str().unwrap_or("unknown");
+        let lease = val["lease_id"].as_str().unwrap_or("unknown");
+        let released = val["lease_released"].as_bool().unwrap_or(false);
+        let sha = val["receipt_sha256"].as_str().unwrap_or("");
+        let mut out = format!(
+            "## Desktop Proof of Work (`{op}`)\n\n\
+- **Status**: `{status}`\n\
+- **Broker**: `{broker}`\n\
+- **Lease**: `{lease}` (`released={released}`)\n\
+- **Receipt SHA-256**: `{sha}`\n"
+        );
+        if let Some(r) = report {
+            out.push_str(&format!(
+                "- **Integrity Check**: `hash_ok={}`, `mismatches={}`\n",
+                r.proof_hash_ok,
+                r.mismatches.len()
+            ));
+        }
+        if let Some(steps) = val["steps"].as_array().filter(|s| !s.is_empty()) {
+            out.push_str(&format!("\n### Steps ({})\n", steps.len()));
+            for s in steps {
+                out.push_str(&format!("- `{}`\n", s.as_str().unwrap_or("?")));
+            }
+        }
+        if let Some(arts) = val["artifacts"].as_array().filter(|a| !a.is_empty()) {
+            out.push_str(&format!("\n### Artifacts ({})\n", arts.len()));
+            for a in arts {
+                out.push_str(&format!(
+                    "- `{}` ({} bytes, sha256 `{}`)\n",
+                    a["label"].as_str().unwrap_or("?"),
+                    a["bytes"].as_u64().unwrap_or(0),
+                    a["sha256"].as_str().unwrap_or("")
+                ));
+            }
+        }
+        return out;
+    }
+
+    let run_id = val["run_id"].as_str().unwrap_or("unknown");
     let provider = val["provider"].as_str().unwrap_or("unknown");
     let model = val["model"].as_str().unwrap_or("unknown");
     let workspace = val["workspace"].as_str().unwrap_or(".");
@@ -863,6 +937,9 @@ mod tests {
         assert!(ok_doc.valid);
         assert!(ok_doc.proof_hash_ok);
         assert_eq!(ok_doc.checked_files, 1);
+        let doc_md = render_proof_markdown_from_value(&doc_receipt, Some(&ok_doc));
+        assert!(doc_md.contains("## Document Proof of Work (`docx_replace_text`)"));
+        assert!(doc_md.contains("- **Status**: `verified`"));
 
         fs::write(&out_file, b"tampered").unwrap();
         let bad_doc = verify_proof_file(ws, &doc_path).unwrap();
@@ -888,5 +965,9 @@ mod tests {
             .mismatches
             .iter()
             .any(|m| m.contains("lease not released")));
+        let desk_md = render_proof_markdown_from_value(&desk_receipt, Some(&bad_lease));
+        assert!(desk_md.contains("## Desktop Proof of Work (`click`)"));
+        assert!(desk_md.contains("- **Status**: `INVALID`"));
+        assert!(desk_md.contains("released=false"));
     }
 }
