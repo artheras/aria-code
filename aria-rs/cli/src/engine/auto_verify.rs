@@ -136,6 +136,86 @@ pub fn parse_failure_diagnostics(output: &str) -> Vec<FailureDiagnostic> {
     out
 }
 
+/// Suggest minimal, fast per-file/per-package verification commands for a set of changed paths.
+/// Deduplicates suggestions and preserves discovery order.
+pub fn plan_targeted_verification(changed_files: &[&str]) -> Vec<String> {
+    let mut cmds: Vec<String> = Vec::new();
+    let mut push_unique = |cmd: String| {
+        if !cmds.contains(&cmd) {
+            cmds.push(cmd);
+        }
+    };
+
+    for raw in changed_files {
+        let p = raw.replace('\\', "/");
+        let p = p.trim_start_matches("./");
+        if p.is_empty() {
+            continue;
+        }
+        if p.ends_with(".py") {
+            if p.starts_with("tests/")
+                || p.rsplit('/').next().is_some_and(|f| f.starts_with("test_"))
+            {
+                push_unique(format!("pytest -q {p}"));
+            } else if let Some(stem) = p
+                .rsplit('/')
+                .next()
+                .and_then(|f| f.strip_suffix(".py"))
+                .filter(|s| *s != "__init__")
+            {
+                push_unique(format!("pytest -q -k {stem}"));
+            }
+        } else if p.ends_with(".rs") {
+            if let Some(rest) = p.strip_prefix("aria-rs/") {
+                if let Some((crate_dir, _)) = rest.split_once('/') {
+                    let pkg = match crate_dir {
+                        "cli" => "aria-cli",
+                        "core" => "aria-core",
+                        "protocol" => "aria-protocol",
+                        "session" => "aria-session",
+                        "graph" => "aria-graph",
+                        "quant" => "aria-quant",
+                        "physical" => "aria-physical",
+                        other => other,
+                    };
+                    if let Some(stem) = p
+                        .rsplit('/')
+                        .next()
+                        .and_then(|f| f.strip_suffix(".rs"))
+                        .filter(|s| *s != "mod" && *s != "lib" && *s != "main" && *s != "tests")
+                    {
+                        push_unique(format!("cargo test --locked -p {pkg} {stem}"));
+                    } else {
+                        push_unique(format!("cargo test --locked -p {pkg} --quiet"));
+                    }
+                }
+            } else if let Some(stem) = p
+                .rsplit('/')
+                .next()
+                .and_then(|f| f.strip_suffix(".rs"))
+                .filter(|s| *s != "mod" && *s != "lib" && *s != "main" && *s != "tests")
+            {
+                push_unique(format!("cargo test {stem}"));
+            } else {
+                push_unique("cargo test --quiet".to_owned());
+            }
+        } else if p.ends_with(".go") {
+            let pkg_dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or(".");
+            push_unique(format!("go test ./{pkg_dir}"));
+        } else if p.ends_with(".test.ts") || p.ends_with(".test.js") || p.ends_with(".test.mjs") {
+            if p.ends_with(".ts") {
+                let js = p.strip_prefix("src/").unwrap_or(p).trim_end_matches(".ts");
+                push_unique(format!("node --test dist/{js}.js"));
+            } else {
+                push_unique(format!("node --test {p}"));
+            }
+        } else if p.ends_with(".ts") || p.ends_with(".tsx") {
+            push_unique("npx tsc --noEmit".to_owned());
+        }
+    }
+    cmds
+}
+
 /// Distills verbose test/compiler logs down to key failing lines and up to
 /// 2 trailing context lines per marker.
 pub fn extract_failure_diagnostics(output: &str) -> String {
@@ -255,5 +335,27 @@ mod tests {
         assert!(parsed
             .iter()
             .any(|d| d.file.as_deref() == Some("sum_test.go") && d.line == Some(19)));
+    }
+
+    #[test]
+    fn plan_targeted_verification_maps_and_deduplicates_paths() {
+        let cmds = plan_targeted_verification(&[
+            "aria-rs/cli/src/engine/proof.rs",
+            "aria-rs/cli/src/engine/proof.rs",
+            "tests/test_evals_harness.py",
+            "src/pkg/widget.py",
+            "src/desktop-receipt.test.ts",
+            "internal/auth/token.go",
+        ]);
+        assert_eq!(
+            cmds,
+            vec![
+                "cargo test --locked -p aria-cli proof",
+                "pytest -q tests/test_evals_harness.py",
+                "pytest -q -k widget",
+                "node --test dist/desktop-receipt.test.js",
+                "go test ./internal/auth",
+            ]
+        );
     }
 }
