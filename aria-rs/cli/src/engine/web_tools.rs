@@ -279,13 +279,14 @@ pub(super) fn execute_web_fetch(args: &Value) -> Result<Value, String> {
     };
     let truncated = text.chars().count() > max_chars;
     let snippet: String = text.chars().take(max_chars).collect();
+    let redacted = super::redact::redact_secrets(&snippet);
     Ok(json!({
         "url": url,
         "status": status,
         "content_type": content_type,
         "truncated": truncated,
         "untrusted": true,
-        "content": wrap_untrusted_content(url, &snippet),
+        "content": wrap_untrusted_content(url, &redacted),
     }))
 }
 
