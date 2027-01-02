@@ -230,6 +230,8 @@ pub fn run_native_agent_with_history_streaming_steerable(
         system_prompt.push_str(&mcp_catalog);
     }
     let mut messages = build_agent_messages(system_prompt, history, prompt);
+    let images = super::super::references::load_image_attachments(workspace, prompt);
+    super::super::references::attach_images_ollama(&mut messages, &images);
     let is_home = is_home_workspace(workspace);
     let use_lite = super::super::turn_recovery::should_use_lite_tool_profile(model);
     let agent = super::super::ollama::http_agent(base_url, timeout);

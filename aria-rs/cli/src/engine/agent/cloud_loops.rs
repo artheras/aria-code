@@ -941,6 +941,8 @@ pub(super) fn run_cloud_agent_at_endpoint(
         system_prompt.push_str(&mcp_catalog);
     }
     let mut messages = build_agent_messages(system_prompt, history, prompt);
+    let images = super::super::references::load_image_attachments(workspace, prompt);
+    super::super::references::attach_images_openai(&mut messages, &images);
     let is_home = is_home_workspace(workspace);
 
     let mut text_tool_retries = 0usize;
