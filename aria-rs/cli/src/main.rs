@@ -640,6 +640,38 @@ fn run(options: Options) -> Result<i32, String> {
             }
             Ok(if report.valid { 0 } else { 1 })
         }
+        Mode::ProofBundle {
+            paths,
+            json,
+            markdown,
+        } => {
+            let bundle = engine::proof::verify_proof_bundle(&options.workspace, &paths);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&bundle)
+                        .map_err(|e| format!("Serializing proof bundle: {e}"))?
+                );
+            } else if markdown {
+                print!("{}", engine::proof::render_proof_bundle_markdown(&bundle));
+            } else {
+                println!(
+                    "Proof bundle: {} ({}/{})",
+                    if bundle["valid"].as_bool() == Some(true) {
+                        "VALID"
+                    } else {
+                        "INVALID"
+                    },
+                    bundle["passed"].as_u64().unwrap_or(0),
+                    bundle["total"].as_u64().unwrap_or(0),
+                );
+            }
+            Ok(if bundle["valid"].as_bool() == Some(true) {
+                0
+            } else {
+                1
+            })
+        }
         Mode::TournamentJudge {
             path,
             json,

@@ -772,6 +772,96 @@ pub fn render_proof_markdown(proof: &ExecutionProof) -> String {
     render_proof_markdown_from_value(&proof.to_json_value(), None)
 }
 
+/// Aggregate and verify multiple `ExecutionProof`, `doc_proof`, or `desktop_proof` files.
+pub fn verify_proof_bundle(workspace: &Path, paths: &[PathBuf]) -> Value {
+    let mut items = Vec::with_capacity(paths.len());
+    let mut passed = 0usize;
+    for path in paths {
+        let resolved = if path.is_absolute() {
+            path.clone()
+        } else {
+            workspace.join(path)
+        };
+        let kind = fs::read_to_string(&resolved)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| {
+                v.get("kind")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        v.get("run_id")
+                            .and_then(Value::as_str)
+                            .map(|_| "execution_proof".to_owned())
+                    })
+            })
+            .unwrap_or_else(|| "unknown".to_owned());
+        match verify_proof_file(workspace, &resolved) {
+            Ok(report) => {
+                if report.valid {
+                    passed += 1;
+                }
+                items.push(json!({
+                    "path": resolved.display().to_string(),
+                    "kind": kind,
+                    "valid": report.valid,
+                    "hash_ok": report.proof_hash_ok,
+                    "checked_files": report.checked_files,
+                    "mismatches": report.mismatches,
+                }));
+            }
+            Err(err) => {
+                items.push(json!({
+                    "path": resolved.display().to_string(),
+                    "kind": kind,
+                    "valid": false,
+                    "hash_ok": false,
+                    "checked_files": 0,
+                    "mismatches": [err],
+                }));
+            }
+        }
+    }
+    let total = items.len();
+    json!({
+        "schema_version": 1,
+        "kind": "proof_bundle",
+        "valid": total > 0 && passed == total,
+        "passed": passed,
+        "total": total,
+        "items": items,
+    })
+}
+
+/// Render a concise Markdown summary for a verified `proof_bundle` value.
+pub fn render_proof_bundle_markdown(bundle: &Value) -> String {
+    let valid = bundle["valid"].as_bool() == Some(true);
+    let passed = bundle["passed"].as_u64().unwrap_or(0);
+    let total = bundle["total"].as_u64().unwrap_or(0);
+    let status = if valid { "VERIFIED" } else { "INVALID" };
+    let mut out = format!(
+        "## Proof Bundle ({status} — {passed}/{total})\n\n\
+| Kind | Status | Checked Files | Path |\n\
+|---|---|---:|---|\n"
+    );
+    if let Some(items) = bundle["items"].as_array() {
+        for item in items {
+            let st = if item["valid"].as_bool() == Some(true) {
+                "PASS"
+            } else {
+                "FAIL"
+            };
+            out.push_str(&format!(
+                "| `{}` | `{st}` | {} | `{}` |\n",
+                item["kind"].as_str().unwrap_or("unknown"),
+                item["checked_files"].as_u64().unwrap_or(0),
+                item["path"].as_str().unwrap_or("?"),
+            ));
+        }
+    }
+    out
+}
+
 pub fn format_verification_report(report: &ProofVerificationReport) -> Value {
     json!({
         "valid": report.valid,
@@ -969,5 +1059,17 @@ mod tests {
         assert!(desk_md.contains("## Desktop Proof of Work (`click`)"));
         assert!(desk_md.contains("- **Status**: `INVALID`"));
         assert!(desk_md.contains("released=false"));
+
+        // Restore output file and verify bundle aggregation
+        fs::write(&out_file, b"doc-bytes").unwrap();
+        let bundle = verify_proof_bundle(ws, &[doc_path, desk_path]);
+        assert_eq!(bundle["kind"], "proof_bundle");
+        assert_eq!(bundle["total"], 2);
+        assert_eq!(bundle["passed"], 1);
+        assert_eq!(bundle["valid"], false);
+        let bmd = render_proof_bundle_markdown(&bundle);
+        assert!(bmd.contains("## Proof Bundle (INVALID — 1/2)"));
+        assert!(bmd.contains("| `doc_proof` | `PASS` |"));
+        assert!(bmd.contains("| `desktop_proof` | `FAIL` |"));
     }
 }

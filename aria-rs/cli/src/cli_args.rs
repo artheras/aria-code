@@ -236,6 +236,11 @@ pub(crate) enum Mode {
         json: bool,
         markdown: bool,
     },
+    ProofBundle {
+        paths: Vec<PathBuf>,
+        json: bool,
+        markdown: bool,
+    },
     TournamentJudge {
         path: PathBuf,
         json: bool,
@@ -853,28 +858,55 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Options, String> {
                 break Mode::Executions { id, trace, out };
             }
             Some("proof") => {
-                let usage = "Usage: proof verify [<PATH>|--latest] [--json|--markdown]";
+                let usage = "Usage: proof verify [<PATH>|--latest] [--json|--markdown] | proof bundle <PATH>... [--json|--markdown]";
                 let sub = args.next();
-                if sub.as_deref().and_then(|s| s.to_str()) != Some("verify") {
-                    return Err(usage.into());
-                }
-                let mut path: Option<PathBuf> = None;
-                let mut json = false;
-                let mut markdown = false;
-                for arg in args.by_ref() {
-                    match arg.to_str() {
-                        Some("--json") => json = true,
-                        Some("--markdown") | Some("--md") => markdown = true,
-                        Some("--latest") => path = None,
-                        Some(other) if !other.starts_with('-') => path = Some(PathBuf::from(other)),
-                        _ => return Err(usage.into()),
+                match sub.as_deref().and_then(|s| s.to_str()) {
+                    Some("verify") => {
+                        let mut path: Option<PathBuf> = None;
+                        let mut json = false;
+                        let mut markdown = false;
+                        for arg in args.by_ref() {
+                            match arg.to_str() {
+                                Some("--json") => json = true,
+                                Some("--markdown") | Some("--md") => markdown = true,
+                                Some("--latest") => path = None,
+                                Some(other) if !other.starts_with('-') => {
+                                    path = Some(PathBuf::from(other))
+                                }
+                                _ => return Err(usage.into()),
+                            }
+                        }
+                        break Mode::ProofVerify {
+                            path,
+                            json,
+                            markdown,
+                        };
                     }
+                    Some("bundle") => {
+                        let mut paths: Vec<PathBuf> = Vec::new();
+                        let mut json = false;
+                        let mut markdown = false;
+                        for arg in args.by_ref() {
+                            match arg.to_str() {
+                                Some("--json") => json = true,
+                                Some("--markdown") | Some("--md") => markdown = true,
+                                Some(other) if !other.starts_with('-') => {
+                                    paths.push(PathBuf::from(other))
+                                }
+                                _ => return Err(usage.into()),
+                            }
+                        }
+                        if paths.is_empty() {
+                            return Err(usage.into());
+                        }
+                        break Mode::ProofBundle {
+                            paths,
+                            json,
+                            markdown,
+                        };
+                    }
+                    _ => return Err(usage.into()),
                 }
-                break Mode::ProofVerify {
-                    path,
-                    json,
-                    markdown,
-                };
             }
             Some("tournament") => {
                 let usage =

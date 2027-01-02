@@ -216,6 +216,90 @@ pub fn plan_targeted_verification(changed_files: &[&str]) -> Vec<String> {
     cmds
 }
 
+/// Tracks consecutive identical failure signatures so a loop stops retrying blindly
+/// and emits a structured handoff card after `threshold` repeats.
+#[derive(Debug, Clone)]
+pub struct FailureStreakGuard {
+    last_signature: String,
+    streak: usize,
+    threshold: usize,
+}
+
+impl FailureStreakGuard {
+    pub fn new(threshold: usize) -> Self {
+        Self {
+            last_signature: String::new(),
+            streak: 0,
+            threshold: threshold.max(1),
+        }
+    }
+
+    /// Record a failure signature; returns `true` when the streak reaches `threshold`.
+    pub fn record_failure(&mut self, signature: &str) -> bool {
+        let sig = signature.trim();
+        if sig.is_empty() {
+            return false;
+        }
+        if sig == self.last_signature {
+            self.streak += 1;
+        } else {
+            self.last_signature = sig.to_owned();
+            self.streak = 1;
+        }
+        self.streak >= self.threshold
+    }
+
+    pub fn reset(&mut self) {
+        self.last_signature.clear();
+        self.streak = 0;
+    }
+
+    pub fn streak(&self) -> usize {
+        self.streak
+    }
+}
+
+/// Format a compact, actionable handoff card when repeated retries stop making progress.
+pub fn format_handoff_card(
+    signature: &str,
+    modified_files: &[&str],
+    diagnostics: &[FailureDiagnostic],
+) -> String {
+    let mut out = format!("### Stopped After Repeated Failure (`{signature}`)\n\n");
+    if modified_files.is_empty() {
+        out.push_str("- **Modified files**: `(none)`\n");
+    } else {
+        out.push_str(&format!(
+            "- **Modified files**: {}\n",
+            modified_files
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !diagnostics.is_empty() {
+        out.push_str("\n**Remaining diagnostics:**\n");
+        for d in diagnostics.iter().take(5) {
+            let loc = match (&d.file, d.line) {
+                (Some(f), Some(l)) => format!("{f}:{l}"),
+                (Some(f), None) => f.clone(),
+                _ => "?".to_owned(),
+            };
+            let code = d
+                .code
+                .as_deref()
+                .map(|c| format!("[{c}] "))
+                .unwrap_or_default();
+            out.push_str(&format!("- `{loc}` {code}{}\n", d.message));
+        }
+    }
+    out.push_str(
+        "\n**Next:** run `/diff` to review changes, `/rewind turn` to revert, or switch to a stronger model.",
+    );
+    out
+}
+
 /// Distills verbose test/compiler logs down to key failing lines and up to
 /// 2 trailing context lines per marker.
 pub fn extract_failure_diagnostics(output: &str) -> String {
@@ -357,5 +441,31 @@ mod tests {
                 "go test ./internal/auth",
             ]
         );
+    }
+
+    #[test]
+    fn failure_streak_guard_and_handoff_card_trigger_on_repeat() {
+        let mut guard = FailureStreakGuard::new(2);
+        assert!(!guard.record_failure("E0308:src/main.rs:14"));
+        assert_eq!(guard.streak(), 1);
+        assert!(guard.record_failure("E0308:src/main.rs:14"));
+        assert_eq!(guard.streak(), 2);
+
+        let card = format_handoff_card(
+            "E0308:src/main.rs:14",
+            &["src/main.rs"],
+            &[FailureDiagnostic {
+                file: Some("src/main.rs".into()),
+                line: Some(14),
+                code: Some("E0308".into()),
+                message: "mismatched types".into(),
+            }],
+        );
+        assert!(card.contains("Stopped After Repeated Failure"));
+        assert!(card.contains("`src/main.rs:14` [E0308] mismatched types"));
+        assert!(card.contains("/rewind turn"));
+
+        guard.reset();
+        assert_eq!(guard.streak(), 0);
     }
 }
