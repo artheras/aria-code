@@ -650,15 +650,21 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("ARIA.md"), "Primary ARIA instructions\n").unwrap();
         fs::write(
+            tmp.path().join("AGENTS.override.md"),
+            "Override AGENTS instructions\n",
+        )
+        .unwrap();
+        fs::write(
             tmp.path().join("AGENTS.md"),
             "Secondary AGENTS instructions\n",
         )
         .unwrap();
 
         let all = load_all_project_instructions(tmp.path());
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
         assert_eq!(all[0].0.file_name().unwrap(), "ARIA.md");
-        assert_eq!(all[1].0.file_name().unwrap(), "AGENTS.md");
+        assert_eq!(all[1].0.file_name().unwrap(), "AGENTS.override.md");
+        assert_eq!(all[2].0.file_name().unwrap(), "AGENTS.md");
 
         #[cfg(unix)]
         {
