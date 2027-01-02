@@ -1,11 +1,14 @@
 # @artheras/aria-code
 
-**Open-source terminal-first AI coding agent, MCP server, and context-hygiene proxy — built with Rust (`aria-native`) and Go (`aria-runtime`).**
+**Open-source (Apache-2.0) terminal coding agent.** The default loop asks before each file write and command, writes a per-turn receipt, runs local Ollama or LM Studio models, and can fail CI with `aria-code review --base main --fail-on P1`.
 
 - **Coding & CI Code Review**: Read, search, edit, test, and run prioritised P0–P3 code reviews (`aria-code review --base main --fail-on P1`).
-- **Context-Hygiene Proxy & Handoff**: Guard Claude Code, Cursor, Cline, and OpenAI/Anthropic clients against context rot via `aria-native proxy` and `aria-native handoff save|load`.
-- **MCP Server**: Expose workspace tools, verification proofs, and read-only SQL over stdio/HTTP with `aria-native mcp-serve`.
-- **Financial Analysis & 3PL Logistics**: Deterministic DCF/WACC/Monte Carlo VaR, native `.xlsx`/`.pptx`/`.docx` deliverables, and tenant-isolated 3PL logistics operations.
+- **Receipts**: Each active turn writes `.aria/receipts/<turn_id>.json`; check it with `aria receipt verify`.
+- **Context-Hygiene Proxy & Handoff**: Guard Claude Code, Cursor, Cline, and OpenAI/Anthropic clients against context rot via `aria proxy` and `aria handoff save|load`.
+- **MCP Server**: Expose workspace tools, verification proofs, and read-only SQL over stdio/HTTP with `aria mcp-serve`.
+- **Optional domain tools**: Finance, document export, and 3PL logistics workflows remain available after the coding loop.
+
+`aria` and `aria-code` launch the same CLI.
 
 ## Install
 
@@ -15,10 +18,10 @@ npm install -g @artheras/aria-code
 npx @artheras/aria-code --help
 ```
 
-Python users (note: pin `>=0.170.0` to avoid legacy 4.x):
+Python users: keep the `<4` upper bound so pip does not select the historical 4.x line, and prefer the current 0.172.0 release:
 
 ```bash
-pip install "aria-code>=0.170.0"
+pip install "aria-code>=0.172.0,<4"
 ```
 
 ## Links

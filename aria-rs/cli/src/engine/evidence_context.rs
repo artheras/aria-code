@@ -826,6 +826,37 @@ mod tests {
     }
 
     #[test]
+    fn non_finance_coding_turn_does_not_append_finance_warning() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("parser.rs"), b"fn main() {}\n").expect("write parser");
+        let mut ev = TurnEvidence::new(dir.path());
+        ev.record_changed_file("parser.rs");
+        ev.record_tool_result(
+            "edit_file",
+            true,
+            &json!({"path": "parser.rs", "content": "fn main() {}\n"}),
+        );
+        ev.record_tool_result(
+            "run_command",
+            true,
+            &json!({"command": "cargo test", "exit_code": 0}),
+        );
+
+        for answer in [
+            "Fixed UTF-8 decoding in parser.rs.",
+            "I updated parser.rs and kept the SHA-256 receipt check.",
+            "修改了 parser.rs，UTF-8 解码已修复。",
+        ] {
+            let annotated = ev.annotate_answer(answer);
+            assert_eq!(annotated, answer, "coding turn was annotated: {annotated}");
+            assert!(!annotated.contains(CLAIM_NOTE_HEADER_ZH));
+            assert!(!annotated.contains(CLAIM_NOTE_HEADER_EN));
+            assert!(!annotated.contains("不是这次金融工具返回的数字"));
+            assert!(!annotated.contains("was not returned by a finance tool"));
+        }
+    }
+
+    #[test]
     fn delivery_report_v1_matches_schema_contract() {
         let schema: Value = serde_json::from_str(include_str!(
             "../../../../contracts/delivery-report.v1.schema.json"

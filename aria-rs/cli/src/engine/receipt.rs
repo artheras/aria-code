@@ -562,4 +562,19 @@ mod tests {
         assert_eq!(failed["ok"], false);
         assert!(!failed["mismatches"].as_array().unwrap().is_empty());
     }
+
+    #[test]
+    fn documented_developer_trial_receipt_verifies() {
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("examples/developer-trial");
+        let verified = verify_receipt(&workspace, Some("turn-20270102-demo")).unwrap();
+        assert_eq!(verified["ok"], true, "{verified}");
+        assert_eq!(verified["turn_id"], "turn-20270102-demo");
+        let (_, doc) = load_receipt(&workspace, Some("turn-20270102-demo")).unwrap();
+        assert_eq!(doc["schema_version"], 1);
+        assert_eq!(doc["timestamp_ms"], 1798876800000u64);
+        assert_eq!(doc["files_changed"][0]["path"], "hello.py");
+        assert_eq!(doc["approval_policy"]["mode"], "ask");
+    }
 }

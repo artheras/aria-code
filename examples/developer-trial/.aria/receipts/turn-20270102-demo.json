@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "turn_id": "turn-20270102-demo",
+  "timestamp_ms": 1798876800000,
+  "workspace": "examples/developer-trial",
+  "approval_policy": {
+    "mode": "ask",
+    "source": "default"
+  },
+  "files_changed": [
+    {
+      "path": "hello.py",
+      "lines_added": 7,
+      "lines_removed": 0,
+      "approver": "user:allow-once",
+      "sha256": "0e3f6bae928466d581f0a8e7d6670bef745baa8ea6b4e251c506d2cd7d0a22dd"
+    }
+  ],
+  "commands_run": [
+    {
+      "command": "python3 hello.py",
+      "exit_code": 0,
+      "approver": "user:allow-once"
+    }
+  ],
+  "approvals": [
+    {
+      "tool": "write_file",
+      "target": "hello.py",
+      "decision": "allow-once",
+      "approver": "user:allow-once",
+      "risk": "write"
+    },
+    {
+      "tool": "run_command",
+      "target": "python3 hello.py",
+      "decision": "allow-once",
+      "approver": "user:allow-once",
+      "risk": "execute"
+    }
+  ],
+  "contract_refusals": [],
+  "blocked_calls": [],
+  "checks_run": [
+    {
+      "name": "python3 hello.py",
+      "passed": true,
+      "exit_code": 0
+    }
+  ],
+  "compacted": false,
+  "proof_path": null,
+  "proof_sha256": null
+}

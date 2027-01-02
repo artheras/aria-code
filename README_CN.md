@@ -7,8 +7,8 @@
 
 <h1 align="center">Aria Code</h1>
 
-<p align="center">写代码、做金融分析、管物流运营的开源终端 AI Agent、MCP Server 与上下文防污染网关。<br>
-数字算给你看，客户数据分开管，要花钱的动作由人来批。</p>
+<p align="center">开源（Apache-2.0）终端编程 Agent。<br>
+默认循环会在每次操作前征求批准，为每一轮写下可核验回执，可用本地模型且无需云订阅，并能在 CI 中拦截高严重级别审查问题。</p>
 
 <p align="center">简体中文 · <a href="README.md">English</a> · <a href="https://artheras.github.io/aria-code/">文档</a></p>
 
@@ -20,29 +20,24 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-64748b?style=flat-square" alt="Apache License 2.0"></a>
 </p>
 
-<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.171.0"</code></p>
+<p align="center"><code>npm install -g @artheras/aria-code</code> · <code>pip install "aria-code&gt;=0.172.0,&lt;4"</code></p>
 
-<p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.171.0 TUI 界面演示：原生工具执行、紧凑 Diff 摘要与安全包络验证" width="860"></p>
+<p align="center"><img src="docs/assets/demo-coding.gif" alt="Aria Code v0.172.0 TUI 界面演示：原生工具执行、紧凑 Diff 摘要与安全包络验证" width="860"></p>
+
+## 默认开发循环
+
+1. **逐项批准。** 原生终端里，每次写文件和非只读命令默认进入 `ask`。你会先看到有界 diff 或完整命令与风险等级，再选择 **Allow once**、**Allow for this session**（仅作用于该路径或命令）或 **Deny**。
+2. **每轮回执。** 有活动的回合会写入 `.aria/receipts/<turn_id>.json`。用 `aria receipt latest`、`aria receipt show <turn_id>` 或 `aria receipt verify` 核对。
+3. **本地模型。** 用 `--local` 连接本机 Ollama 或 LM Studio，本地推理不需要云订阅。
+4. **CI 审查门禁。** `aria-code review --base main --fail-on P1` 审查合并请求 diff，出现 P1 或 P0 时以退出码 1 失败。
+
+最短试用路径见 [docs/developer-demo.md](docs/developer-demo.md)：安装、本地编程回合、回执校验和 CI 审查命令。带日期的样例回执在 [`examples/developer-trial/`](examples/developer-trial/)。
 
 ## Aria Code 能做什么
 
-**写代码、做项目。** 用大白话描述任务。Aria 读懂项目、编写和修改文件、运行命令和测试，每一处改动落地前都先给你看——你点头之前什么都不会写入、不会执行。[`/review`](docs/code-review.md) 像一位细心的同事那样审查改动：按 P0–P3 排序的问题，标明文件和行号，并给出结论；`aria-code review --base main --fail-on P1` 可以在 CI 里把关合并请求。可用本地 Ollama 模型、Google Cloud 上的 Gemini（Vertex AI，只需 `gcloud` 登录）或其他受支持的服务商。
+**写代码、做项目。** 用大白话描述任务。Aria 读懂项目、编写和修改文件、运行命令和测试，每一处改动落地前都先给你看。[`/review`](docs/code-review.md) 按 P0–P3 列出问题，标明文件和行号，并给出结论。可用本地 Ollama / LM Studio、Google Cloud 上的 Gemini（Vertex AI，只需 `gcloud` 登录）或其他受支持的服务商。
 
-**做金融分析、估值建模与办公文档导出。** 行情、技术指标、带 HTML 报告的回测、SEC 公告、确定性 **DCF / WACC / 可比公司估值 / 蒙特卡洛 VaR & CVaR**（支持可选 C++20 数值加速核），以及零依赖原生 `.xlsx`（含实时公式与 `Audit_Provenance` 审计页）、16:9 `.pptx`、`.docx` 和 SVG 图表导出。结果写明数据来源、区间和缺口。
-
-**管物流运营。** 面向第三方物流：补货点、安全库存、ABC/XYZ 分类、呆滞库存、承运商评分和运费异常；在飞书里，每个货主每天一份简报，附带审批卡片。
-
-## 它怎么工作
-
-通用 AI 追求的是答得像样；代码、行情和仓库里的结果是要拿去执行的——货币函数里的一条舍入规则，补货时漏算的一张在途采购单。由此有三条规则：
-
-**数字算给你看。** 补货点、安全库存、承运商排名和回测都来自公开公式和注明来源的数据，结果里写明公式和每一条假设；可安装的 [Artheras skills](https://github.com/artheras/skills) 里的稳定币结算对账也是如此。数据撑不起结论时——需求历史不足 14 天、数据行没有标明货主——它会直接说明，而不是估一个数。[`operations` 评测套件](docs/verifiable-evals.md)专门检验这些陷阱。
-
-**客户数据分开管。** 第三方物流（3PL）同时保管很多货主的库存。一个群绑定一个货主后，所有分析都只针对这个货主；物流工具本身会拒绝别家货主的数据和无法归属的文件——这条规则在提示词之下执行，不依赖模型自觉。
-
-**要花钱的动作由人来批。** 在终端里，每次写文件、每条命令都等你点头，改动的差异就摆在眼前。在飞书里，`/补货` 会把补货清单变成一张采购单草稿审批卡片；审批人点「批准」之前什么都不会发生，执行的正是卡片上展示的内容。草稿是交给你们自己采购系统的文件——Aria Code 不会自动下单。
-
-新安装不带任何实时业务数据：物流工具读取你们导出的 CSV 或 JSON，行情来自公开数据源，聊天功能需要飞书应用或 Aria 中继。
+**也提供领域工具。** 金融、估值、文档导出和第三方物流能力仍保留在下文。它们是可选的，编程试用并不需要。
 
 ## 架构与生态 MCP 服务
 
@@ -81,9 +76,11 @@ irm https://raw.githubusercontent.com/artheras/aria-code/main/scripts/install.ps
 aria
 ```
 
-安装脚本从最新的 [GitHub Release](https://github.com/artheras/aria-code/releases/latest) 下载对应平台的二进制文件，校验 SHA-256 后安装到当前用户目录。重新打开终端后，可用 `aria`、`aria code` 或 `aria-code` 打开交互界面。设置 `ARIA_CODE_VERSION=v0.55.0` 可固定版本。
+`aria` 是原生 CLI 二进制。`aria-code` 是 npm、pip 和安装脚本提供的同一产品命令；`aria code` 也会打开交互会话。
 
-也可以选择包管理器：`npm install -g @artheras/aria-code`（需要 npm），或 `python3 -m pip install --upgrade "aria-code<4"`（需要 Python 3.10+；`<4` 用来跳过 PyPI 上仍保留的旧 4.x 版本号）。源码开发方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+安装脚本从最新的 [GitHub Release](https://github.com/artheras/aria-code/releases/latest) 下载对应平台的二进制文件，校验 SHA-256 后安装到当前用户目录。重新打开终端后，可用 `aria`、`aria code` 或 `aria-code` 打开交互界面。设置 `ARIA_CODE_VERSION=v0.172.0` 可固定当前稳定版本。
+
+也可以选择包管理器：`npm install -g @artheras/aria-code`（需要 npm），或 `python3 -m pip install --upgrade "aria-code>=0.172.0,<4"`（需要 Python 3.10–3.13）。PyPI 仍保留旧的 `4.x` 编号；不加 `<4` 时，pip 可能选中那条历史版本线。源码开发方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ### 更新
 
@@ -143,16 +140,34 @@ aria-code -p "修复失败的测试并运行" --format jsonl --allow-tools edit_
 | 使用方式 | 需要准备 |
 | --- | --- |
 | 本地 Ollama | 已安装并运行的 Ollama 模型；本地推理无需云端账户。 |
+| 本地 LM Studio | 本机 loopback 上已启动的 LM Studio 服务；本地推理无需云端账户。 |
 | 直接连接云端供应商 | 对应供应商的 API 凭证和网络连接。 |
 | 直接连接 Google Cloud Vertex AI | `GOOGLE_CLOUD_PROJECT`，外加 `gcloud auth login` 登录（Aria 用该登录的令牌访问 Vertex AI 的 OpenAI 兼容端点），或安装 `aria-code[google]` 并配置应用默认凭证。`GOOGLE_CLOUD_LOCATION` 默认为 `global`。项目可用的模型都无需 API key：`/model google/gemini-3.8-flash`、Gemini 3 预览版（仅在 `global` 提供），以及 Gemma 等 Model Garden 托管模型（`/model google/<模型 ID>`，经 Vertex 的 OpenAI 兼容端点调用）。 |
-| Arthera 托管服务 | 安装 `aria-code[google]`，然后在 CLI 中使用 `/login` 登录。Arthera 账户登录不会自动给本机授予 Vertex AI 凭证。 |
+| Aria 托管服务 | 可选：在 CLI 中使用 `/login` 登录。托管账户登录不会自动给本机授予 Vertex AI 凭证。本地 Ollama 与 LM Studio 不需要这条路径。 |
 
 只安装所需功能的可选依赖；当前安装选项以 [pyproject.toml](pyproject.toml) 为准。本地推理可以离线运行，但实时行情、远程集成、登录和云端模型不能离线使用。
+
+## 领域工作流（金融、文档、3PL）
+
+这些能力仍在产品中，位置次于上面的编程循环。
+
+**做金融分析、估值建模与办公文档导出。** 行情、技术指标、带 HTML 报告的回测、SEC 公告、确定性 **DCF / WACC / 可比公司估值 / 蒙特卡洛 VaR & CVaR**（支持可选 C++20 数值加速核），以及零依赖原生 `.xlsx`（含实时公式与 `Audit_Provenance` 审计页）、16:9 `.pptx`、`.docx` 和 SVG 图表导出。结果写明数据来源、区间和缺口。
+
+**管物流运营。** 面向第三方物流：补货点、安全库存、ABC/XYZ 分类、呆滞库存、承运商评分和运费异常；在飞书里，每个货主每天一份简报，附带审批卡片。
+
+**数字算给你看。** 补货点、安全库存、承运商排名和回测都来自公开公式和注明来源的数据，结果里写明公式和每一条假设；可安装的 [Aria skills](https://github.com/artheras/skills) 里的稳定币结算对账也是如此。数据撑不起结论时——需求历史不足 14 天、数据行没有标明货主——它会直接说明，而不是估一个数。[`operations` 评测套件](docs/verifiable-evals.md)专门检验这些陷阱。
+
+**客户数据分开管。** 第三方物流（3PL）同时保管很多货主的库存。一个群绑定一个货主后，所有分析都只针对这个货主；物流工具本身会拒绝别家货主的数据和无法归属的文件。
+
+**飞书里的审批。** `/补货` 会把补货清单变成一张采购单草稿审批卡片；审批人点「批准」之前什么都不会发生。草稿是交给你们自己采购系统的文件——Aria Code 不会自动下单。
+
+新安装不带任何实时业务数据：物流工具读取你们导出的 CSV 或 JSON，行情来自公开数据源，聊天功能需要飞书应用或 Aria 中继。
 
 ## 继续了解
 
 | 主题 | 文档 |
 | --- | --- |
+| 开发者短演示、样例回执与 CI 审查 | [开发者演示](docs/developer-demo.md) |
 | 源码目录、部署文件和文档放置规则 | [仓库目录说明](docs/development/repository-layout.md) · [文档索引](docs/README.md) |
 | 跨平台抗上下文腐化代理（`aria proxy`）与 MCP 交接（`aria mcp-serve`） | [上下文保鲜指南](docs/context-hygiene.md) |
 | 自定义 `model_providers`（第三方、Ollama、自建 / Aria 模型）与 `/status` | [模型接入指南](docs/model-providers.md) |
