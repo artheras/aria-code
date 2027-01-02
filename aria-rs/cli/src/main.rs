@@ -640,6 +640,67 @@ fn run(options: Options) -> Result<i32, String> {
             }
             Ok(if report.valid { 0 } else { 1 })
         }
+        Mode::TournamentJudge {
+            path,
+            json,
+            markdown,
+            export_dpo,
+        } => {
+            let target = if path.is_absolute() {
+                path
+            } else {
+                options.workspace.join(path)
+            };
+            let raw = std::fs::read_to_string(&target)
+                .map_err(|e| format!("Reading tournament JSON {}: {e}", target.display()))?;
+            let val: Value = serde_json::from_str(&raw)
+                .map_err(|e| format!("Parsing tournament JSON {}: {e}", target.display()))?;
+            let prompt = val.get("prompt").and_then(Value::as_str).unwrap_or("");
+            let arr = val
+                .get("candidates")
+                .and_then(Value::as_array)
+                .or_else(|| val.as_array())
+                .ok_or("Expected JSON array or object with `candidates` array")?;
+            let mut candidates = Vec::with_capacity(arr.len());
+            for item in arr {
+                candidates.push(engine::tournament::CandidateResult::from_json_value(item)?);
+            }
+            let decision = engine::tournament::select_tournament_winner(&candidates);
+            if let Some(dpo_path) = export_dpo {
+                let pairs = engine::tournament::export_preference_pairs(prompt, &decision);
+                let out_path = if dpo_path.is_absolute() {
+                    dpo_path
+                } else {
+                    options.workspace.join(dpo_path)
+                };
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("Creating {}: {e}", parent.display()))?;
+                }
+                let mut content = String::new();
+                for pair in &pairs {
+                    content.push_str(&serde_json::to_string(pair).map_err(|e| e.to_string())?);
+                    content.push('\n');
+                }
+                std::fs::write(&out_path, content)
+                    .map_err(|e| format!("Writing DPO JSONL {}: {e}", out_path.display()))?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&decision.to_json_value())
+                        .map_err(|e| format!("Serializing tournament decision: {e}"))?
+                );
+            } else if markdown {
+                print!(
+                    "{}",
+                    engine::tournament::render_tournament_markdown(&decision)
+                );
+            } else {
+                println!("{}", decision.reason);
+            }
+            Ok(if decision.winner.is_some() { 0 } else { 1 })
+        }
         Mode::Scan => {
             let report = engine::tools::project_scan(&options.workspace)?;
             println!(

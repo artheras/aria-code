@@ -236,6 +236,12 @@ pub(crate) enum Mode {
         json: bool,
         markdown: bool,
     },
+    TournamentJudge {
+        path: PathBuf,
+        json: bool,
+        markdown: bool,
+        export_dpo: Option<PathBuf>,
+    },
     Receipt {
         action: String,
         id: Option<String>,
@@ -868,6 +874,39 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Options, String> {
                     path,
                     json,
                     markdown,
+                };
+            }
+            Some("tournament") => {
+                let usage =
+                    "Usage: tournament judge <CANDIDATES_JSON> [--json|--markdown] [--export-dpo PATH]";
+                let sub = args.next();
+                if sub.as_deref().and_then(|s| s.to_str()) != Some("judge") {
+                    return Err(usage.into());
+                }
+                let mut path: Option<PathBuf> = None;
+                let mut json = false;
+                let mut markdown = false;
+                let mut export_dpo: Option<PathBuf> = None;
+                while let Some(arg) = args.next() {
+                    match arg.to_str() {
+                        Some("--json") => json = true,
+                        Some("--markdown") | Some("--md") => markdown = true,
+                        Some("--export-dpo") => {
+                            let out = utf8(args.next(), usage)?;
+                            export_dpo = Some(PathBuf::from(out));
+                        }
+                        Some(other) if !other.starts_with('-') && path.is_none() => {
+                            path = Some(PathBuf::from(other));
+                        }
+                        _ => return Err(usage.into()),
+                    }
+                }
+                let path = path.ok_or(usage)?;
+                break Mode::TournamentJudge {
+                    path,
+                    json,
+                    markdown,
+                    export_dpo,
                 };
             }
             Some("receipt") => {

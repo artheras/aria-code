@@ -66,6 +66,45 @@ impl CandidateResult {
             "summary": self.summary,
         })
     }
+
+    pub fn from_json_value(v: &Value) -> Result<Self, String> {
+        let id = v
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or("candidate missing non-empty `id`")?
+            .to_owned();
+        let worktree_name = v
+            .get("worktree_name")
+            .and_then(Value::as_str)
+            .unwrap_or(&id)
+            .to_owned();
+        Ok(Self {
+            id,
+            worktree_name,
+            verify_passed: v
+                .get("verify_passed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            security_ok: v
+                .get("security_ok")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            diagnostic_count: v
+                .get("diagnostic_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize,
+            lines_added: v.get("lines_added").and_then(Value::as_u64).unwrap_or(0) as usize,
+            lines_removed: v.get("lines_removed").and_then(Value::as_u64).unwrap_or(0) as usize,
+            duration_ms: v.get("duration_ms").and_then(Value::as_u64).unwrap_or(0),
+            summary: v
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        })
+    }
 }
 
 /// Decision produced by the deterministic tournament judge.
