@@ -227,22 +227,23 @@ pub(super) fn update_pending_asset_warning(
     let Ok(parsed) = serde_json::from_str::<Value>(result_json) else {
         return;
     };
+    let payload = parsed.get("data").unwrap_or(&parsed);
     let mut found = Vec::new();
-    if let Some(arr) = parsed.get("warnings").and_then(Value::as_array) {
+    if let Some(arr) = payload.get("warnings").and_then(Value::as_array) {
         for item in arr.iter().filter_map(Value::as_str) {
             found.push(item.to_owned());
         }
     } else {
-        if let Some(w) = parsed.get("mesh_warning").and_then(Value::as_str) {
+        if let Some(w) = payload.get("mesh_warning").and_then(Value::as_str) {
             found.push(w.to_owned());
         }
-        if let Some(w) = parsed.get("json_warning").and_then(Value::as_str) {
+        if let Some(w) = payload.get("json_warning").and_then(Value::as_str) {
             found.push(w.to_owned());
         }
-        if let Some(w) = parsed.get("syntax_warning").and_then(Value::as_str) {
+        if let Some(w) = payload.get("syntax_warning").and_then(Value::as_str) {
             found.push(w.to_owned());
         }
-        if let Some(arr) = parsed.get("html_warnings").and_then(Value::as_array) {
+        if let Some(arr) = payload.get("html_warnings").and_then(Value::as_array) {
             for item in arr.iter().filter_map(Value::as_str) {
                 found.push(item.to_owned());
             }
@@ -1213,12 +1214,12 @@ mod reasoning_echo_tests {
             .unwrap()
             .contains("Invalid JSON syntax"));
 
-        // edit_file syntax_warning is also tracked and nudged once.
+        // edit_file syntax_warning (including wrapped {"ok":true,"data":{...}}) is tracked and nudged once.
         let mut py_st = LoopRetryState::default();
         py_st.mark_tool_call();
         py_st.record_tool_result(
             "edit_file",
-            r#"{"ok":true,"syntax_warning":"IndentationError at line 4"}"#,
+            r#"{"ok":true,"data":{"syntax_warning":"IndentationError at line 4"}}"#,
         );
         let pn = py_st.final_answer_nudge("Done").unwrap();
         assert!(pn.contains("IndentationError at line 4"));
