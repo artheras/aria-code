@@ -1715,6 +1715,7 @@ pub(crate) fn has_native_subcommand(args: &[OsString]) -> bool {
                 | "eval"
                 | "handoff"
                 | "proof"
+                | "tournament"
                 | "receipt"
                 | "verify"
                 | "delivery"
