@@ -346,6 +346,8 @@ pub(super) fn run_messages_agent_with_history(
         .map(|(r, c)| json!({ "role": r, "content": c }))
         .collect();
     messages.push(json!({ "role": "user", "content": prompt }));
+    let images = super::super::references::load_image_attachments(workspace, prompt);
+    super::super::references::attach_images_anthropic(&mut messages, &images);
 
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;
@@ -544,6 +546,8 @@ pub(super) fn run_gemini_agent_with_history(
         })
         .collect();
     contents.push(json!({ "role": "user", "parts": [{ "text": prompt }] }));
+    let images = super::super::references::load_image_attachments(workspace, prompt);
+    super::super::references::attach_images_gemini(&mut contents, &images);
 
     let mut text_tool_retries = 0usize;
     let mut prompt_echo_retries = 0usize;

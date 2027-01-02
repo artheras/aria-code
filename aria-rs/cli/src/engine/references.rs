@@ -185,6 +185,64 @@ pub fn attach_images_openai(messages: &mut [Value], images: &[ImageAttachment]) 
     }
 }
 
+/// Attach loaded `@img:` references to the last user message using Anthropic Messages `image` blocks.
+pub fn attach_images_anthropic(messages: &mut [Value], images: &[ImageAttachment]) {
+    if images.is_empty() {
+        return;
+    }
+    let Some(last) = messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+    else {
+        return;
+    };
+    let text = last
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut blocks = Vec::with_capacity(images.len() + 1);
+    for img in images {
+        blocks.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": img.mime_type,
+                "data": img.data_b64,
+            }
+        }));
+    }
+    blocks.push(json!({ "type": "text", "text": text }));
+    if let Some(obj) = last.as_object_mut() {
+        obj.insert("content".into(), Value::Array(blocks));
+    }
+}
+
+/// Attach loaded `@img:` references to the last user content using Gemini `inlineData` parts.
+pub fn attach_images_gemini(contents: &mut [Value], images: &[ImageAttachment]) {
+    if images.is_empty() {
+        return;
+    }
+    let Some(last) = contents
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+    else {
+        return;
+    };
+    if let Some(parts) = last.get_mut("parts").and_then(Value::as_array_mut) {
+        for img in images {
+            parts.push(json!({
+                "inlineData": {
+                    "mimeType": img.mime_type,
+                    "data": img.data_b64,
+                }
+            }));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +288,17 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("data:image/png;base64,"));
+
+        let mut anthropic_msgs = vec![json!({"role": "user", "content": prompt})];
+        attach_images_anthropic(&mut anthropic_msgs, &imgs);
+        let blocks = anthropic_msgs[0]["content"].as_array().unwrap();
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[1]["type"], "text");
+
+        let mut gemini_contents = vec![json!({"role": "user", "parts": [{"text": prompt}]})];
+        attach_images_gemini(&mut gemini_contents, &imgs);
+        let gparts = gemini_contents[0]["parts"].as_array().unwrap();
+        assert_eq!(gparts[1]["inlineData"]["mimeType"], "image/png");
     }
 }
