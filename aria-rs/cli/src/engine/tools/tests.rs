@@ -996,6 +996,25 @@ fn read_file_attaches_scoped_subdirectory_instructions() {
         .as_str()
         .unwrap()
         .contains("idempotent"));
+
+    fs::write(sub.join("routes.rs"), "pub fn route() {}\n").unwrap();
+    with_scoped_instructions_dedup(|| {
+        let first = execute_tool(
+            dir.path(),
+            "read_file",
+            &json!({ "path": "services/api/handler.rs" }),
+            false,
+        );
+        assert!(first["data"]["scoped_instructions"].is_array());
+
+        let second = execute_tool(
+            dir.path(),
+            "read_file",
+            &json!({ "path": "services/api/routes.rs" }),
+            false,
+        );
+        assert!(second["data"].get("scoped_instructions").is_none());
+    });
 }
 
 #[test]

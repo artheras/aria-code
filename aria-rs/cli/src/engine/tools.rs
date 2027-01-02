@@ -2442,6 +2442,29 @@ fn ensure_plan_mode_writable(rel: &str) -> Result<(), String> {
     Ok(())
 }
 
+std::thread_local! {
+    static SEEN_SCOPED_INSTRUCTIONS: std::cell::RefCell<Option<std::collections::HashSet<PathBuf>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Enable per-turn/session deduplication for subdirectory instruction files (`ARIA.md` /
+/// `AGENTS.override.md` / `AGENTS.md`) so reading multiple files in the same directory
+/// only injects each instruction file once.
+pub fn with_scoped_instructions_dedup<R>(f: impl FnOnce() -> R) -> R {
+    let prev =
+        SEEN_SCOPED_INSTRUCTIONS.with(|cell| cell.replace(Some(std::collections::HashSet::new())));
+    struct Restore(Option<std::collections::HashSet<PathBuf>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SEEN_SCOPED_INSTRUCTIONS.with(|cell| {
+                cell.replace(self.0.take());
+            });
+        }
+    }
+    let _restore = Restore(prev);
+    f()
+}
+
 fn attach_scoped_instructions(workspace: &Path, rel: &str, out: &mut Value) {
     if rel.trim().is_empty() {
         return;
@@ -2455,6 +2478,16 @@ fn attach_scoped_instructions(workspace: &Path, rel: &str, out: &mut Value) {
         .unwrap_or_else(|_| workspace.to_path_buf());
     let items: Vec<Value> = scoped
         .into_iter()
+        .filter(|(path, _)| {
+            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+            SEEN_SCOPED_INSTRUCTIONS.with(|cell| {
+                if let Some(seen) = cell.borrow_mut().as_mut() {
+                    seen.insert(canon)
+                } else {
+                    true
+                }
+            })
+        })
         .map(|(path, content)| {
             let display = path
                 .strip_prefix(&ws_canon)
@@ -2468,6 +2501,9 @@ fn attach_scoped_instructions(workspace: &Path, rel: &str, out: &mut Value) {
             })
         })
         .collect();
+    if items.is_empty() {
+        return;
+    }
     if let Some(obj) = out.as_object_mut() {
         obj.insert("scoped_instructions".into(), Value::Array(items));
     }

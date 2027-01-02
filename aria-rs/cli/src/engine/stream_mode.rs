@@ -24,6 +24,7 @@ pub struct StreamOptions {
     pub url: Option<String>,
     pub local: bool,
     pub allow_write: bool,
+    pub plan_mode: bool,
     pub reasoning_effort: Option<String>,
     pub reasoning_summary: Option<String>,
     pub allow_tools: Vec<String>,
@@ -45,6 +46,7 @@ pub fn parse_stream_args(
     let mut url: Option<String> = None;
     let mut local = false;
     let mut allow_write = false;
+    let mut plan_mode = false;
     let mut reasoning_effort: Option<String> = None;
     let mut reasoning_summary: Option<String> = None;
     let mut allow_tools = Vec::new();
@@ -82,6 +84,7 @@ pub fn parse_stream_args(
             "--url" => url = Some(next_val(flag, inline, &mut iter)?),
             "--local" => local = true,
             "--dangerously-skip-permissions" => allow_write = true,
+            "--plan-mode" => plan_mode = true,
             "--trust-workspace-config" => trust_workspace_config = true,
             "--approval" => {
                 let raw = next_val(flag, inline, &mut iter)?;
@@ -150,6 +153,7 @@ pub fn parse_stream_args(
         url,
         local,
         allow_write,
+        plan_mode,
         reasoning_effort,
         reasoning_summary,
         allow_tools,
@@ -431,54 +435,58 @@ pub fn run_stream_with_writer<W: Write>(
         crate::engine::rate_limit::with_max_retry_wait_scope(Some(max_retry_wait_secs), || {
             crate::engine::trust::with_trust_workspace_config(opts.trust_workspace_config, || {
                 crate::engine::approval::with_approval_scope(headless_approval_ctx, || {
-                    agent::with_allowed_tools_scope(&opts.allow_tools, || {
-                        if !opts.local {
-                            if let Some(cloud_provider) =
-                                cloud::CloudProvider::from_id(&provider_id)
-                            {
-                                let api_key =
-                                    cloud_provider.resolve_api_key().ok_or_else(|| {
-                                        format!(
-                                            "Missing API key for {} ({})",
-                                            cloud_provider.display_name(),
-                                            cloud_provider.api_key_env().join(" or ")
+                    crate::engine::plan::with_plan_mode_write_lock(opts.plan_mode, || {
+                        super::tools::with_scoped_instructions_dedup(|| {
+                            agent::with_allowed_tools_scope(&opts.allow_tools, || {
+                                if !opts.local {
+                                    if let Some(cloud_provider) =
+                                        cloud::CloudProvider::from_id(&provider_id)
+                                    {
+                                        let api_key =
+                                            cloud_provider.resolve_api_key().ok_or_else(|| {
+                                                format!(
+                                                    "Missing API key for {} ({})",
+                                                    cloud_provider.display_name(),
+                                                    cloud_provider.api_key_env().join(" or ")
+                                                )
+                                            })?;
+                                        agent::run_cloud_agent(
+                                            cloud_provider,
+                                            &api_key,
+                                            &model,
+                                            workspace,
+                                            &opts.prompt,
+                                            opts.allow_write,
+                                            8,
+                                            Duration::from_secs(120),
+                                            log_tool,
                                         )
-                                    })?;
-                                agent::run_cloud_agent(
-                                    cloud_provider,
-                                    &api_key,
-                                    &model,
-                                    workspace,
-                                    &opts.prompt,
-                                    opts.allow_write,
-                                    8,
-                                    Duration::from_secs(120),
-                                    log_tool,
-                                )
-                            } else {
-                                agent::run_native_agent(
-                                    &resolved_url,
-                                    &model,
-                                    workspace,
-                                    &opts.prompt,
-                                    opts.allow_write,
-                                    8,
-                                    Duration::from_secs(120),
-                                    log_tool,
-                                )
-                            }
-                        } else {
-                            agent::run_native_agent(
-                                &resolved_url,
-                                &model,
-                                workspace,
-                                &opts.prompt,
-                                opts.allow_write,
-                                8,
-                                Duration::from_secs(120),
-                                log_tool,
-                            )
-                        }
+                                    } else {
+                                        agent::run_native_agent(
+                                            &resolved_url,
+                                            &model,
+                                            workspace,
+                                            &opts.prompt,
+                                            opts.allow_write,
+                                            8,
+                                            Duration::from_secs(120),
+                                            log_tool,
+                                        )
+                                    }
+                                } else {
+                                    agent::run_native_agent(
+                                        &resolved_url,
+                                        &model,
+                                        workspace,
+                                        &opts.prompt,
+                                        opts.allow_write,
+                                        8,
+                                        Duration::from_secs(120),
+                                        log_tool,
+                                    )
+                                }
+                            })
+                        })
                     })
                 })
             })
@@ -1007,5 +1015,23 @@ mod tests {
             OsString::from("--prompt=Check status"),
         ])
         .is_err());
+    }
+
+    #[test]
+    fn parse_stream_args_supports_plan_mode_flag() {
+        let default_opts = parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--prompt=Check status"),
+        ])
+        .unwrap();
+        assert!(!default_opts.plan_mode);
+
+        let plan_opts = parse_stream_args(vec![
+            OsString::from("--format=jsonl"),
+            OsString::from("--plan-mode"),
+            OsString::from("--prompt=Draft plan"),
+        ])
+        .unwrap();
+        assert!(plan_opts.plan_mode);
     }
 }

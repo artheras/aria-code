@@ -110,7 +110,6 @@ pub fn is_plan_mode_write_locked() -> bool {
 }
 
 /// Temporarily enable or disable Plan Mode's Markdown-only write lock for the current thread.
-#[allow(dead_code)]
 pub fn with_plan_mode_write_lock<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
     let prev = PLAN_MODE_WRITE_LOCK.with(|c| c.replace(enabled));
     struct Restore(bool);
