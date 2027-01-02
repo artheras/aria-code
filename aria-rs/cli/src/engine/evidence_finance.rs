@@ -83,7 +83,10 @@ fn labeled_amount_re() -> &'static Regex {
 fn ticker_price_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"\b([A-Z]{2,5}|\d{6})\b\s*[:：]?\s*(-?\d[\d,]*(?:\.\d+)?)")
+        // Require a colon or whitespace between the symbol and the figure so
+        // hyphenated coding tokens such as UTF-8 / SHA-256 are not read as
+        // "ticker + negative price".
+        Regex::new(r"\b([A-Z]{2,5}|\d{6})\b(?:\s*[:：]\s*|\s+)(-?\d[\d,]*(?:\.\d+)?)")
             .expect("valid regex")
     })
 }
@@ -273,11 +276,19 @@ pub fn finance_claim_numbers(answer: &str, have: bool) -> Vec<String> {
                 add(m.as_str());
             }
         }
-        for caps in ticker_price_re().captures_iter(line) {
-            let sym = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let num = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            if ticker_allowed(sym) {
-                add(num);
+        // Bare "SYMBOL 123" is a finance claim only after this turn already
+        // received finance-tool numbers, or when the same line uses finance
+        // wording / a currency marker. Coding answers such as "RFC 9110" or
+        // "PORT 8080" must not become unverified finance figures.
+        let finance_context =
+            have || finance_keyword_re().is_match(line) || currency_amount_re().is_match(line);
+        if finance_context {
+            for caps in ticker_price_re().captures_iter(line) {
+                let sym = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+                let num = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+                if ticker_allowed(sym) {
+                    add(num);
+                }
             }
         }
     }
@@ -287,7 +298,13 @@ pub fn finance_claim_numbers(answer: &str, have: bool) -> Vec<String> {
 fn line_has_ticker(line: &str) -> bool {
     ticker_word_re()
         .find_iter(line)
-        .any(|m| ticker_allowed(m.as_str()))
+        .any(|m| ticker_allowed(m.as_str()) && !token_is_hyphenated_identifier(line, m.end()))
+}
+
+fn token_is_hyphenated_identifier(line: &str, end: usize) -> bool {
+    let rest = line.get(end..).unwrap_or("");
+    let mut chars = rest.chars();
+    matches!(chars.next(), Some('-')) && chars.next().is_some_and(|c| c.is_ascii_digit())
 }
 
 fn ticker_allowed(symbol: &str) -> bool {
@@ -384,6 +401,28 @@ fn ticker_allowed(symbol: &str) -> bool {
             | "INTO"
             | "OVER"
             | "UNDER"
+            | "UTF"
+            | "SHA"
+            | "RFC"
+            | "ISO"
+            | "UTC"
+            | "AES"
+            | "RSA"
+            | "PID"
+            | "PORT"
+            | "CORS"
+            | "IEEE"
+            | "ANSI"
+            | "ASCII"
+            | "CRC"
+            | "HMAC"
+            | "JWT"
+            | "PR"
+            | "OK"
+            | "MAX"
+            | "MIN"
+            | "EOF"
+            | "BOM"
     )
 }
 
@@ -455,5 +494,27 @@ mod tests {
         assert!(lunch.is_empty(), "unexpected lunch claim: {lunch:?}");
         let quote = finance_claim_numbers("AAPL is $210.50.", false);
         assert_eq!(quote, vec!["210.50"]);
+    }
+
+    #[test]
+    fn coding_identifiers_are_not_finance_claims() {
+        for answer in [
+            "Fixed UTF-8 decoding in parser.rs.",
+            "The SHA-256 digest is recorded in the receipt.",
+            "See RFC 9110 for the status code.",
+            "ISO 8601 timestamps are written as UTC.",
+            "Set PORT 8080 in the example.",
+            "Opened PR 12.",
+            "修改了 parser.rs，UTF-8 解码已修复。",
+            "已更新 receipt.rs 的 SHA-256 校验。",
+        ] {
+            let claims = finance_claim_numbers(answer, false);
+            assert!(
+                claims.is_empty(),
+                "coding answer produced finance claims {claims:?}: {answer}"
+            );
+        }
+        let bare_quote = finance_claim_numbers("AAPL 210.50", true);
+        assert_eq!(bare_quote, vec!["210.50"]);
     }
 }

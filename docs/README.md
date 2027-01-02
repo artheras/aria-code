@@ -5,7 +5,7 @@ the code, or the [architecture](architecture.md) when learning how Aria runs.
 
 | Area | Contents |
 | --- | --- |
-| User guides | Feature guides in this directory ([Model Providers](model-providers.md), [3D Modeling](3d-modeling.md), [Plugin Repository Spec](plugin-repository-spec.md), [Aria Model Eval Baseline](aria-model-eval-baseline.md)); the published HTML site and `assets/` retain their existing URLs. |
+| User guides | Feature guides in this directory ([Developer demo](developer-demo.md), [Model Providers](model-providers.md), [3D Modeling](3d-modeling.md), [Plugin Repository Spec](plugin-repository-spec.md), [Aria Model Eval Baseline](aria-model-eval-baseline.md)); the published HTML site and `assets/` retain their existing URLs. |
 | [Runtime](runtime/README.md) | Current Rust core, protocol, persistence and cancellation contracts. |
 | [Migrations](migrations/README.md) | Current replacement boundaries, command inventory and caller cutover gates. |
 | `architecture/` | Service boundaries and integration designs. |

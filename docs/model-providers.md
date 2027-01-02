@@ -2,7 +2,7 @@
 
 Aria Code 内置了 12 个 provider（ollama、lmstudio、deepseek、openai、anthropic、
 groq、siliconflow、dashscope、moonshot、zhipu、together、local）。要接入**未列出**
-的服务——自建 vLLM、公司内网网关、Arthera 自己的云端 API、任何 OpenAI 兼容
+的服务——自建 vLLM、公司内网网关、Aria 托管云端 API、任何 OpenAI 兼容
 端点——不需要写 Python，在配置文件里声明即可。
 
 ## 三个原则
@@ -64,7 +64,7 @@ model_providers:
       X-Trace-Id: MYCORP_TRACE_ID
 
   arthera-cloud:
-    name: Arthera 云端（Cloud Run）
+    name: Aria 托管云端
     base_url: https://your-api.run.app/api/v2
     env_key: ARTHERA_API_TOKEN
 ```
