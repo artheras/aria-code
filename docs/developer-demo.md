@@ -45,7 +45,8 @@ Add a greet(name) helper in hello.py and run it.
 
 The repository includes a dated sample receipt from **2027-01-02**
 (`timestamp_ms`: `1798876800000`, 08:00:00 UTC). It records one approved write of
-`hello.py` and one approved `python3 hello.py` command.
+`hello.py` and one approved `python3 hello.py` command. The fixture is stored
+with LF line endings so the recorded SHA-256 stays the same on Windows.
 
 ```bash
 aria -C examples/developer-trial receipt show turn-20270102-demo
