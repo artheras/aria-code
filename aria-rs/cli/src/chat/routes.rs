@@ -22,6 +22,7 @@ use std::{
 pub(super) enum RewindTarget {
     Steps(usize),
     Turn,
+    Preview,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -164,6 +165,8 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
         let target = if rest.eq_ignore_ascii_case("turn") || rest.eq_ignore_ascii_case("last-turn")
         {
             RewindTarget::Turn
+        } else if rest.eq_ignore_ascii_case("list") || rest.eq_ignore_ascii_case("preview") {
+            RewindTarget::Preview
         } else if rest.is_empty() {
             RewindTarget::Steps(1)
         } else {
@@ -1688,6 +1691,74 @@ pub(super) fn try_dispatch_native_turn(
                     }
                     NativeRoute::Rewind(target) => {
                         let ws_path = std::path::PathBuf::from(&workspace);
+                        if matches!(target, RewindTarget::Preview) {
+                            let (text, status) = match crate::engine::tools::list_checkpoints(
+                                &ws_path,
+                            ) {
+                                Ok(v) => {
+                                    let items =
+                                        v["checkpoints"].as_array().cloned().unwrap_or_default();
+                                    if items.is_empty() {
+                                        (
+                                            if zh {
+                                                "当前没有可回退的检查点。".to_owned()
+                                            } else {
+                                                "No checkpoints available to rewind.".to_owned()
+                                            },
+                                            "ok",
+                                        )
+                                    } else {
+                                        let mut out = if zh {
+                                            format!(
+                                                "待回退检查点（{} 项，按最新优先）：\n",
+                                                items.len()
+                                            )
+                                        } else {
+                                            format!(
+                                                "Checkpoints ({}, newest first):\n",
+                                                items.len()
+                                            )
+                                        };
+                                        for (i, item) in items.iter().take(10).enumerate() {
+                                            let path = item["path"].as_str().unwrap_or("?");
+                                            let action = if item["existed"].as_bool() == Some(true)
+                                            {
+                                                if zh {
+                                                    "恢复"
+                                                } else {
+                                                    "restore"
+                                                }
+                                            } else if zh {
+                                                "删除新建文件"
+                                            } else {
+                                                "delete"
+                                            };
+                                            let tid = item["turn_id"]
+                                                .as_str()
+                                                .map(|t| format!(" · turn `{t}`"))
+                                                .unwrap_or_default();
+                                            out.push_str(&format!(
+                                                "- #{}: `{path}` ({action}){tid}\n",
+                                                i + 1
+                                            ));
+                                        }
+                                        if zh {
+                                            out.push_str("\n使用 `/rewind 1`、`/rewind N` 或 `/rewind turn` 执行回退。");
+                                        } else {
+                                            out.push_str("\nRun `/rewind 1`, `/rewind N`, or `/rewind turn` to revert.");
+                                        }
+                                        (out, "ok")
+                                    }
+                                }
+                                Err(e) => (format!("Rewind preview failed: {e}"), "failed"),
+                            };
+                            let _ = tx
+                                .send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                            let _ = tx.send(
+                                json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                            );
+                            return;
+                        }
                         let result = match target {
                             RewindTarget::Steps(steps) => {
                                 crate::engine::tools::restore_checkpoints(&ws_path, steps)
@@ -1695,6 +1766,7 @@ pub(super) fn try_dispatch_native_turn(
                             RewindTarget::Turn => {
                                 crate::engine::tools::restore_last_turn_checkpoints(&ws_path)
                             }
+                            RewindTarget::Preview => unreachable!(),
                         };
                         let (text, status) = match result {
                             Ok(v) => {
