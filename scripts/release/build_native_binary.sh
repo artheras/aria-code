@@ -127,7 +127,8 @@ echo "── Running PyInstaller for the MCP server binary (--onedir) ──"
 if [[ "${SKIP_NATIVE_INDEXER:-}" != "1" ]]; then
   echo "── Bundling the Rust engine for the MCP server ──"
   go -C "$PROJECT_ROOT/services/go/buildtools" run . runtime --root "$PROJECT_ROOT" "$MCP_BIN_DIR"
-  "$MCP_BIN_PATH" --version | grep -q "aria-native mcp" \
+  mcp_version="$("$MCP_BIN_PATH" --version | tr -d '\r')"
+  printf '%s\n' "$mcp_version" | grep -Eq '^aria mcp [0-9]+\.[0-9]+\.[0-9]+$' \
     || { echo "the MCP server did not hand over to the Rust engine" >&2; exit 1; }
 fi
 

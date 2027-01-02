@@ -228,8 +228,11 @@ jobs:
         shell: bash
         run: |
           out="$(dist-native/dist/${{ env.MCP_BIN_NAME }}/${{ env.MCP_BIN_NAME }}.exe --version)"
+          out="${out//$'\r'/}"
           echo "$out"
-          grep -q "aria-native mcp" <<< "$out" || { echo "::error::the MCP server did not hand over to the Rust engine"; exit 1; }
+          # Current Rust handover prints `aria mcp <version>`. Keep the check
+          # exact so a Python/Go fallback or a missing engine still fails.
+          grep -Eq '^aria mcp [0-9]+\.[0-9]+\.[0-9]+$' <<< "$out" || { echo "::error::the MCP server did not hand over to the Rust engine"; exit 1; }
       - name: Archive the MCP server build directory
         shell: bash
         run: go -C services/go/buildtools run . pack "$PWD/dist-native/dist/${{ env.MCP_BIN_NAME }}" "$PWD/dist-native/release"
@@ -326,8 +329,11 @@ jobs:
       - name: Smoke test (MCP server binary)
         run: |
           out="$(dist-native/dist/${{ env.MCP_BIN_NAME }}/${{ env.MCP_BIN_NAME }} --version)"
+          out="${out//$'\r'/}"
           echo "$out"
-          grep -q "aria-native mcp" <<< "$out" || { echo "::error::the MCP server did not hand over to the Rust engine"; exit 1; }
+          # Current Rust handover prints `aria mcp <version>`. Keep the check
+          # exact so a Python/Go fallback or a missing engine still fails.
+          grep -Eq '^aria mcp [0-9]+\.[0-9]+\.[0-9]+$' <<< "$out" || { echo "::error::the MCP server did not hand over to the Rust engine"; exit 1; }
       - name: Archive the MCP server build directory
         run: go -C services/go/buildtools run . pack "$PWD/dist-native/dist/${{ env.MCP_BIN_NAME }}" "$PWD/dist-native/release"
       - uses: actions/upload-artifact@v7
