@@ -406,6 +406,68 @@ pub fn load_all_project_instructions(workspace: &Path) -> Vec<(PathBuf, String)>
     loaded
 }
 
+/// Load subdirectory-scoped instruction files (`ARIA.md` > `AGENTS.override.md` > `AGENTS.md`)
+/// along the directory chain from `workspace` down to `target_rel`'s parent (excluding the root,
+/// which is already loaded at session start). Symlinks are deduplicated canonically.
+#[allow(dead_code)]
+pub fn load_scoped_instructions(workspace: &Path, target_rel: &Path) -> Vec<(PathBuf, String)> {
+    let Ok(ws_canon) = workspace.canonicalize() else {
+        return Vec::new();
+    };
+    let abs = if target_rel.is_absolute() {
+        target_rel.to_path_buf()
+    } else {
+        workspace.join(target_rel)
+    };
+    let start_dir = if abs.is_dir() {
+        abs
+    } else {
+        match abs.parent() {
+            Some(p) => p.to_path_buf(),
+            None => return Vec::new(),
+        }
+    };
+    let Ok(dir_canon) = start_dir.canonicalize() else {
+        return Vec::new();
+    };
+    if !dir_canon.starts_with(&ws_canon) || dir_canon == ws_canon {
+        return Vec::new();
+    }
+
+    let mut dirs = Vec::new();
+    let mut cur = dir_canon.as_path();
+    while cur != ws_canon {
+        dirs.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(parent) => cur = parent,
+            None => break,
+        }
+    }
+    dirs.reverse();
+
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut loaded: Vec<(PathBuf, String)> = Vec::new();
+    for dir in dirs {
+        for fname in ["ARIA.md", "AGENTS.override.md", "AGENTS.md"] {
+            let p = dir.join(fname);
+            if !p.is_file() {
+                continue;
+            }
+            let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+            if !seen.insert(canon) {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&p) {
+                let text: String = raw.chars().take(4000).collect();
+                if !text.trim().is_empty() {
+                    loaded.push((p, text));
+                }
+            }
+        }
+    }
+    loaded
+}
+
 /// Load the highest-precedence project instruction file (`ARIA.md`, `AGENTS.md`, or `CLAUDE.md`).
 #[allow(dead_code)]
 pub fn load_project_instructions(workspace: &Path) -> Option<(PathBuf, String)> {
@@ -676,5 +738,22 @@ mod tests {
             assert_eq!(deduped.len(), 1);
             assert_eq!(deduped[0].0.file_name().unwrap(), "ARIA.md");
         }
+    }
+
+    #[test]
+    fn loads_scoped_subdirectory_instructions_without_duplicating_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        fs::write(ws.join("ARIA.md"), "root rule\n").unwrap();
+        let sub = ws.join("services/api");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(ws.join("services/AGENTS.md"), "services rule\n").unwrap();
+        fs::write(sub.join("ARIA.md"), "api rule\n").unwrap();
+
+        let scoped = load_scoped_instructions(ws, Path::new("services/api/handler.rs"));
+        assert_eq!(scoped.len(), 2);
+        assert!(scoped[0].1.contains("services rule"));
+        assert!(scoped[1].1.contains("api rule"));
+        assert!(load_scoped_instructions(ws, Path::new("README.md")).is_empty());
     }
 }

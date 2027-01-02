@@ -100,6 +100,27 @@ fn truncate_snippet(raw: &str, max_chars: usize) -> String {
     format!("{prefix}\n... (truncated)")
 }
 
+/// Return true only for Markdown planning files allowed to be written in Plan Mode.
+/// Rejects path traversal (`..`) and all source/config extensions so Plan Mode cannot
+/// modify implementation files before explicit approval.
+#[allow(dead_code)]
+pub fn is_plan_mode_writable_path(rel: &str) -> bool {
+    let norm = rel.replace('\\', "/");
+    let trimmed = norm.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return false;
+    }
+    let path = Path::new(trimmed);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.ends_with(".md") || lower.ends_with(".markdown")
+}
+
 pub fn handle_plan_command(workspace: &Path, arg: &str, zh: bool) -> (String, &'static str) {
     let trimmed = arg.trim();
     let mut split = trimmed.splitn(2, char::is_whitespace);
@@ -386,5 +407,15 @@ mod tests {
         assert_eq!(st_blocked, "failed");
         assert!(blocked.contains("BLOCKED"));
         assert_eq!(load_plan(dir.path())[1].status, "blocked");
+    }
+
+    #[test]
+    fn plan_mode_only_allows_markdown_paths_without_traversal() {
+        assert!(is_plan_mode_writable_path("plan.md"));
+        assert!(is_plan_mode_writable_path(".aria/plans/refactor.markdown"));
+        assert!(!is_plan_mode_writable_path("src/main.rs"));
+        assert!(!is_plan_mode_writable_path(".aria/hooks.json"));
+        assert!(!is_plan_mode_writable_path("../escape.md"));
+        assert!(!is_plan_mode_writable_path(""));
     }
 }
