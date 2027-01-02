@@ -369,14 +369,19 @@ pub(super) fn classify_native_route(app: &App, request: &Value) -> Option<Native
             (!target.is_empty()).then(|| target.to_owned()),
         ));
     }
-    if text == "/write-mode" || text.starts_with("/write-mode ") {
+    if text == "/write-mode"
+        || text.starts_with("/write-mode ")
+        || text == "/mode"
+        || text.starts_with("/mode ")
+    {
         let arg = text
             .strip_prefix("/write-mode")
+            .or_else(|| text.strip_prefix("/mode"))
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
         let mode = match arg.as_str() {
-            "on" | "1" | "true" | "enable" => Some(true),
+            "on" | "1" | "true" | "enable" | "auto" | "plan" => Some(true),
             "off" | "0" | "false" | "disable" | "ask" => Some(false),
             _ => None,
         };
@@ -769,25 +774,34 @@ pub(super) fn try_dispatch_native_turn(
         return true;
     }
     if let NativeRoute::WriteMode(requested) = route {
-        let raw_arg = request["text"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
+        let raw_text = request["text"].as_str().unwrap_or("").trim();
+        let raw_arg = raw_text
             .strip_prefix("/write-mode")
+            .or_else(|| raw_text.strip_prefix("/mode"))
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        let explicit_plan = raw_arg == "plan";
         let explicit_read_only = matches!(raw_arg.as_str(), "off" | "0" | "false" | "disable");
-        let next = requested.unwrap_or(!*allow_write_state);
+        let next = if explicit_plan {
+            true
+        } else {
+            requested.unwrap_or(!*allow_write_state)
+        };
         *allow_write_state = next;
-        app.permission = if next {
+        app.permission = if explicit_plan {
+            "plan".into()
+        } else if next {
             "write mode: on (no prompts)".into()
         } else if explicit_read_only {
             "read-only".into()
         } else {
             "ask".into()
         };
-        app.status = if next {
+        app.status = if explicit_plan {
+            app.tr("Plan mode (Markdown only)", "计划模式（仅允许写 .md）")
+                .into()
+        } else if next {
             app.tr(
                 "write mode: on (no prompts)",
                 "写入模式：已开启（跳过确认）",
@@ -799,13 +813,17 @@ pub(super) fn try_dispatch_native_turn(
             app.tr("Ask mode (per action)", "逐次审批模式").into()
         };
         let msg = if app.zh() {
-            if next {
+            if explicit_plan {
+                "已切换为计划模式（plan）：仅允许写入 .md / .markdown 计划文件，拦截所有源码与配置修改。"
+            } else if next {
                 "已开启写入模式（write mode: on (no prompts)）：除危险 git 命令与 .aria/settings.json ask 规则外将跳过弹窗确认。"
             } else if explicit_read_only {
                 "已切换为只读模式（Write Mode OFF）：拒绝所有写入与非只读命令。"
             } else {
                 "已切换为逐次审批模式（ask）：每次文件写入和命令执行前都会展示 diff 或命令并等待你确认。"
             }
+        } else if explicit_plan {
+            "Plan mode active: only Markdown (.md/.markdown) planning files may be written; source and config edits are blocked."
         } else if next {
             "write mode: on (no prompts) — file edits and commands run without prompting (destructive git and .aria/settings.json ask rules still prompt)."
         } else if explicit_read_only {
@@ -1133,18 +1151,21 @@ pub(super) fn try_dispatch_native_turn(
     }
 
     let permission_label = app.permission.clone();
+    let plan_mode_active = permission_label == "plan";
     let session_grants = session_grants.clone();
     let pending_approvals = Arc::clone(pending_approvals);
     thread::spawn(move || {
-        let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
-        match route {
-            NativeRoute::Clear
-            | NativeRoute::Status
-            | NativeRoute::Resume(_)
-            | NativeRoute::Rewind(RewindTarget::Turn) => {}
-            NativeRoute::Help => {
-                let text = if zh {
-                    "**Aria Code 原生命令：**\n\
+        crate::engine::plan::with_plan_mode_write_lock(plan_mode_active, || {
+            crate::engine::tools::with_scoped_instructions_dedup(|| {
+                let _ = tx.send(json!({"protocol": 1, "type": "turn.started"}));
+                match route {
+                    NativeRoute::Clear
+                    | NativeRoute::Status
+                    | NativeRoute::Resume(_)
+                    | NativeRoute::Rewind(RewindTarget::Turn) => {}
+                    NativeRoute::Help => {
+                        let text = if zh {
+                            "**Aria Code 原生命令：**\n\
                      - `/help` — 查看命令帮助\n\
                      - `/clear` | `/new` — 清空当前对话并开启新会话\n\
                      - `/resume [id]` — 恢复最近或指定的历史会话\n\
@@ -1160,8 +1181,8 @@ pub(super) fn try_dispatch_native_turn(
                      - `/workflow [list|show|run]` | `/export [md|json]` | `/artifacts [stats|prune]` — 工作流、导出与产物管理\n\
                      - `/plan [list|add|rm|clear]` | `/apply-plan [--from N]` — 持久化执行计划与策略门控\n\
                      - `/undo` | `/rewind` | `/worktree` | `/write-mode ask|on|off` | `/compact` | `/context` | `/sessions` — 工作区与会话管理"
-                } else {
-                    "**Aria Code Native Commands:**\n\
+                        } else {
+                            "**Aria Code Native Commands:**\n\
                      - `/help` — Show this command reference\n\
                      - `/clear` | `/new` — Clear history and start a fresh session\n\
                      - `/model [name]` — List or switch models (`/model qwen2.5-coder:7b`, `/model ollama/qwen2.5-coder:7b`, or `/model ollama qwen2.5-coder:7b`)\n\
@@ -1176,370 +1197,394 @@ pub(super) fn try_dispatch_native_turn(
                      - `/workflow [list|show|run]` | `/export [md|json]` | `/artifacts [stats|prune]` — Workflows, transcript export, and artifacts\n\
                      - `/plan [list|add|rm|clear]` | `/apply-plan [--from N]` — Persistent plan management and gated execution\n\
                      - `/undo` | `/rewind` | `/worktree` | `/write-mode ask|on|off` | `/compact` | `/context` | `/sessions` — Workspace and session controls"
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::ModelCheck(target, tools, json_output) => {
-                let run = || {
-                    let origin = crate::engine::ollama::loopback_origin(&url)?;
-                    let requested = target.as_deref().unwrap_or(&model);
-                    let tag = crate::engine::ollama::verify_installed_model(
-                        &origin,
-                        requested,
-                        Duration::from_secs(3),
-                    )?;
-                    let report = crate::engine::ollama::check_model(
-                        &origin,
-                        &tag,
-                        tools,
-                        Duration::from_secs(25),
-                        || cancel.is_cancelled(),
-                    );
-                    if !cancel.is_cancelled() {
-                        if let Ok(mut checks) = model_checks.lock() {
-                            checks.retain(|_, (at, _)| at.elapsed() < MODEL_CHECK_TTL);
-                            let key = (origin, tag.clone());
-                            if let Ok(report) = report {
-                                if checks.len() >= 128 {
-                                    checks.clear();
-                                }
-                                checks.insert(key, (Instant::now(), report));
-                            } else {
-                                checks.remove(&key);
-                            }
-                        }
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
                     }
-                    Ok::<_, String>((tag, report?))
-                };
-                let (message, passed) = match run() {
-                    Ok((tag, report)) => {
-                        let message = if json_output {
-                            json!({"schema": "aria.native_model_check.v1", "provider": "ollama",
+                    NativeRoute::ModelCheck(target, tools, json_output) => {
+                        let run = || {
+                            let origin = crate::engine::ollama::loopback_origin(&url)?;
+                            let requested = target.as_deref().unwrap_or(&model);
+                            let tag = crate::engine::ollama::verify_installed_model(
+                                &origin,
+                                requested,
+                                Duration::from_secs(3),
+                            )?;
+                            let report = crate::engine::ollama::check_model(
+                                &origin,
+                                &tag,
+                                tools,
+                                Duration::from_secs(25),
+                                || cancel.is_cancelled(),
+                            );
+                            if !cancel.is_cancelled() {
+                                if let Ok(mut checks) = model_checks.lock() {
+                                    checks.retain(|_, (at, _)| at.elapsed() < MODEL_CHECK_TTL);
+                                    let key = (origin, tag.clone());
+                                    if let Ok(report) = report {
+                                        if checks.len() >= 128 {
+                                            checks.clear();
+                                        }
+                                        checks.insert(key, (Instant::now(), report));
+                                    } else {
+                                        checks.remove(&key);
+                                    }
+                                }
+                            }
+                            Ok::<_, String>((tag, report?))
+                        };
+                        let (message, passed) = match run() {
+                            Ok((tag, report)) => {
+                                let message = if json_output {
+                                    json!({"schema": "aria.native_model_check.v1", "provider": "ollama",
                                 "route": "local", "model": tag, "text_verified": report.text,
                                 "tools_verified": report.tools.unwrap_or(false),
                                 "tools_tested": report.tools.is_some()})
                             .to_string()
-                        } else {
-                            format!(
-                                "`{tag}`: {}. {}",
-                                model_check_note(Some(report), zh),
-                                if zh {
-                                    "在 /model 中查看结果。"
                                 } else {
-                                    "See the result in /model."
-                                }
-                            )
+                                    format!(
+                                        "`{tag}`: {}. {}",
+                                        model_check_note(Some(report), zh),
+                                        if zh {
+                                            "在 /model 中查看结果。"
+                                        } else {
+                                            "See the result in /model."
+                                        }
+                                    )
+                                };
+                                (
+                                    message,
+                                    report.text && (!tools || report.tools == Some(true)),
+                                )
+                            }
+                            Err(error) => (error, false),
                         };
-                        (
-                            message,
-                            report.text && (!tools || report.tools == Some(true)),
-                        )
-                    }
-                    Err(error) => (error, false),
-                };
-                if !cancel.is_cancelled() {
-                    let _ =
-                        tx.send(json!({"protocol": 1, "type": "answer.delta", "text": message}));
-                    let _ = tx.send(json!({"protocol": 1, "type": "turn.completed",
+                        if !cancel.is_cancelled() {
+                            let _ = tx.send(
+                                json!({"protocol": 1, "type": "answer.delta", "text": message}),
+                            );
+                            let _ = tx.send(json!({"protocol": 1, "type": "turn.completed",
                         "status": if passed { "ok" } else { "failed" }}));
-                }
-            }
-            NativeRoute::Health => {
-                let probe = crate::engine::ollama::probe_ollama(&url, Duration::from_secs(5));
-                let cloud_line = if local_only {
-                    "Cloud model checks are disabled in --local mode.".to_owned()
-                } else {
-                    let (ok, ms, error) =
-                        crate::engine::cloud::probe_arthera_backend(Duration::from_secs(3));
-                    if ok {
-                        format!("● **Arthera Backend**  connected ({ms} ms)")
-                    } else {
-                        let err = error.unwrap_or_else(|| "offline".to_owned());
-                        format!("○ **Arthera Backend**  {err} ({ms} ms)")
+                        }
                     }
-                };
-                let body = if probe.ok {
-                    let models = if probe.models.is_empty() {
-                        if zh {
-                            "暂无已拉取模型".to_owned()
+                    NativeRoute::Health => {
+                        let probe =
+                            crate::engine::ollama::probe_ollama(&url, Duration::from_secs(5));
+                        let cloud_line = if local_only {
+                            "Cloud model checks are disabled in --local mode.".to_owned()
                         } else {
-                            "no models pulled".to_owned()
-                        }
-                    } else {
-                        probe
-                            .models
-                            .iter()
-                            .take(4)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    };
-                    if local_only {
-                        if zh {
-                            format!("● **Ollama** 已连接 · {models} ({} ms)\n{cloud_line}\n- 当前模型：`{model}`\n- 使用 `/model` 查看或切换模型。", probe.latency_ms)
-                        } else {
-                            format!("● **Ollama** connected · {models} ({} ms)\n{cloud_line}\n- Active model: `{model}`\n- Use `/model` to list or switch installed models.", probe.latency_ms)
-                        }
-                    } else if zh {
-                        format!(
+                            let (ok, ms, error) =
+                                crate::engine::cloud::probe_arthera_backend(Duration::from_secs(3));
+                            if ok {
+                                format!("● **Arthera Backend**  connected ({ms} ms)")
+                            } else {
+                                let err = error.unwrap_or_else(|| "offline".to_owned());
+                                format!("○ **Arthera Backend**  {err} ({ms} ms)")
+                            }
+                        };
+                        let body = if probe.ok {
+                            let models = if probe.models.is_empty() {
+                                if zh {
+                                    "暂无已拉取模型".to_owned()
+                                } else {
+                                    "no models pulled".to_owned()
+                                }
+                            } else {
+                                probe
+                                    .models
+                                    .iter()
+                                    .take(4)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            };
+                            if local_only {
+                                if zh {
+                                    format!("● **Ollama** 已连接 · {models} ({} ms)\n{cloud_line}\n- 当前模型：`{model}`\n- 使用 `/model` 查看或切换模型。", probe.latency_ms)
+                                } else {
+                                    format!("● **Ollama** connected · {models} ({} ms)\n{cloud_line}\n- Active model: `{model}`\n- Use `/model` to list or switch installed models.", probe.latency_ms)
+                                }
+                            } else if zh {
+                                format!(
                             "● **Ollama**  已连接 · {} ({} ms)\n{}\n- 当前模型：`{}`\n- 工作区：`{}`\n- 提示：输入 `/health --model` 可测试模型实时生成，`/model` 可切换模型。",
                             models, probe.latency_ms, cloud_line, model, workspace
                         )
-                    } else {
-                        format!(
+                            } else {
+                                format!(
                             "● **Ollama**  connected · {} ({} ms)\n{}\n- Active model: `{}`\n- Workspace: `{}`\n- Tip: run `/health --model` to test live generation, or `/model` to switch.",
                             models, probe.latency_ms, cloud_line, model, workspace
                         )
-                    }
-                } else {
-                    let err = probe.error.unwrap_or_else(|| "unreachable".to_owned());
-                    if local_only {
-                        format!("Ollama offline ({err}). Start the configured loopback Ollama server and retry /health. {cloud_line}")
-                    } else if zh {
-                        format!("● **Ollama**  未连接 ({err})\n{}\n- 请确认 Ollama 已启动 (`ollama serve`)，或输入 `/model` 切换云端模型。", cloud_line)
-                    } else {
-                        format!("● **Ollama**  offline ({err})\n{}\n- Start Ollama (`ollama serve`) or run `/model` to switch to a cloud model.", cloud_line)
-                    }
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": body}));
-                let _ = tx.send(json!({
-                    "protocol": 1,
-                    "type": "turn.completed",
-                    "status": if probe.ok { "ok" } else { "failed" }
-                }));
-            }
-            NativeRoute::ModelList(target) => {
-                let custom_providers =
-                    crate::engine::cloud::load_custom_providers(Path::new(&workspace));
-                let custom_match = if local_only {
-                    None
-                } else {
-                    target.as_deref().and_then(|raw| {
-                        let trimmed = raw.trim();
-                        if let Some((head, rest)) = trimmed.split_once(char::is_whitespace) {
-                            let key = head.trim().to_ascii_lowercase();
-                            return custom_providers
-                                .get(&key)
-                                .map(|cfg| (cfg.clone(), rest.trim().to_owned()));
-                        }
-                        if let Some((head, rest)) = trimmed.split_once('/') {
-                            let key = head.trim().to_ascii_lowercase();
-                            return custom_providers
-                                .get(&key)
-                                .map(|cfg| (cfg.clone(), rest.trim().to_owned()));
-                        }
-                        let key = trimmed.to_ascii_lowercase();
-                        custom_providers.get(&key).map(|cfg| {
-                            let mdl = cfg.default_model.clone().unwrap_or_else(|| cfg.id.clone());
-                            (cfg.clone(), mdl)
-                        })
-                    })
-                };
-                if let Some((cfg, next_model)) = custom_match {
-                    let msg = model_switch_message(&next_model, &cfg.id, true, zh);
-                    let _ = tx.send(json!({
-                        "protocol": 1,
-                        "type": "model.changed",
-                        "model": next_model,
-                        "provider": cfg.id,
-                    }));
-                    let _ = tx.send(json!({
-                        "protocol": 1,
-                        "type": "answer.delta",
-                        "text": msg,
-                    }));
-                    let _ =
-                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-                    return;
-                }
-                let selection = match target.as_deref() {
-                    Some(raw) if local_only && !model_provider_word(raw) => {
-                        match crate::local_model::explicit_selection("", raw, true) {
-                            Ok((provider, model)) => {
-                                Some(((!provider.is_empty()).then_some(provider), model))
                             }
-                            Err(error) => {
-                                let _ = tx.send(
-                                    json!({"protocol":1, "type":"answer.delta", "text":error}),
-                                );
-                                let _ = tx.send(json!({"protocol":1, "type":"turn.completed", "status":"failed"}));
-                                return;
-                            }
-                        }
-                    }
-                    raw => raw.map(split_model_selection),
-                };
-                let provider_name = selection.as_ref().and_then(|(provider, model)| {
-                    provider
-                        .as_deref()
-                        .or_else(|| model_provider_word(model).then_some(model.as_str()))
-                });
-                if let Some(provider) = provider_name {
-                    let provider = provider.to_ascii_lowercase();
-                    if let Err(error) = validate_native_model_provider(&provider, local_only) {
-                        let _ = tx.send(json!({"protocol":1, "type":"answer.delta", "text":error}));
-                        let _ = tx.send(
-                            json!({"protocol":1, "type":"turn.completed", "status":"failed"}),
-                        );
-                        return;
-                    }
-                }
-                let probe = crate::engine::ollama::probe_ollama(&url, Duration::from_secs(3));
-                let switch = match selection {
-                    Some((provider, model))
-                        if provider.is_some() || !model_provider_word(&model) =>
-                    {
-                        Some((provider.unwrap_or_else(|| "ollama".into()), model))
-                    }
-                    _ => None,
-                };
-                if let Some((provider, next_model)) = switch {
-                    let local = matches!(provider.as_str(), "ollama" | "local");
-                    let next_model = if local {
-                        let selected = if probe.ok {
-                            crate::engine::ollama_models::require_ollama_model(
-                                &probe.models,
-                                &next_model,
-                            )
                         } else {
-                            Err("cannot verify installed Ollama models; start your local Ollama server and run ollama list".into())
-                        };
-                        match selected {
-                            Ok(model) => model,
-                            Err(error) => {
-                                let _ = tx.send(
-                                    json!({"protocol":1, "type":"answer.delta", "text":error}),
-                                );
-                                let _ = tx.send(json!({"protocol":1, "type":"turn.completed", "status":"failed"}));
-                                return;
+                            let err = probe.error.unwrap_or_else(|| "unreachable".to_owned());
+                            if local_only {
+                                format!("Ollama offline ({err}). Start the configured loopback Ollama server and retry /health. {cloud_line}")
+                            } else if zh {
+                                format!("● **Ollama**  未连接 ({err})\n{}\n- 请确认 Ollama 已启动 (`ollama serve`)，或输入 `/model` 切换云端模型。", cloud_line)
+                            } else {
+                                format!("● **Ollama**  offline ({err})\n{}\n- Start Ollama (`ollama serve`) or run `/model` to switch to a cloud model.", cloud_line)
                             }
-                        }
-                    } else {
-                        next_model
-                    };
-                    let keyed = crate::engine::cloud::CloudProvider::from_id(&provider)
-                        .is_some_and(|cloud| cloud.resolve_api_key().is_some());
-                    if !local && !keyed {
-                        let guide = crate::engine::doctor::model_setup_guide();
+                        };
                         let _ =
-                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": guide}));
-                        let _ = tx.send(
-                            json!({"protocol": 1, "type": "turn.completed", "status": "failed"}),
-                        );
-                    } else {
-                        let provider_id = if provider == "local" {
-                            "ollama".to_owned()
-                        } else {
-                            provider
-                        };
-                        // --local is a session override, like using the picker.
-                        // Neither startup nor /model should replace the user's
-                        // default provider for later, ordinary invocations.
-                        if !local_only {
-                            let _ = crate::state::save_model_route(&provider_id, &next_model);
-                        }
-                        let msg = model_switch_message(&next_model, &provider_id, local_only, zh);
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": body}));
                         let _ = tx.send(json!({
                             "protocol": 1,
-                            "type": "session.model.changed",
-                            "model": next_model,
-                            "provider": provider_id
+                            "type": "turn.completed",
+                            "status": if probe.ok { "ok" } else { "failed" }
                         }));
-                        let _ =
-                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
+                    }
+                    NativeRoute::ModelList(target) => {
+                        let custom_providers =
+                            crate::engine::cloud::load_custom_providers(Path::new(&workspace));
+                        let custom_match = if local_only {
+                            None
+                        } else {
+                            target.as_deref().and_then(|raw| {
+                                let trimmed = raw.trim();
+                                if let Some((head, rest)) = trimmed.split_once(char::is_whitespace)
+                                {
+                                    let key = head.trim().to_ascii_lowercase();
+                                    return custom_providers
+                                        .get(&key)
+                                        .map(|cfg| (cfg.clone(), rest.trim().to_owned()));
+                                }
+                                if let Some((head, rest)) = trimmed.split_once('/') {
+                                    let key = head.trim().to_ascii_lowercase();
+                                    return custom_providers
+                                        .get(&key)
+                                        .map(|cfg| (cfg.clone(), rest.trim().to_owned()));
+                                }
+                                let key = trimmed.to_ascii_lowercase();
+                                custom_providers.get(&key).map(|cfg| {
+                                    let mdl =
+                                        cfg.default_model.clone().unwrap_or_else(|| cfg.id.clone());
+                                    (cfg.clone(), mdl)
+                                })
+                            })
+                        };
+                        if let Some((cfg, next_model)) = custom_match {
+                            let msg = model_switch_message(&next_model, &cfg.id, true, zh);
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "model.changed",
+                                "model": next_model,
+                                "provider": cfg.id,
+                            }));
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "answer.delta",
+                                "text": msg,
+                            }));
+                            let _ = tx.send(
+                                json!({"protocol": 1, "type": "turn.completed", "status": "ok"}),
+                            );
+                            return;
+                        }
+                        let selection = match target.as_deref() {
+                            Some(raw) if local_only && !model_provider_word(raw) => {
+                                match crate::local_model::explicit_selection("", raw, true) {
+                                    Ok((provider, model)) => {
+                                        Some(((!provider.is_empty()).then_some(provider), model))
+                                    }
+                                    Err(error) => {
+                                        let _ = tx.send(
+                                    json!({"protocol":1, "type":"answer.delta", "text":error}),
+                                );
+                                        let _ = tx.send(json!({"protocol":1, "type":"turn.completed", "status":"failed"}));
+                                        return;
+                                    }
+                                }
+                            }
+                            raw => raw.map(split_model_selection),
+                        };
+                        let provider_name = selection.as_ref().and_then(|(provider, model)| {
+                            provider
+                                .as_deref()
+                                .or_else(|| model_provider_word(model).then_some(model.as_str()))
+                        });
+                        if let Some(provider) = provider_name {
+                            let provider = provider.to_ascii_lowercase();
+                            if let Err(error) =
+                                validate_native_model_provider(&provider, local_only)
+                            {
+                                let _ = tx.send(
+                                    json!({"protocol":1, "type":"answer.delta", "text":error}),
+                                );
+                                let _ = tx.send(
+                            json!({"protocol":1, "type":"turn.completed", "status":"failed"}),
+                        );
+                                return;
+                            }
+                        }
+                        let probe =
+                            crate::engine::ollama::probe_ollama(&url, Duration::from_secs(3));
+                        let switch = match selection {
+                            Some((provider, model))
+                                if provider.is_some() || !model_provider_word(&model) =>
+                            {
+                                Some((provider.unwrap_or_else(|| "ollama".into()), model))
+                            }
+                            _ => None,
+                        };
+                        if let Some((provider, next_model)) = switch {
+                            let local = matches!(provider.as_str(), "ollama" | "local");
+                            let next_model = if local {
+                                let selected = if probe.ok {
+                                    crate::engine::ollama_models::require_ollama_model(
+                                        &probe.models,
+                                        &next_model,
+                                    )
+                                } else {
+                                    Err("cannot verify installed Ollama models; start your local Ollama server and run ollama list".into())
+                                };
+                                match selected {
+                                    Ok(model) => model,
+                                    Err(error) => {
+                                        let _ = tx.send(
+                                    json!({"protocol":1, "type":"answer.delta", "text":error}),
+                                );
+                                        let _ = tx.send(json!({"protocol":1, "type":"turn.completed", "status":"failed"}));
+                                        return;
+                                    }
+                                }
+                            } else {
+                                next_model
+                            };
+                            let keyed = crate::engine::cloud::CloudProvider::from_id(&provider)
+                                .is_some_and(|cloud| cloud.resolve_api_key().is_some());
+                            if !local && !keyed {
+                                let guide = crate::engine::doctor::model_setup_guide();
+                                let _ = tx.send(
+                                    json!({"protocol": 1, "type": "answer.delta", "text": guide}),
+                                );
+                                let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": "failed"}),
+                        );
+                            } else {
+                                let provider_id = if provider == "local" {
+                                    "ollama".to_owned()
+                                } else {
+                                    provider
+                                };
+                                // --local is a session override, like using the picker.
+                                // Neither startup nor /model should replace the user's
+                                // default provider for later, ordinary invocations.
+                                if !local_only {
+                                    let _ =
+                                        crate::state::save_model_route(&provider_id, &next_model);
+                                }
+                                let msg =
+                                    model_switch_message(&next_model, &provider_id, local_only, zh);
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "session.model.changed",
+                                    "model": next_model,
+                                    "provider": provider_id
+                                }));
+                                let _ = tx.send(
+                                    json!({"protocol": 1, "type": "answer.delta", "text": msg}),
+                                );
+                                let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                            }
+                        } else {
+                            let mut lines = Vec::new();
+                            if probe.ok && !probe.models.is_empty() {
+                                lines.push(if zh {
+                                    "**本地 Ollama 可用模型：**".to_owned()
+                                } else {
+                                    "**Available local Ollama models:**".to_owned()
+                                });
+                                for m in &probe.models {
+                                    let mark = if *m == model { " (当前)" } else { "" };
+                                    lines.push(format!("- `{m}`{mark}"));
+                                }
+                            } else {
+                                lines.push(if zh {
+                                    "未检测到运行中的 Ollama 模型。".to_owned()
+                                } else {
+                                    "No local Ollama models detected.".to_owned()
+                                });
+                            }
+                            lines.push(if zh {
+                                "\n输入 `/model <模型名>` 即可切换模型。".to_owned()
+                            } else {
+                                "\nRun `/model <name>` to switch models.".to_owned()
+                            });
+                            let _ = tx.send(
+                        json!({"protocol": 1, "type": "answer.delta", "text": lines.join("\n")}),
+                    );
+                            let _ = tx.send(
+                                json!({"protocol": 1, "type": "turn.completed", "status": "ok"}),
+                            );
+                        }
+                    }
+                    NativeRoute::Sessions(query) => {
+                        let mut lines: Vec<String> = Vec::new();
+                        match sessions_root()
+                            .and_then(|r| crate::sessions::list(&r, 12, query.as_deref()))
+                        {
+                            Ok(data) => {
+                                let rows = data["sessions"].as_array().cloned().unwrap_or_default();
+                                if rows.is_empty() {
+                                    lines.push(if zh {
+                                        "未找到匹配的历史会话。".to_owned()
+                                    } else {
+                                        "No saved sessions found.".to_owned()
+                                    });
+                                } else {
+                                    lines.push(if zh {
+                                        "最近会话（`aria sessions show <id>` 查看详情）："
+                                            .to_owned()
+                                    } else {
+                                        "Recent sessions (`aria sessions show <id>` to inspect):"
+                                            .to_owned()
+                                    });
+                                    for r in rows {
+                                        let id = r["id"].as_str().unwrap_or("?");
+                                        let msgs = r["messages"].as_u64().unwrap_or(0);
+                                        let updated = r["updated"].as_str().unwrap_or("");
+                                        let title = r["title"].as_str().unwrap_or("Untitled");
+                                        lines.push(format!(
+                                            "- `{id}` · {msgs} msgs · {updated} · {title}"
+                                        ));
+                                    }
+                                }
+                            }
+                            Err(e) => lines.push(format!("[sessions error: {e}]")),
+                        }
+                        let _ = tx
+                    .send(json!({"protocol": 1, "type": "answer.delta", "text": lines.join("\n")}));
                         let _ = tx
                             .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
                     }
-                } else {
-                    let mut lines = Vec::new();
-                    if probe.ok && !probe.models.is_empty() {
-                        lines.push(if zh {
-                            "**本地 Ollama 可用模型：**".to_owned()
-                        } else {
-                            "**Available local Ollama models:**".to_owned()
-                        });
-                        for m in &probe.models {
-                            let mark = if *m == model { " (当前)" } else { "" };
-                            lines.push(format!("- `{m}`{mark}"));
-                        }
-                    } else {
-                        lines.push(if zh {
-                            "未检测到运行中的 Ollama 模型。".to_owned()
-                        } else {
-                            "No local Ollama models detected.".to_owned()
-                        });
-                    }
-                    lines.push(if zh {
-                        "\n输入 `/model <模型名>` 即可切换模型。".to_owned()
-                    } else {
-                        "\nRun `/model <name>` to switch models.".to_owned()
-                    });
-                    let _ = tx.send(
-                        json!({"protocol": 1, "type": "answer.delta", "text": lines.join("\n")}),
-                    );
-                    let _ =
-                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-                }
-            }
-            NativeRoute::Sessions(query) => {
-                let mut lines: Vec<String> = Vec::new();
-                match sessions_root().and_then(|r| crate::sessions::list(&r, 12, query.as_deref()))
-                {
-                    Ok(data) => {
-                        let rows = data["sessions"].as_array().cloned().unwrap_or_default();
-                        if rows.is_empty() {
-                            lines.push(if zh {
-                                "未找到匹配的历史会话。".to_owned()
-                            } else {
-                                "No saved sessions found.".to_owned()
-                            });
-                        } else {
-                            lines.push(if zh {
-                                "最近会话（`aria sessions show <id>` 查看详情）：".to_owned()
-                            } else {
-                                "Recent sessions (`aria sessions show <id>` to inspect):".to_owned()
-                            });
-                            for r in rows {
-                                let id = r["id"].as_str().unwrap_or("?");
-                                let msgs = r["messages"].as_u64().unwrap_or(0);
-                                let updated = r["updated"].as_str().unwrap_or("");
-                                let title = r["title"].as_str().unwrap_or("Untitled");
-                                lines.push(format!("- `{id}` · {msgs} msgs · {updated} · {title}"));
-                            }
-                        }
-                    }
-                    Err(e) => lines.push(format!("[sessions error: {e}]")),
-                }
-                let _ = tx
-                    .send(json!({"protocol": 1, "type": "answer.delta", "text": lines.join("\n")}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::Scan => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let text = match crate::engine::tools::project_scan(&ws_path) {
-                    Ok(scan) => {
-                        let types = scan["project_types"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            })
-                            .unwrap_or_default();
-                        let keys = scan["key_files"]
-                            .as_array()
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            })
-                            .unwrap_or_default();
-                        let sampled = scan["sampled_files"].as_u64().unwrap_or(0);
-                        let git = scan["git_status"].as_str().unwrap_or("").trim();
-                        format!(
+                    NativeRoute::Scan => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let text = match crate::engine::tools::project_scan(&ws_path) {
+                            Ok(scan) => {
+                                let types = scan["project_types"]
+                                    .as_array()
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(Value::as_str)
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    })
+                                    .unwrap_or_default();
+                                let keys = scan["key_files"]
+                                    .as_array()
+                                    .map(|a| {
+                                        a.iter()
+                                            .filter_map(Value::as_str)
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    })
+                                    .unwrap_or_default();
+                                let sampled = scan["sampled_files"].as_u64().unwrap_or(0);
+                                let git = scan["git_status"].as_str().unwrap_or("").trim();
+                                format!(
                             "Workspace: `{workspace}`\nLanguages/Stacks: {}\nKey Manifests: {}\nSampled Files: {sampled}{}",
                             if types.is_empty() { "unknown" } else { &types },
                             if keys.is_empty() { "none" } else { &keys },
@@ -1549,324 +1594,353 @@ pub(super) fn try_dispatch_native_turn(
                                 format!("\n\nGit Status:\n```\n{git}\n```")
                             }
                         )
+                            }
+                            Err(e) => format!("[scan error: {e}]"),
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
                     }
-                    Err(e) => format!("[scan error: {e}]"),
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::Diff(target) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let mut diff_out =
-                    crate::engine::tools::git_diff(&ws_path, target.as_deref(), false)
-                        .ok()
-                        .and_then(|v| v["diff"].as_str().map(str::to_owned))
-                        .unwrap_or_default();
-                if diff_out.trim().is_empty() {
-                    diff_out = crate::engine::tools::git_diff(&ws_path, target.as_deref(), true)
-                        .ok()
-                        .and_then(|v| v["diff"].as_str().map(str::to_owned))
-                        .unwrap_or_default();
-                }
-                let text = if diff_out.trim().is_empty() {
-                    if zh {
-                        "工作区干净，暂无未提交 diff。".to_owned()
-                    } else {
-                        "Working tree is clean — no uncommitted diff.".to_owned()
-                    }
-                } else {
-                    let trimmed = diff_out.trim();
-                    let (added, removed) = crate::engine::change_preview::diff_line_counts(trimmed);
-                    format!("Diff summary: +{added} / -{removed}\n```diff\n{trimmed}\n```")
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::Log(limit) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let text = match crate::engine::tools::git_log(&ws_path, None, limit) {
-                    Ok(v) => {
-                        let out = v["log"].as_str().unwrap_or("").trim();
-                        if out.is_empty() {
-                            "No git commits found.".to_owned()
-                        } else {
-                            format!("```\n{out}\n```")
+                    NativeRoute::Diff(target) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let mut diff_out =
+                            crate::engine::tools::git_diff(&ws_path, target.as_deref(), false)
+                                .ok()
+                                .and_then(|v| v["diff"].as_str().map(str::to_owned))
+                                .unwrap_or_default();
+                        if diff_out.trim().is_empty() {
+                            diff_out =
+                                crate::engine::tools::git_diff(&ws_path, target.as_deref(), true)
+                                    .ok()
+                                    .and_then(|v| v["diff"].as_str().map(str::to_owned))
+                                    .unwrap_or_default();
                         }
-                    }
-                    Err(e) => format!("[git log error: {e}]"),
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::WriteMode(_) => {}
-            NativeRoute::Map => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let text = match crate::engine::tools::repo_map(&ws_path, 40) {
-                    Ok(v) => {
-                        let files = v["files"].as_array().cloned().unwrap_or_default();
-                        if files.is_empty() {
-                            "No source symbols found.".to_owned()
+                        let text = if diff_out.trim().is_empty() {
+                            if zh {
+                                "工作区干净，暂无未提交 diff。".to_owned()
+                            } else {
+                                "Working tree is clean — no uncommitted diff.".to_owned()
+                            }
                         } else {
-                            files
-                                .iter()
-                                .map(|f| {
-                                    let p = f["path"].as_str().unwrap_or("?");
-                                    let syms = f["symbols"]
-                                        .as_array()
-                                        .map(|a| {
-                                            a.iter()
-                                                .filter_map(Value::as_str)
-                                                .collect::<Vec<_>>()
-                                                .join(", ")
+                            let trimmed = diff_out.trim();
+                            let (added, removed) =
+                                crate::engine::change_preview::diff_line_counts(trimmed);
+                            format!("Diff summary: +{added} / -{removed}\n```diff\n{trimmed}\n```")
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                    }
+                    NativeRoute::Log(limit) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let text = match crate::engine::tools::git_log(&ws_path, None, limit) {
+                            Ok(v) => {
+                                let out = v["log"].as_str().unwrap_or("").trim();
+                                if out.is_empty() {
+                                    "No git commits found.".to_owned()
+                                } else {
+                                    format!("```\n{out}\n```")
+                                }
+                            }
+                            Err(e) => format!("[git log error: {e}]"),
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                    }
+                    NativeRoute::WriteMode(_) => {}
+                    NativeRoute::Map => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let text = match crate::engine::tools::repo_map(&ws_path, 40) {
+                            Ok(v) => {
+                                let files = v["files"].as_array().cloned().unwrap_or_default();
+                                if files.is_empty() {
+                                    "No source symbols found.".to_owned()
+                                } else {
+                                    files
+                                        .iter()
+                                        .map(|f| {
+                                            let p = f["path"].as_str().unwrap_or("?");
+                                            let syms = f["symbols"]
+                                                .as_array()
+                                                .map(|a| {
+                                                    a.iter()
+                                                        .filter_map(Value::as_str)
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ")
+                                                })
+                                                .unwrap_or_default();
+                                            format!("- `{p}`: {syms}")
                                         })
-                                        .unwrap_or_default();
-                                    format!("- `{p}`: {syms}")
-                                })
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        }
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                }
+                            }
+                            Err(e) => format!("[repo_map error: {e}]"),
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
                     }
-                    Err(e) => format!("[repo_map error: {e}]"),
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::Rewind(target) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let result = match target {
-                    RewindTarget::Steps(steps) => {
-                        crate::engine::tools::restore_checkpoints(&ws_path, steps)
-                    }
-                    RewindTarget::Turn => {
-                        crate::engine::tools::restore_last_turn_checkpoints(&ws_path)
-                    }
-                };
-                let (text, status) = match result {
-                    Ok(v) => {
-                        let count = v["count"].as_u64().unwrap_or(0);
-                        let remaining = v["remaining"].as_u64().unwrap_or(0);
-                        let turn_suffix = v["turn_id"]
-                            .as_str()
-                            .map(|tid| format!(" from turn `{tid}`"))
-                            .unwrap_or_default();
-                        let paths: Vec<&str> = v["restored_items"]
-                            .as_array()
-                            .map(|items| {
-                                items.iter().filter_map(|it| it["path"].as_str()).collect()
-                            })
-                            .unwrap_or_default();
-                        if count == 1 {
-                            (
+                    NativeRoute::Rewind(target) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let result = match target {
+                            RewindTarget::Steps(steps) => {
+                                crate::engine::tools::restore_checkpoints(&ws_path, steps)
+                            }
+                            RewindTarget::Turn => {
+                                crate::engine::tools::restore_last_turn_checkpoints(&ws_path)
+                            }
+                        };
+                        let (text, status) = match result {
+                            Ok(v) => {
+                                let count = v["count"].as_u64().unwrap_or(0);
+                                let remaining = v["remaining"].as_u64().unwrap_or(0);
+                                let turn_suffix = v["turn_id"]
+                                    .as_str()
+                                    .map(|tid| format!(" from turn `{tid}`"))
+                                    .unwrap_or_default();
+                                let paths: Vec<&str> = v["restored_items"]
+                                    .as_array()
+                                    .map(|items| {
+                                        items.iter().filter_map(|it| it["path"].as_str()).collect()
+                                    })
+                                    .unwrap_or_default();
+                                if count == 1 {
+                                    (
                                 format!(
                                     "Rewound `{}`{turn_suffix} (remaining checkpoints: {remaining}).",
                                     paths.first().copied().unwrap_or("?")
                                 ),
                                 "ok",
                             )
-                        } else {
-                            (
+                                } else {
+                                    (
                                 format!(
                                     "Rewound {count} edit(s){turn_suffix}: {} (remaining checkpoints: {remaining}).",
                                     paths.join(", ")
                                 ),
                                 "ok",
                             )
-                        }
+                                }
+                            }
+                            Err(e) => (format!("[rewind: {e}]"), "failed"),
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
                     }
-                    Err(e) => (format!("[rewind: {e}]"), "failed"),
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Worktree(action, name) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = match crate::engine::tools::git_worktree(
-                    &ws_path,
-                    &action,
-                    name.as_deref(),
-                    allow_write,
-                ) {
-                    Ok(v) => (
-                        serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
-                        "ok",
-                    ),
-                    Err(e) => (format!("[worktree: {e}]"), "failed"),
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Mcp(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let discovered = crate::engine::mcp::discover_ecosystem_mcp_servers(&ws_path);
-                let lower = arg.to_ascii_lowercase();
-                let (text, status) = if lower == "connect --uvx" || lower == "uvx" {
-                    let uvx_servers = crate::engine::mcp::ecosystem_uvx_mcp_configs();
-                    match crate::engine::mcp::write_workspace_mcp_json(&ws_path, &uvx_servers) {
-                        Ok(n) => {
-                            let names: Vec<&str> =
-                                uvx_servers.iter().map(|s| s.name.as_str()).collect();
-                            (
+                    NativeRoute::Worktree(action, name) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = match crate::engine::tools::git_worktree(
+                            &ws_path,
+                            &action,
+                            name.as_deref(),
+                            allow_write,
+                        ) {
+                            Ok(v) => (
+                                serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string()),
+                                "ok",
+                            ),
+                            Err(e) => (format!("[worktree: {e}]"), "failed"),
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Mcp(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let discovered =
+                            crate::engine::mcp::discover_ecosystem_mcp_servers(&ws_path);
+                        let lower = arg.to_ascii_lowercase();
+                        let (text, status) = if lower == "connect --uvx" || lower == "uvx" {
+                            let uvx_servers = crate::engine::mcp::ecosystem_uvx_mcp_configs();
+                            match crate::engine::mcp::write_workspace_mcp_json(
+                                &ws_path,
+                                &uvx_servers,
+                            ) {
+                                Ok(n) => {
+                                    let names: Vec<&str> =
+                                        uvx_servers.iter().map(|s| s.name.as_str()).collect();
+                                    (
                                 format!(
                                     "Connected {n} zero-clone `uvx` ecosystem MCP server(s) in `.mcp.json`: `{}`.\nRun `/mcp probe` to verify connectivity.",
                                     names.join("`, `")
                                 ),
                                 "ok",
                             )
-                        }
-                        Err(e) => (format!("[mcp connect --uvx error: {e}]"), "failed"),
-                    }
-                } else if lower == "connect" {
-                    if discovered.is_empty() {
-                        (
+                                }
+                                Err(e) => (format!("[mcp connect --uvx error: {e}]"), "failed"),
+                            }
+                        } else if lower == "connect" {
+                            if discovered.is_empty() {
+                                (
                             "No sibling ecosystem MCP servers detected (expected `../financial-service`, `../healthcare-service`, `../erp-service`, `../Arthera`, or `services/aria-bots`).\nTip: run `/mcp connect --uvx` to connect published ecosystem services without cloning them.".to_owned(),
                             "ok",
                         )
-                    } else {
-                        match crate::engine::mcp::write_workspace_mcp_json(&ws_path, &discovered) {
-                            Ok(n) => {
-                                let names: Vec<&str> =
-                                    discovered.iter().map(|s| s.name.as_str()).collect();
-                                (
+                            } else {
+                                match crate::engine::mcp::write_workspace_mcp_json(
+                                    &ws_path,
+                                    &discovered,
+                                ) {
+                                    Ok(n) => {
+                                        let names: Vec<&str> =
+                                            discovered.iter().map(|s| s.name.as_str()).collect();
+                                        (
                                     format!(
                                         "Connected {n} ecosystem MCP server(s) in `.mcp.json`: `{}`.",
                                         names.join("`, `")
                                     ),
                                     "ok",
                                 )
+                                    }
+                                    Err(e) => (format!("[mcp connect error: {e}]"), "failed"),
+                                }
                             }
-                            Err(e) => (format!("[mcp connect error: {e}]"), "failed"),
-                        }
-                    }
-                } else if lower == "probe" || lower == "status" {
-                    let results = crate::engine::mcp::probe_workspace_mcp_servers(&ws_path);
-                    format_mcp_probe_report(&results)
-                } else {
-                    let configured = crate::engine::mcp::load_mcp_server_configs(&ws_path);
-                    let mut lines = Vec::new();
-                    if configured.is_empty() {
-                        lines.push("Configured MCP servers: (none)".to_owned());
-                    } else {
-                        lines.push(
+                        } else if lower == "probe" || lower == "status" {
+                            let results = crate::engine::mcp::probe_workspace_mcp_servers(&ws_path);
+                            format_mcp_probe_report(&results)
+                        } else {
+                            let configured = crate::engine::mcp::load_mcp_server_configs(&ws_path);
+                            let mut lines = Vec::new();
+                            if configured.is_empty() {
+                                lines.push("Configured MCP servers: (none)".to_owned());
+                            } else {
+                                lines.push(
                             "Configured MCP servers (run `/mcp probe` to test live connections):"
                                 .to_owned(),
                         );
-                        for s in &configured {
-                            lines.push(format!(
-                                "- `{}`: `{}` {}",
-                                s.name,
-                                s.command,
-                                s.args.join(" ")
-                            ));
-                        }
-                    }
-                    if !discovered.is_empty() {
-                        lines.push("\nDetected sibling ecosystem MCP servers (run `/mcp connect` to write `.mcp.json`):".to_owned());
-                        for s in &discovered {
-                            lines.push(format!(
-                                "- `{}`: `{}` {}",
-                                s.name,
-                                s.command,
-                                s.args.join(" ")
-                            ));
-                        }
-                    }
-                    (lines.join("\n"), "ok")
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Skills => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let mut skills = crate::engine::skills::discover_skills(&ws_path);
-                for (b, _) in crate::engine::skills::builtin_ecosystem_skills() {
-                    if !skills.iter().any(|s| s.name.eq_ignore_ascii_case(&b.name)) {
-                        skills.push(b);
-                    }
-                }
-                let mut mcp_reg = crate::engine::mcp::McpRegistry::load_from_workspace(&ws_path);
-                let mcp_skills = mcp_reg.discover_mcp_skills();
-                if !mcp_skills.is_empty() {
-                    let cmds: Vec<Value> = mcp_skills
-                        .iter()
-                        .map(|e| {
-                            json!({
-                                "name": format!("/{}", e.exposed_name),
-                                "description": if e.description.is_empty() {
-                                    format!("[MCP:{}] server skill", e.server)
-                                } else {
-                                    format!("[MCP] {}", e.description)
+                                for s in &configured {
+                                    lines.push(format!(
+                                        "- `{}`: `{}` {}",
+                                        s.name,
+                                        s.command,
+                                        s.args.join(" ")
+                                    ));
                                 }
-                            })
-                        })
-                        .collect();
-                    let _ = tx.send(json!({
-                        "protocol": 1,
-                        "type": "commands.updated",
-                        "commands": cmds
-                    }));
-                }
-                let total = skills.len() + mcp_skills.len();
-                let text = if total == 0 {
-                    "No skills found in `.aria/skills/` or `~/.aria/skills/`.".to_owned()
-                } else {
-                    let mut lines = vec![format!("Discovered {total} skill(s):")];
-                    for s in skills {
-                        let desc = if s.description.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" — {}", s.description)
+                            }
+                            if !discovered.is_empty() {
+                                lines.push("\nDetected sibling ecosystem MCP servers (run `/mcp connect` to write `.mcp.json`):".to_owned());
+                                for s in &discovered {
+                                    lines.push(format!(
+                                        "- `{}`: `{}` {}",
+                                        s.name,
+                                        s.command,
+                                        s.args.join(" ")
+                                    ));
+                                }
+                            }
+                            (lines.join("\n"), "ok")
                         };
-                        lines.push(format!("- `{}` [{}]{}", s.name, s.scope, desc));
-                    }
-                    for ms in mcp_skills {
-                        let desc = if ms.description.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" — {}", ms.description)
-                        };
-                        lines.push(format!("- `/{}` [mcp]{}", ms.exposed_name, desc));
-                    }
-                    lines.join("\n")
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::InvokeSkill { skill, args } => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                match crate::engine::skills::load_skill_content(&ws_path, &skill) {
-                    Err(err) => {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": format!("[skill error: {err}]")
-                        }));
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "turn.completed",
-                            "status": "failed"
-                        }));
-                    }
-                    Ok((info, body)) => {
-                        let policy = crate::engine::skills::read_skill_policy(&info.path);
-                        let effective_allow_write = allow_write && !policy.read_only;
-                        let user_goal = if args.is_empty() {
-                            format!("Apply the `{}` skill workflow.", info.name)
-                        } else {
-                            args
-                        };
-                        let combined_prompt = format!(
-                            "[Active Skill `{}` ({})]\n{}\n\n---\nUser request: {}",
-                            info.name, info.scope, body, user_goal
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
                         );
-                        if provider.eq_ignore_ascii_case("ollama") && !model.is_empty() {
+                    }
+                    NativeRoute::Skills => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let mut skills = crate::engine::skills::discover_skills(&ws_path);
+                        for (b, _) in crate::engine::skills::builtin_ecosystem_skills() {
+                            if !skills.iter().any(|s| s.name.eq_ignore_ascii_case(&b.name)) {
+                                skills.push(b);
+                            }
+                        }
+                        let mut mcp_reg =
+                            crate::engine::mcp::McpRegistry::load_from_workspace(&ws_path);
+                        let mcp_skills = mcp_reg.discover_mcp_skills();
+                        if !mcp_skills.is_empty() {
+                            let cmds: Vec<Value> = mcp_skills
+                                .iter()
+                                .map(|e| {
+                                    json!({
+                                        "name": format!("/{}", e.exposed_name),
+                                        "description": if e.description.is_empty() {
+                                            format!("[MCP:{}] server skill", e.server)
+                                        } else {
+                                            format!("[MCP] {}", e.description)
+                                        }
+                                    })
+                                })
+                                .collect();
                             let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "commands.updated",
+                                "commands": cmds
+                            }));
+                        }
+                        let total = skills.len() + mcp_skills.len();
+                        let text = if total == 0 {
+                            "No skills found in `.aria/skills/` or `~/.aria/skills/`.".to_owned()
+                        } else {
+                            let mut lines = vec![format!("Discovered {total} skill(s):")];
+                            for s in skills {
+                                let desc = if s.description.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" — {}", s.description)
+                                };
+                                lines.push(format!("- `{}` [{}]{}", s.name, s.scope, desc));
+                            }
+                            for ms in mcp_skills {
+                                let desc = if ms.description.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" — {}", ms.description)
+                                };
+                                lines.push(format!("- `/{}` [mcp]{}", ms.exposed_name, desc));
+                            }
+                            lines.join("\n")
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                    }
+                    NativeRoute::InvokeSkill { skill, args } => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        match crate::engine::skills::load_skill_content(&ws_path, &skill) {
+                            Err(err) => {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "answer.delta",
+                                    "text": format!("[skill error: {err}]")
+                                }));
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "turn.completed",
+                                    "status": "failed"
+                                }));
+                            }
+                            Ok((info, body)) => {
+                                let policy = crate::engine::skills::read_skill_policy(&info.path);
+                                let effective_allow_write = allow_write && !policy.read_only;
+                                let user_goal = if args.is_empty() {
+                                    format!("Apply the `{}` skill workflow.", info.name)
+                                } else {
+                                    args
+                                };
+                                let combined_prompt = format!(
+                                    "[Active Skill `{}` ({})]\n{}\n\n---\nUser request: {}",
+                                    info.name, info.scope, body, user_goal
+                                );
+                                if provider.eq_ignore_ascii_case("ollama") && !model.is_empty() {
+                                    let _ = tx.send(json!({
                                 "protocol": 1,
                                 "type": "turn.phase",
                                 "phase": "plan",
                                 "label": format!("Running skill `{}` with {model}…", info.name)
                             }));
-                            let mut streamed = String::new();
-                            let res =
+                                    let mut streamed = String::new();
+                                    let res =
                                 crate::engine::agent::run_native_agent_with_history_streaming_steerable(
                                     &url,
                                     &model,
@@ -1910,119 +1984,131 @@ pub(super) fn try_dispatch_native_turn(
                                         }));
                                     },
                                 );
-                            let status = match res {
-                                Ok(answer) => {
-                                    if streamed.is_empty() {
-                                        let _ = tx.send(json!({
-                                            "protocol": 1,
-                                            "type": "answer.delta",
-                                            "text": answer
-                                        }));
-                                    } else if let Some(tail) = answer.strip_prefix(&streamed) {
-                                        if !tail.is_empty() {
+                                    let status = match res {
+                                        Ok(answer) => {
+                                            if streamed.is_empty() {
+                                                let _ = tx.send(json!({
+                                                    "protocol": 1,
+                                                    "type": "answer.delta",
+                                                    "text": answer
+                                                }));
+                                            } else if let Some(tail) =
+                                                answer.strip_prefix(&streamed)
+                                            {
+                                                if !tail.is_empty() {
+                                                    let _ = tx.send(json!({
+                                                        "protocol": 1,
+                                                        "type": "answer.delta",
+                                                        "text": tail
+                                                    }));
+                                                }
+                                            }
+                                            persist_native_turn(
+                                                &tx,
+                                                &session_id,
+                                                &workspace,
+                                                &model,
+                                                &combined_prompt,
+                                                &answer,
+                                            );
+                                            "ok"
+                                        }
+                                        Err(e) if e == "cancelled" => "cancelled",
+                                        Err(e) => {
                                             let _ = tx.send(json!({
                                                 "protocol": 1,
                                                 "type": "answer.delta",
-                                                "text": tail
+                                                "text": format!("[{e}]")
                                             }));
+                                            "failed"
                                         }
-                                    }
-                                    persist_native_turn(
-                                        &tx,
-                                        &session_id,
-                                        &workspace,
-                                        &model,
-                                        &combined_prompt,
-                                        &answer,
-                                    );
-                                    "ok"
-                                }
-                                Err(e) if e == "cancelled" => "cancelled",
-                                Err(e) => {
-                                    let _ = tx.send(json!({
-                                        "protocol": 1,
-                                        "type": "answer.delta",
-                                        "text": format!("[{e}]")
-                                    }));
-                                    "failed"
-                                }
-                            };
-                            let _ = tx.send(
+                                    };
+                                    let _ = tx.send(
                                 json!({"protocol": 1, "type": "turn.completed", "status": status}),
                             );
-                        } else {
-                            let _ = tx.send(json!({
+                                } else {
+                                    let _ = tx.send(json!({
                                 "protocol": 1,
                                 "type": "answer.delta",
                                 "text": format!("Loaded skill `{}` [{}]:\n\n{}", info.name, info.scope, body)
                             }));
-                            let _ = tx.send(
+                                    let _ = tx.send(
                                 json!({"protocol": 1, "type": "turn.completed", "status": "ok"}),
                             );
+                                }
+                            }
                         }
                     }
-                }
-            }
-            NativeRoute::Init(force) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = match crate::engine::skills::generate_aria_md(&ws_path, force)
-                {
-                    Ok((path, true)) => (
-                        format!("Generated `{}` for this project.", path.display()),
-                        "ok",
-                    ),
-                    Ok((path, false)) => (
-                        format!(
-                            "`{}` already exists (pass `/init --force` to overwrite).",
-                            path.display()
-                        ),
-                        "ok",
-                    ),
-                    Err(e) => (format!("[init error: {e}]"), "failed"),
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Doctor(arg) => {
-                if local_only {
-                    let _ = tx.send(json!({"protocol":1, "type":"answer.delta", "text":"Use /health to check this --local session's Ollama server without cloud probes."}));
-                    let _ = tx.send(json!({"protocol":1, "type":"turn.completed", "status":"ok"}));
-                    return;
-                }
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = if arg.is_empty() {
-                    let legacy = build_native_doctor_report(&ws_path);
-                    let (structured, st) =
-                        crate::engine::doctor::handle_doctor_command(&ws_path, "", zh);
-                    (format!("{structured}\n\n{legacy}"), st)
-                } else {
-                    crate::engine::doctor::handle_doctor_command(&ws_path, &arg, zh)
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Config => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let mode = crate::engine::sandbox::SandboxMode::from_env();
-                let mode_str = mode.as_str();
-                let mcp_count = crate::engine::mcp::load_mcp_server_configs(&ws_path).len();
-                let hooks_count = crate::engine::hooks::HookRegistry::load(&ws_path)
-                    .rules()
-                    .len();
-                let text = format!(
+                    NativeRoute::Init(force) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) =
+                            match crate::engine::skills::generate_aria_md(&ws_path, force) {
+                                Ok((path, true)) => (
+                                    format!("Generated `{}` for this project.", path.display()),
+                                    "ok",
+                                ),
+                                Ok((path, false)) => (
+                                    format!(
+                                        "`{}` already exists (pass `/init --force` to overwrite).",
+                                        path.display()
+                                    ),
+                                    "ok",
+                                ),
+                                Err(e) => (format!("[init error: {e}]"), "failed"),
+                            };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Doctor(arg) => {
+                        if local_only {
+                            let _ = tx.send(json!({"protocol":1, "type":"answer.delta", "text":"Use /health to check this --local session's Ollama server without cloud probes."}));
+                            let _ = tx.send(
+                                json!({"protocol":1, "type":"turn.completed", "status":"ok"}),
+                            );
+                            return;
+                        }
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = if arg.is_empty() {
+                            let legacy = build_native_doctor_report(&ws_path);
+                            let (structured, st) =
+                                crate::engine::doctor::handle_doctor_command(&ws_path, "", zh);
+                            (format!("{structured}\n\n{legacy}"), st)
+                        } else {
+                            crate::engine::doctor::handle_doctor_command(&ws_path, &arg, zh)
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Config => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let mode = crate::engine::sandbox::SandboxMode::from_env();
+                        let mode_str = mode.as_str();
+                        let mcp_count = crate::engine::mcp::load_mcp_server_configs(&ws_path).len();
+                        let hooks_count = crate::engine::hooks::HookRegistry::load(&ws_path)
+                            .rules()
+                            .len();
+                        let text = format!(
                     "Native Configuration:\n- Provider / Model: `{}` / `{}`\n- Workspace: `{}`\n- Write mode: `{}` (toggle with `/write-mode on|off`)\n- Sandbox mode: `{mode_str}` (`ARIA_SANDBOX_MODE`)\n- MCP servers configured: {mcp_count} (`/mcp` · `/mcp probe`)\n- Lifecycle hooks: {hooks_count} (`/hooks` · `/hooks init`)",
                     if provider.is_empty() { "ollama" } else { &provider },
                     if model.is_empty() { "default" } else { &model },
                     ws_path.display(),
                     if allow_write { "enabled" } else { "read-only" },
                 );
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::Permissions(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = if arg.eq_ignore_ascii_case("init") {
-                    match crate::engine::permissions::write_default_settings_if_missing(&ws_path) {
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                    }
+                    NativeRoute::Permissions(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = if arg.eq_ignore_ascii_case("init") {
+                            match crate::engine::permissions::write_default_settings_if_missing(&ws_path) {
                         Ok(path) => (
                             format!(
                                 "Permission settings ready at `{}` (edit `permissions.allow` / `permissions.deny`).",
@@ -2032,34 +2118,35 @@ pub(super) fn try_dispatch_native_turn(
                         ),
                         Err(e) => (format!("[permissions init error: {e}]"), "failed"),
                     }
-                } else {
-                    let mode = crate::engine::sandbox::SandboxMode::from_env();
-                    let mode_str = mode.as_str();
-                    let hooks_count = crate::engine::hooks::HookRegistry::load(&ws_path)
-                        .rules()
-                        .len();
-                    let policy = crate::engine::permissions::PermissionPolicy::load(&ws_path);
-                    let allow_summary = if policy.allow.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        policy.allow.join(", ")
-                    };
-                    let deny_summary = if policy.deny.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        policy.deny.join(", ")
-                    };
-                    let ask_summary = if policy.ask.is_empty() {
-                        "none".to_owned()
-                    } else {
-                        policy.ask.join(", ")
-                    };
-                    let load_summary = if policy.load_errors.is_empty() {
-                        "ok".to_owned()
-                    } else {
-                        policy.load_errors.join("; ")
-                    };
-                    (
+                        } else {
+                            let mode = crate::engine::sandbox::SandboxMode::from_env();
+                            let mode_str = mode.as_str();
+                            let hooks_count = crate::engine::hooks::HookRegistry::load(&ws_path)
+                                .rules()
+                                .len();
+                            let policy =
+                                crate::engine::permissions::PermissionPolicy::load(&ws_path);
+                            let allow_summary = if policy.allow.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                policy.allow.join(", ")
+                            };
+                            let deny_summary = if policy.deny.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                policy.deny.join(", ")
+                            };
+                            let ask_summary = if policy.ask.is_empty() {
+                                "none".to_owned()
+                            } else {
+                                policy.ask.join(", ")
+                            };
+                            let load_summary = if policy.load_errors.is_empty() {
+                                "ok".to_owned()
+                            } else {
+                                policy.load_errors.join("; ")
+                            };
+                            (
                         format!(
                             "Permissions & Guardrails:\n- Declarative mode (`.aria/settings.json`): `{}` (run `/permissions init` to create starter rules)\n- Allow rules: {}\n- Ask rules: {}\n- Deny rules: {}\n- Shared surfaces: network (`web_fetch`/`web_search`/`WebFetch`/`WebSearch`/`Network`) and command (`run_command`/`Bash`/`process`) use the same deny > ask > allow evaluation\n- Settings JSON: {}\n- Workspace writes: `{}` (change with `/write-mode on` or `/write-mode off`)\n- OS shell sandbox: `{mode_str}` (set `ARIA_SANDBOX_MODE=workspace-write|read-only`)\n- Pre/Post/Stop hooks: {hooks_count} rule(s) loaded (manage with `/hooks` or `/hooks init`)",
                             policy.mode.as_str(),
@@ -2071,430 +2158,505 @@ pub(super) fn try_dispatch_native_turn(
                         ),
                         "ok",
                     )
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Hooks(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = if arg.eq_ignore_ascii_case("init") {
-                    match crate::engine::hooks::write_default_hooks_if_missing(&ws_path) {
-                        Ok((path, true)) => (
-                            format!("Created starter lifecycle hooks at `{}`.", path.display()),
-                            "ok",
-                        ),
-                        Ok((path, false)) => (
-                            format!("`{}` already exists (left unchanged).", path.display()),
-                            "ok",
-                        ),
-                        Err(e) => (format!("[hooks init error: {e}]"), "failed"),
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
                     }
-                } else if arg.eq_ignore_ascii_case("trust") {
-                    match crate::engine::trust::trust_workspace_config(
-                        &ws_path,
-                        crate::engine::trust::WorkspaceConfigKind::Hooks,
-                    ) {
-                        Ok(hash) => (
-                            format!(
-                                "Trusted workspace `.aria/hooks.json` (sha256: `{}`).",
-                                &hash[..16.min(hash.len())]
-                            ),
-                            "ok",
-                        ),
-                        Err(e) => (format!("[hooks trust error: {e}]"), "failed"),
-                    }
-                } else {
-                    let trust = crate::engine::trust::check_workspace_config_trust(
-                        &ws_path,
-                        crate::engine::trust::WorkspaceConfigKind::Hooks,
-                    );
-                    let reg = crate::engine::hooks::HookRegistry::load(&ws_path);
-                    let rules = reg.rules();
-                    let mut lines = vec![format!(
-                        "Workspace `.aria/hooks.json` trust state: `{}`",
-                        trust.as_str()
-                    )];
-                    if let Some(reason) = reg.skipped_workspace_reason() {
-                        lines.push(format!("- {reason}"));
-                    }
-                    if rules.is_empty() {
-                        lines.push(
+                    NativeRoute::Hooks(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = if arg.eq_ignore_ascii_case("init") {
+                            match crate::engine::hooks::write_default_hooks_if_missing(&ws_path) {
+                                Ok((path, true)) => (
+                                    format!(
+                                        "Created starter lifecycle hooks at `{}`.",
+                                        path.display()
+                                    ),
+                                    "ok",
+                                ),
+                                Ok((path, false)) => (
+                                    format!(
+                                        "`{}` already exists (left unchanged).",
+                                        path.display()
+                                    ),
+                                    "ok",
+                                ),
+                                Err(e) => (format!("[hooks init error: {e}]"), "failed"),
+                            }
+                        } else if arg.eq_ignore_ascii_case("trust") {
+                            match crate::engine::trust::trust_workspace_config(
+                                &ws_path,
+                                crate::engine::trust::WorkspaceConfigKind::Hooks,
+                            ) {
+                                Ok(hash) => (
+                                    format!(
+                                        "Trusted workspace `.aria/hooks.json` (sha256: `{}`).",
+                                        &hash[..16.min(hash.len())]
+                                    ),
+                                    "ok",
+                                ),
+                                Err(e) => (format!("[hooks trust error: {e}]"), "failed"),
+                            }
+                        } else {
+                            let trust = crate::engine::trust::check_workspace_config_trust(
+                                &ws_path,
+                                crate::engine::trust::WorkspaceConfigKind::Hooks,
+                            );
+                            let reg = crate::engine::hooks::HookRegistry::load(&ws_path);
+                            let rules = reg.rules();
+                            let mut lines = vec![format!(
+                                "Workspace `.aria/hooks.json` trust state: `{}`",
+                                trust.as_str()
+                            )];
+                            if let Some(reason) = reg.skipped_workspace_reason() {
+                                lines.push(format!("- {reason}"));
+                            }
+                            if rules.is_empty() {
+                                lines.push(
                             "No active lifecycle hooks loaded. Run `/hooks init` to create `.aria/hooks.json` or `/hooks trust` to trust an existing file.".to_owned(),
                         );
-                    } else {
-                        lines.push(format!("Active lifecycle hooks ({}):", rules.len()));
-                        for r in rules {
-                            lines.push(format!(
-                                "- `{}` matcher=`{}` -> `{}`",
-                                r.event.as_str(),
-                                r.matcher,
-                                r.command
-                            ));
-                        }
+                            } else {
+                                lines.push(format!("Active lifecycle hooks ({}):", rules.len()));
+                                for r in rules {
+                                    lines.push(format!(
+                                        "- `{}` matcher=`{}` -> `{}`",
+                                        r.event.as_str(),
+                                        r.matcher,
+                                        r.command
+                                    ));
+                                }
+                            }
+                            (lines.join("\n"), "ok")
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
                     }
-                    (lines.join("\n"), "ok")
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Sandbox => {
-                let mode = crate::engine::sandbox::SandboxMode::from_env();
-                let network = crate::engine::sandbox::SandboxNetworkMode::from_env();
-                let backend = crate::engine::sandbox::SandboxBackend::detect();
-                let text = format!(
+                    NativeRoute::Sandbox => {
+                        let mode = crate::engine::sandbox::SandboxMode::from_env();
+                        let network = crate::engine::sandbox::SandboxNetworkMode::from_env();
+                        let backend = crate::engine::sandbox::SandboxBackend::detect();
+                        let text = format!(
                     "Sandbox mode: `{}` (network: `{}`, backend: `{}`).\nSet `ARIA_SANDBOX_MODE=workspace-write` or `read-only` to enforce OS-level shell isolation, and `ARIA_SANDBOX_NETWORK=deny` to disable outbound network access. Missing backends fail closed unless `ARIA_SANDBOX_ALLOW_UNSANDBOXED=1`.",
                     mode.as_str(),
                     network.as_str(),
                     backend.as_str(),
                 );
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::Compact | NativeRoute::Context => {}
-            NativeRoute::Roi => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let text = crate::engine::roi::build_roi_scorecard(
-                    &ws_path,
-                    &provider,
-                    &model,
-                    allow_write,
-                    &history,
-                    zh,
-                );
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-            }
-            NativeRoute::Memory(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) =
-                    crate::engine::memory::handle_memory_command(&ws_path, &arg, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Todo(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = crate::engine::memory::handle_todo_command(&ws_path, &arg, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Note(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = match crate::engine::memory::append_aria_note(&ws_path, &arg) {
-                    Ok(path) => (format!("Saved note to `{}`.", path.display()), "ok"),
-                    Err(e) => (e, "ok"),
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Workflow(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = crate::engine::workflow::handle_workflow_command(
-                    &ws_path,
-                    &arg,
-                    allow_write,
-                    zh,
-                );
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Export(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) =
-                    match crate::sessions::export_transcript(&ws_path, &model, &history, &arg) {
-                        Ok(path) => (
-                            format!(
-                                "Exported {} messages to `{}`.",
-                                history.len(),
-                                path.display()
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                    }
+                    NativeRoute::Compact | NativeRoute::Context => {}
+                    NativeRoute::Roi => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let text = crate::engine::roi::build_roi_scorecard(
+                            &ws_path,
+                            &provider,
+                            &model,
+                            allow_write,
+                            &history,
+                            zh,
+                        );
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx
+                            .send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
+                    }
+                    NativeRoute::Memory(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) =
+                            crate::engine::memory::handle_memory_command(&ws_path, &arg, zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Todo(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) =
+                            crate::engine::memory::handle_todo_command(&ws_path, &arg, zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Note(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) =
+                            match crate::engine::memory::append_aria_note(&ws_path, &arg) {
+                                Ok(path) => (format!("Saved note to `{}`.", path.display()), "ok"),
+                                Err(e) => (e, "ok"),
+                            };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Workflow(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = crate::engine::workflow::handle_workflow_command(
+                            &ws_path,
+                            &arg,
+                            allow_write,
+                            zh,
+                        );
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Export(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = match crate::sessions::export_transcript(
+                            &ws_path, &model, &history, &arg,
+                        ) {
+                            Ok(path) => (
+                                format!(
+                                    "Exported {} messages to `{}`.",
+                                    history.len(),
+                                    path.display()
+                                ),
+                                "ok",
                             ),
-                            "ok",
-                        ),
-                        Err(e) => (format!("[export error: {e}]"), "failed"),
-                    };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::ExportReport(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = crate::engine::report::handle_export_report_command(
-                    &ws_path,
-                    &arg,
-                    allow_write,
-                    zh,
-                );
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Plan(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = crate::engine::plan::handle_plan_command(&ws_path, &arg, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::ApplyPlan(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) =
-                    crate::engine::plan::handle_apply_plan_command(&ws_path, &arg, allow_write, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Artifacts(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = crate::engine::artifacts::handle_artifacts_command(
-                    &ws_path,
-                    &arg,
-                    allow_write,
-                    zh,
-                );
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Canvas(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) =
-                    crate::engine::canvas::handle_canvas_command(&ws_path, &arg, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Daemon(arg) => {
-                let (text, status) = crate::engine::daemon::handle_daemon_command(&arg, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Login => {
-                let (text, status) = crate::engine::auth::handle_login_command(zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Logout => {
-                let (text, status) = crate::engine::auth::handle_logout_command(zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Whoami => {
-                let (text, status) = crate::engine::auth::handle_whoami_command(zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Privacy(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) =
-                    crate::engine::privacy::handle_privacy_command(&ws_path, &arg, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Feedback(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) = crate::engine::privacy::handle_feedback_command(
-                    &ws_path, &model, &history, &arg,
-                );
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Ecosystem(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) =
-                    crate::engine::ecosystem::handle_ecosystem_command(&ws_path, &arg, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Eval(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) =
-                    crate::engine::eval::handle_eval_command(&ws_path, &arg, allow_write, zh);
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Proof(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let target = if arg.is_empty() || arg == "latest" || arg == "--latest" {
-                    ws_path.join(".aria/proofs/latest.json")
-                } else {
-                    let p = std::path::PathBuf::from(&arg);
-                    if p.is_absolute() {
-                        p
-                    } else {
-                        ws_path.join(p)
+                            Err(e) => (format!("[export error: {e}]"), "failed"),
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
                     }
-                };
-                let (text, status) =
-                    match crate::engine::proof::verify_proof_file(&ws_path, &target) {
-                        Ok(report) => {
-                            let raw = std::fs::read_to_string(&target).unwrap_or_default();
-                            let val: Value =
-                                serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-                            let md = crate::engine::proof::render_proof_markdown_from_value(
-                                &val,
-                                Some(&report),
-                            );
-                            let st = if report.valid { "ok" } else { "failed" };
-                            (md, st)
-                        }
-                        Err(e) => (format!("Proof verification unavailable: {e}"), "failed"),
-                    };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Brief(arg) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let mut parts = arg.split_whitespace();
-                let (text, status) = match parts.next() {
-                    None | Some("list") => {
-                        let slugs = crate::engine::research_brief::list_research_briefs(&ws_path);
-                        if slugs.is_empty() {
-                            ("No research briefs saved yet. Use `research_brief` tool (action=save) to create one.".to_owned(), "ok")
+                    NativeRoute::ExportReport(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = crate::engine::report::handle_export_report_command(
+                            &ws_path,
+                            &arg,
+                            allow_write,
+                            zh,
+                        );
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Plan(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) =
+                            crate::engine::plan::handle_plan_command(&ws_path, &arg, zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::ApplyPlan(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = crate::engine::plan::handle_apply_plan_command(
+                            &ws_path,
+                            &arg,
+                            allow_write,
+                            zh,
+                        );
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Artifacts(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = crate::engine::artifacts::handle_artifacts_command(
+                            &ws_path,
+                            &arg,
+                            allow_write,
+                            zh,
+                        );
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Canvas(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) =
+                            crate::engine::canvas::handle_canvas_command(&ws_path, &arg, zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Daemon(arg) => {
+                        let (text, status) = crate::engine::daemon::handle_daemon_command(&arg, zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Login => {
+                        let (text, status) = crate::engine::auth::handle_login_command(zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Logout => {
+                        let (text, status) = crate::engine::auth::handle_logout_command(zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Whoami => {
+                        let (text, status) = crate::engine::auth::handle_whoami_command(zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Privacy(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) =
+                            crate::engine::privacy::handle_privacy_command(&ws_path, &arg, zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Feedback(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = crate::engine::privacy::handle_feedback_command(
+                            &ws_path, &model, &history, &arg,
+                        );
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Ecosystem(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) =
+                            crate::engine::ecosystem::handle_ecosystem_command(&ws_path, &arg, zh);
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Eval(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = crate::engine::eval::handle_eval_command(
+                            &ws_path,
+                            &arg,
+                            allow_write,
+                            zh,
+                        );
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Proof(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let target = if arg.is_empty() || arg == "latest" || arg == "--latest" {
+                            ws_path.join(".aria/proofs/latest.json")
                         } else {
-                            let body = slugs
-                                .into_iter()
-                                .map(|s| format!("- `{s}`"))
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            (format!("Saved research briefs:\n{body}\n\nUse `/brief show <slug>` to load."), "ok")
-                        }
-                    }
-                    Some("show") | Some("load") => match parts.next() {
-                        Some(slug) => {
-                            match crate::engine::research_brief::load_research_brief(&ws_path, slug)
-                            {
-                                Ok(md) => (md, "ok"),
-                                Err(e) => (format!("Failed to load brief `{slug}`: {e}"), "failed"),
+                            let p = std::path::PathBuf::from(&arg);
+                            if p.is_absolute() {
+                                p
+                            } else {
+                                ws_path.join(p)
                             }
-                        }
-                        None => ("Usage: /brief [list | show <slug>]".to_owned(), "failed"),
-                    },
-                    Some(slug) => {
-                        match crate::engine::research_brief::load_research_brief(&ws_path, slug) {
-                            Ok(md) => (md, "ok"),
-                            Err(e) => (format!("Failed to load brief `{slug}`: {e}"), "failed"),
-                        }
+                        };
+                        let (text, status) =
+                            match crate::engine::proof::verify_proof_file(&ws_path, &target) {
+                                Ok(report) => {
+                                    let raw = std::fs::read_to_string(&target).unwrap_or_default();
+                                    let val: Value =
+                                        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+                                    let md = crate::engine::proof::render_proof_markdown_from_value(
+                                        &val,
+                                        Some(&report),
+                                    );
+                                    let st = if report.valid { "ok" } else { "failed" };
+                                    (md, st)
+                                }
+                                Err(e) => {
+                                    (format!("Proof verification unavailable: {e}"), "failed")
+                                }
+                            };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
                     }
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Undo => {}
-            NativeRoute::Verify(target) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let (text, status) =
-                    match crate::engine::tools::verify_workspace(&ws_path, target.as_deref()) {
-                        Ok(v) => {
-                            let passed = v["passed"].as_bool().unwrap_or(false);
-                            let cmd = v["command"].as_str().unwrap_or("");
-                            let stdout = v["stdout"].as_str().unwrap_or("").trim();
-                            let stderr = v["stderr"].as_str().unwrap_or("").trim();
-                            let mut body = format!(
-                                "Verification `{cmd}`: **{}**",
-                                if passed { "PASSED" } else { "FAILED" }
+                    NativeRoute::Brief(arg) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let mut parts = arg.split_whitespace();
+                        let (text, status) = match parts.next() {
+                            None | Some("list") => {
+                                let slugs =
+                                    crate::engine::research_brief::list_research_briefs(&ws_path);
+                                if slugs.is_empty() {
+                                    ("No research briefs saved yet. Use `research_brief` tool (action=save) to create one.".to_owned(), "ok")
+                                } else {
+                                    let body = slugs
+                                        .into_iter()
+                                        .map(|s| format!("- `{s}`"))
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    (format!("Saved research briefs:\n{body}\n\nUse `/brief show <slug>` to load."), "ok")
+                                }
+                            }
+                            Some("show") | Some("load") => match parts.next() {
+                                Some(slug) => {
+                                    match crate::engine::research_brief::load_research_brief(
+                                        &ws_path, slug,
+                                    ) {
+                                        Ok(md) => (md, "ok"),
+                                        Err(e) => (
+                                            format!("Failed to load brief `{slug}`: {e}"),
+                                            "failed",
+                                        ),
+                                    }
+                                }
+                                None => ("Usage: /brief [list | show <slug>]".to_owned(), "failed"),
+                            },
+                            Some(slug) => {
+                                match crate::engine::research_brief::load_research_brief(
+                                    &ws_path, slug,
+                                ) {
+                                    Ok(md) => (md, "ok"),
+                                    Err(e) => {
+                                        (format!("Failed to load brief `{slug}`: {e}"), "failed")
+                                    }
+                                }
+                            }
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Undo => {}
+                    NativeRoute::Verify(target) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let (text, status) = match crate::engine::tools::verify_workspace(
+                            &ws_path,
+                            target.as_deref(),
+                        ) {
+                            Ok(v) => {
+                                let passed = v["passed"].as_bool().unwrap_or(false);
+                                let cmd = v["command"].as_str().unwrap_or("");
+                                let stdout = v["stdout"].as_str().unwrap_or("").trim();
+                                let stderr = v["stderr"].as_str().unwrap_or("").trim();
+                                let mut body = format!(
+                                    "Verification `{cmd}`: **{}**",
+                                    if passed { "PASSED" } else { "FAILED" }
+                                );
+                                if !stdout.is_empty() {
+                                    body.push_str(&format!("\n```\n{stdout}\n```"));
+                                }
+                                if !stderr.is_empty() {
+                                    body.push_str(&format!("\n```\n{stderr}\n```"));
+                                }
+                                (body, if passed { "ok" } else { "failed" })
+                            }
+                            Err(e) => (format!("[verify error: {e}]"), "failed"),
+                        };
+                        let _ =
+                            tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::Review(target) => {
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let arg_str = target.as_deref().unwrap_or("");
+                        if arg_str.contains("--json")
+                            || arg_str.contains("--staged")
+                            || arg_str.contains("--base")
+                            || arg_str.contains("--commit")
+                            || !provider.eq_ignore_ascii_case("ollama")
+                        {
+                            let (text, status) =
+                                crate::engine::review::handle_review_command(&ws_path, arg_str, zh);
+                            let _ = tx
+                                .send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
+                            let _ = tx.send(
+                                json!({"protocol": 1, "type": "turn.completed", "status": status}),
                             );
-                            if !stdout.is_empty() {
-                                body.push_str(&format!("\n```\n{stdout}\n```"));
-                            }
-                            if !stderr.is_empty() {
-                                body.push_str(&format!("\n```\n{stderr}\n```"));
-                            }
-                            (body, if passed { "ok" } else { "failed" })
+                            return;
                         }
-                        Err(e) => (format!("[verify error: {e}]"), "failed"),
-                    };
-                let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::Review(target) => {
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let arg_str = target.as_deref().unwrap_or("");
-                if arg_str.contains("--json")
-                    || arg_str.contains("--staged")
-                    || arg_str.contains("--base")
-                    || arg_str.contains("--commit")
-                    || !provider.eq_ignore_ascii_case("ollama")
-                {
-                    let (text, status) =
-                        crate::engine::review::handle_review_command(&ws_path, arg_str, zh);
-                    let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": text}));
-                    let _ =
-                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-                    return;
-                }
-                let status_out = crate::engine::tools::git_status(&ws_path)
-                    .ok()
-                    .and_then(|v| v["status"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                let mut diff_out =
-                    crate::engine::tools::git_diff(&ws_path, target.as_deref(), false)
-                        .ok()
-                        .and_then(|v| v["diff"].as_str().map(str::to_owned))
-                        .unwrap_or_default();
-                if diff_out.trim().is_empty() {
-                    diff_out = crate::engine::tools::git_diff(&ws_path, target.as_deref(), true)
-                        .ok()
-                        .and_then(|v| v["diff"].as_str().map(str::to_owned))
-                        .unwrap_or_default();
-                }
-                if status_out.trim().is_empty() && diff_out.trim().is_empty() {
-                    let msg = if zh {
-                        "工作区干净，暂无未提交改动需要审查。"
-                    } else {
-                        "Working tree is clean — nothing to review."
-                    };
-                    let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
-                    let _ =
-                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": "ok"}));
-                    return;
-                }
-                let clipped_diff: String = diff_out.chars().take(12000).collect();
-                let review_prompt = format!(
+                        let status_out = crate::engine::tools::git_status(&ws_path)
+                            .ok()
+                            .and_then(|v| v["status"].as_str().map(str::to_owned))
+                            .unwrap_or_default();
+                        let mut diff_out =
+                            crate::engine::tools::git_diff(&ws_path, target.as_deref(), false)
+                                .ok()
+                                .and_then(|v| v["diff"].as_str().map(str::to_owned))
+                                .unwrap_or_default();
+                        if diff_out.trim().is_empty() {
+                            diff_out =
+                                crate::engine::tools::git_diff(&ws_path, target.as_deref(), true)
+                                    .ok()
+                                    .and_then(|v| v["diff"].as_str().map(str::to_owned))
+                                    .unwrap_or_default();
+                        }
+                        if status_out.trim().is_empty() && diff_out.trim().is_empty() {
+                            let msg = if zh {
+                                "工作区干净，暂无未提交改动需要审查。"
+                            } else {
+                                "Working tree is clean — nothing to review."
+                            };
+                            let _ = tx
+                                .send(json!({"protocol": 1, "type": "answer.delta", "text": msg}));
+                            let _ = tx.send(
+                                json!({"protocol": 1, "type": "turn.completed", "status": "ok"}),
+                            );
+                            return;
+                        }
+                        let clipped_diff: String = diff_out.chars().take(12000).collect();
+                        let review_prompt = format!(
                     "Review these uncommitted workspace changes for bugs, security issues, edge cases, and code quality. Be concise and actionable.\n\n## git status\n```\n{}\n```\n\n## git diff\n```diff\n{}\n```",
                     status_out.trim(),
                     clipped_diff.trim()
                 );
-                let mut status = "ok";
-                if !model.is_empty() && provider.eq_ignore_ascii_case("ollama") {
-                    let sys = format!(
-                        "{}\nCurrent workspace path: `{}`.",
-                        crate::engine::policy::general_system_prompt("today"),
-                        workspace
-                    );
-                    match crate::engine::ollama::stream_chat_with_history_cancelable(
-                        &url,
-                        &model,
-                        &sys,
-                        &[],
-                        &review_prompt,
-                        local_only,
-                        timeout,
-                        || cancel.is_cancelled(),
-                        |delta| {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "answer.delta",
-                                "text": delta
-                            }));
-                        },
-                    ) {
-                        Ok(_) => {}
-                        Err(e) if e == "cancelled" => status = "cancelled",
-                        Err(e) => {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "answer.delta",
-                                "text": format!("\n[{e}]")
-                            }));
-                            status = "failed";
-                        }
-                    }
-                } else if !local_only && !model.is_empty() {
-                    if let Some(cloud) = crate::engine::cloud::CloudProvider::from_id(&provider) {
-                        if cloud.resolve_api_key().is_some() {
+                        let mut status = "ok";
+                        if !model.is_empty() && provider.eq_ignore_ascii_case("ollama") {
                             let sys = format!(
                                 "{}\nCurrent workspace path: `{}`.",
                                 crate::engine::policy::general_system_prompt("today"),
                                 workspace
                             );
-                            match crate::engine::cloud::stream_cloud_chat_cancelable(
-                                cloud,
+                            match crate::engine::ollama::stream_chat_with_history_cancelable(
+                                &url,
                                 &model,
                                 &sys,
+                                &[],
                                 &review_prompt,
+                                local_only,
                                 timeout,
                                 || cancel.is_cancelled(),
                                 |delta| {
@@ -2516,58 +2678,101 @@ pub(super) fn try_dispatch_native_turn(
                                     status = "failed";
                                 }
                             }
-                        } else {
-                            let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": review_prompt}));
-                        }
-                    } else {
-                        let _ = tx.send(
+                        } else if !local_only && !model.is_empty() {
+                            if let Some(cloud) =
+                                crate::engine::cloud::CloudProvider::from_id(&provider)
+                            {
+                                if cloud.resolve_api_key().is_some() {
+                                    let sys = format!(
+                                        "{}\nCurrent workspace path: `{}`.",
+                                        crate::engine::policy::general_system_prompt("today"),
+                                        workspace
+                                    );
+                                    match crate::engine::cloud::stream_cloud_chat_cancelable(
+                                        cloud,
+                                        &model,
+                                        &sys,
+                                        &review_prompt,
+                                        timeout,
+                                        || cancel.is_cancelled(),
+                                        |delta| {
+                                            let _ = tx.send(json!({
+                                                "protocol": 1,
+                                                "type": "answer.delta",
+                                                "text": delta
+                                            }));
+                                        },
+                                    ) {
+                                        Ok(_) => {}
+                                        Err(e) if e == "cancelled" => status = "cancelled",
+                                        Err(e) => {
+                                            let _ = tx.send(json!({
+                                                "protocol": 1,
+                                                "type": "answer.delta",
+                                                "text": format!("\n[{e}]")
+                                            }));
+                                            status = "failed";
+                                        }
+                                    }
+                                } else {
+                                    let _ = tx.send(json!({"protocol": 1, "type": "answer.delta", "text": review_prompt}));
+                                }
+                            } else {
+                                let _ = tx.send(
                             json!({"protocol": 1, "type": "answer.delta", "text": review_prompt}),
                         );
-                    }
-                } else {
-                    let _ = tx.send(
+                            }
+                        } else {
+                            let _ = tx.send(
                         json!({"protocol": 1, "type": "answer.delta", "text": review_prompt}),
                     );
-                }
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::OllamaAgent => {
-                let _ = tx.send(json!({
-                    "protocol": 1,
-                    "type": "turn.phase",
-                    "phase": "plan",
-                    "label": if zh {
-                        format!("等待 {model}…")
-                    } else {
-                        format!("Waiting for {model}…")
+                        }
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
                     }
-                }));
-                if let Some(notice) = offline_live_data_notice(&prompt, zh) {
-                    let _ = tx.send(json!({
-                        "protocol": 1,
-                        "type": "answer.delta",
-                        "text": format!("{notice}\n\n")
-                    }));
-                }
-                let ws_path = std::path::PathBuf::from(&workspace);
-                let turn_started_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                prompt_workspace_config_trust_if_needed(&ws_path, &tx, &cancel, &pending_approvals);
-                let approval_ctx = make_tui_approval_context(
-                    &ws_path,
-                    allow_write,
-                    &permission_label,
-                    &tx,
-                    &cancel,
-                    &session_grants,
-                    &pending_approvals,
-                );
-                let mut streamed = String::new();
-                let res = with_tui_mcp_progress(&tx, &cancel, || {
-                    crate::engine::approval::with_approval_scope(approval_ctx, || {
-                        crate::engine::agent::run_native_agent_with_history_streaming_steerable(
+                    NativeRoute::OllamaAgent => {
+                        let _ = tx.send(json!({
+                            "protocol": 1,
+                            "type": "turn.phase",
+                            "phase": "plan",
+                            "label": if zh {
+                                format!("等待 {model}…")
+                            } else {
+                                format!("Waiting for {model}…")
+                            }
+                        }));
+                        if let Some(notice) = offline_live_data_notice(&prompt, zh) {
+                            let _ = tx.send(json!({
+                                "protocol": 1,
+                                "type": "answer.delta",
+                                "text": format!("{notice}\n\n")
+                            }));
+                        }
+                        let ws_path = std::path::PathBuf::from(&workspace);
+                        let turn_started_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        prompt_workspace_config_trust_if_needed(
+                            &ws_path,
+                            &tx,
+                            &cancel,
+                            &pending_approvals,
+                        );
+                        let approval_ctx = make_tui_approval_context(
+                            &ws_path,
+                            allow_write,
+                            &permission_label,
+                            &tx,
+                            &cancel,
+                            &session_grants,
+                            &pending_approvals,
+                        );
+                        let mut streamed = String::new();
+                        let res = with_tui_mcp_progress(&tx, &cancel, || {
+                            crate::engine::approval::with_approval_scope(approval_ctx, || {
+                                crate::engine::agent::run_native_agent_with_history_streaming_steerable(
                             &url,
                             &model,
                             &ws_path,
@@ -2610,320 +2815,6 @@ pub(super) fn try_dispatch_native_turn(
                                 }));
                             },
                         )
-                    })
-                });
-                let status = match res {
-                    Ok(answer) => {
-                        if streamed.is_empty() {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "answer.delta",
-                                "text": answer
-                            }));
-                        } else if let Some(tail) = answer.strip_prefix(&streamed) {
-                            if !tail.is_empty() {
-                                let _ = tx.send(json!({
-                                    "protocol": 1,
-                                    "type": "answer.delta",
-                                    "text": tail
-                                }));
-                            }
-                        }
-                        emit_compact_receipt_if_enabled(&ws_path, &tx, turn_started_ms);
-                        persist_native_turn(&tx, &session_id, &workspace, &model, &prompt, &answer);
-                        "ok"
-                    }
-                    Err(e) if e == "cancelled" => "cancelled",
-                    Err(e) => {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": format!("[{e}]")
-                        }));
-                        "failed"
-                    }
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::OllamaChat => {
-                let _ = tx.send(json!({
-                    "protocol": 1,
-                    "type": "turn.phase",
-                    "phase": "plan",
-                    "label": if zh {
-                        format!("等待 {model} 响应…")
-                    } else {
-                        format!("Waiting for {model}…")
-                    }
-                }));
-                let is_home = std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(std::path::PathBuf::from)
-                    .is_some_and(|h| {
-                        let ws = std::path::Path::new(&workspace);
-                        h == ws || ws.canonicalize().ok() == h.canonicalize().ok()
-                    });
-                let sys = format!(
-                    "{}\nCurrent workspace path: `{}`{}.",
-                    crate::engine::policy::general_system_prompt("today"),
-                    workspace,
-                    if is_home {
-                        " (the user's home directory, not a single project root)"
-                    } else {
-                        ""
-                    }
-                );
-                let mut reply = String::new();
-                let res = crate::engine::ollama::stream_chat_with_history_cancelable(
-                    &url,
-                    &model,
-                    &sys,
-                    &history,
-                    &prompt,
-                    local_only,
-                    timeout,
-                    || cancel.is_cancelled(),
-                    |delta| {
-                        reply.push_str(delta);
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": delta
-                        }));
-                    },
-                );
-                let status = match res {
-                    Ok(_) => {
-                        persist_native_turn(&tx, &session_id, &workspace, &model, &prompt, &reply);
-                        "ok"
-                    }
-                    Err(e) if e == "cancelled" => "cancelled",
-                    Err(e) => {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": format!("\n[{e}]")
-                        }));
-                        "failed"
-                    }
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::CloudChat(cloud) => {
-                let _ = tx.send(json!({
-                    "protocol": 1,
-                    "type": "turn.phase",
-                    "phase": "plan",
-                    "label": if zh {
-                        format!("等待 {model} 响应…")
-                    } else {
-                        format!("Waiting for {model}…")
-                    }
-                }));
-                let use_agent = !crate::engine::policy::is_conversation_only_message(&prompt);
-                if use_agent {
-                    if let Some(api_key) = cloud.resolve_api_key() {
-                        let ws_path = Path::new(&workspace).to_path_buf();
-                        let turn_started_ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as u64)
-                            .unwrap_or(0);
-                        prompt_workspace_config_trust_if_needed(
-                            &ws_path,
-                            &tx,
-                            &cancel,
-                            &pending_approvals,
-                        );
-                        let approval_ctx = make_tui_approval_context(
-                            &ws_path,
-                            allow_write,
-                            &permission_label,
-                            &tx,
-                            &cancel,
-                            &session_grants,
-                            &pending_approvals,
-                        );
-                        let res = with_tui_mcp_progress(&tx, &cancel, || {
-                            crate::engine::approval::with_approval_scope(approval_ctx, || {
-                                crate::engine::agent::run_cloud_agent_with_history_cancelable(
-                                    cloud,
-                                    &api_key,
-                                    &model,
-                                    &ws_path,
-                                    &history,
-                                    &prompt,
-                                    allow_write,
-                                    6,
-                                    timeout,
-                                    || cancel.is_cancelled(),
-                                    |tool, args| {
-                                        let _ = tx.send(json!({
-                                            "protocol": 1,
-                                            "type": "tool.started",
-                                            "tool": tool,
-                                            "params": args
-                                        }));
-                                    },
-                                    |tool, _args, result| {
-                                        let _ = tx.send(json!({
-                                            "protocol": 1,
-                                            "type": "tool.completed",
-                                            "tool": tool,
-                                            "success": result["ok"].as_bool().unwrap_or(false),
-                                            "output": result.to_string()
-                                        }));
-                                    },
-                                )
-                            })
-                        });
-                        let status = match res {
-                            Ok(answer) => {
-                                let _ = tx.send(json!({
-                                    "protocol": 1,
-                                    "type": "answer.delta",
-                                    "text": answer
-                                }));
-                                emit_compact_receipt_if_enabled(&ws_path, &tx, turn_started_ms);
-                                persist_native_turn(
-                                    &tx,
-                                    &session_id,
-                                    &workspace,
-                                    &model,
-                                    &prompt,
-                                    &answer,
-                                );
-                                "ok"
-                            }
-                            Err(e) if e == "cancelled" => "cancelled",
-                            Err(e) => {
-                                let _ = tx.send(json!({
-                                    "protocol": 1,
-                                    "type": "answer.delta",
-                                    "text": format!("\n[{e}]")
-                                }));
-                                "failed"
-                            }
-                        };
-                        let _ = tx.send(
-                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
-                        );
-                        return;
-                    }
-                }
-                let sys = format!(
-                    "{}\nCurrent workspace path: `{}`.",
-                    crate::engine::policy::general_system_prompt("today"),
-                    workspace
-                );
-                let res = crate::engine::cloud::stream_cloud_chat_cancelable(
-                    cloud,
-                    &model,
-                    &sys,
-                    &prompt,
-                    timeout,
-                    || cancel.is_cancelled(),
-                    |delta| {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": delta
-                        }));
-                    },
-                );
-                let status = match res {
-                    Ok(_) => "ok",
-                    Err(e) if e == "cancelled" => "cancelled",
-                    Err(e) => {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": format!("\n[{e}]")
-                        }));
-                        "failed"
-                    }
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-            NativeRoute::CustomCloudChat(cfg) => {
-                if cfg.protocol == "ollama" {
-                    let _ = tx.send(json!({
-                        "protocol": 1,
-                        "type": "turn.phase",
-                        "phase": "plan",
-                        "label": if zh {
-                            format!("等待 {model} 响应…")
-                        } else {
-                            format!("Waiting for {model}…")
-                        }
-                    }));
-                    let use_agent = !crate::engine::policy::is_conversation_only_message(&prompt);
-                    if use_agent {
-                        let ws_path = Path::new(&workspace).to_path_buf();
-                        let turn_started_ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as u64)
-                            .unwrap_or(0);
-                        prompt_workspace_config_trust_if_needed(
-                            &ws_path,
-                            &tx,
-                            &cancel,
-                            &pending_approvals,
-                        );
-                        let approval_ctx = make_tui_approval_context(
-                            &ws_path,
-                            allow_write,
-                            &permission_label,
-                            &tx,
-                            &cancel,
-                            &session_grants,
-                            &pending_approvals,
-                        );
-                        let mut streamed = String::new();
-                        let res = with_tui_mcp_progress(&tx, &cancel, || {
-                            crate::engine::approval::with_approval_scope(approval_ctx, || {
-                                crate::engine::agent::run_native_agent_with_history_streaming_steerable(
-                                    &cfg.base_url,
-                                    &model,
-                                    &ws_path,
-                                    &history,
-                                    &prompt,
-                                    allow_write,
-                                    local_only,
-                                    6,
-                                    timeout,
-                                    || cancel.is_cancelled(),
-                                    || {
-                                        steer
-                                            .lock()
-                                            .map(|mut q| q.drain(..).collect())
-                                            .unwrap_or_default()
-                                    },
-                                    |tool, args| {
-                                        let _ = tx.send(json!({
-                                            "protocol": 1,
-                                            "type": "tool.started",
-                                            "tool": tool,
-                                            "params": args
-                                        }));
-                                    },
-                                    |tool, _args, result| {
-                                        let _ = tx.send(json!({
-                                            "protocol": 1,
-                                            "type": "tool.completed",
-                                            "tool": tool,
-                                            "success": result["ok"].as_bool().unwrap_or(false),
-                                            "output": result.to_string()
-                                        }));
-                                    },
-                                    |delta| {
-                                        streamed.push_str(delta);
-                                        let _ = tx.send(json!({
-                                            "protocol": 1,
-                                            "type": "answer.delta",
-                                            "text": delta
-                                        }));
-                                    },
-                                )
                             })
                         });
                         let status = match res {
@@ -2967,60 +2858,411 @@ pub(super) fn try_dispatch_native_turn(
                         let _ = tx.send(
                             json!({"protocol": 1, "type": "turn.completed", "status": status}),
                         );
-                        return;
                     }
-                    let sys = format!(
-                        "{}\nCurrent workspace path: `{}`.",
-                        crate::engine::policy::general_system_prompt("today"),
-                        workspace
-                    );
-                    let mut reply = String::new();
-                    let res = crate::engine::ollama::stream_chat_with_history_cancelable(
-                        &cfg.base_url,
-                        &model,
-                        &sys,
-                        &history,
-                        &prompt,
-                        local_only,
-                        timeout,
-                        || cancel.is_cancelled(),
-                        |delta| {
-                            reply.push_str(delta);
+                    NativeRoute::OllamaChat => {
+                        let _ = tx.send(json!({
+                            "protocol": 1,
+                            "type": "turn.phase",
+                            "phase": "plan",
+                            "label": if zh {
+                                format!("等待 {model} 响应…")
+                            } else {
+                                format!("Waiting for {model}…")
+                            }
+                        }));
+                        let is_home = std::env::var_os("HOME")
+                            .or_else(|| std::env::var_os("USERPROFILE"))
+                            .map(std::path::PathBuf::from)
+                            .is_some_and(|h| {
+                                let ws = std::path::Path::new(&workspace);
+                                h == ws || ws.canonicalize().ok() == h.canonicalize().ok()
+                            });
+                        let sys = format!(
+                            "{}\nCurrent workspace path: `{}`{}.",
+                            crate::engine::policy::general_system_prompt("today"),
+                            workspace,
+                            if is_home {
+                                " (the user's home directory, not a single project root)"
+                            } else {
+                                ""
+                            }
+                        );
+                        let mut reply = String::new();
+                        let res = crate::engine::ollama::stream_chat_with_history_cancelable(
+                            &url,
+                            &model,
+                            &sys,
+                            &history,
+                            &prompt,
+                            local_only,
+                            timeout,
+                            || cancel.is_cancelled(),
+                            |delta| {
+                                reply.push_str(delta);
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "answer.delta",
+                                    "text": delta
+                                }));
+                            },
+                        );
+                        let status = match res {
+                            Ok(_) => {
+                                persist_native_turn(
+                                    &tx,
+                                    &session_id,
+                                    &workspace,
+                                    &model,
+                                    &prompt,
+                                    &reply,
+                                );
+                                "ok"
+                            }
+                            Err(e) if e == "cancelled" => "cancelled",
+                            Err(e) => {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "answer.delta",
+                                    "text": format!("\n[{e}]")
+                                }));
+                                "failed"
+                            }
+                        };
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::CloudChat(cloud) => {
+                        let _ = tx.send(json!({
+                            "protocol": 1,
+                            "type": "turn.phase",
+                            "phase": "plan",
+                            "label": if zh {
+                                format!("等待 {model} 响应…")
+                            } else {
+                                format!("Waiting for {model}…")
+                            }
+                        }));
+                        let use_agent =
+                            !crate::engine::policy::is_conversation_only_message(&prompt);
+                        if use_agent {
+                            if let Some(api_key) = cloud.resolve_api_key() {
+                                let ws_path = Path::new(&workspace).to_path_buf();
+                                let turn_started_ms = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                prompt_workspace_config_trust_if_needed(
+                                    &ws_path,
+                                    &tx,
+                                    &cancel,
+                                    &pending_approvals,
+                                );
+                                let approval_ctx = make_tui_approval_context(
+                                    &ws_path,
+                                    allow_write,
+                                    &permission_label,
+                                    &tx,
+                                    &cancel,
+                                    &session_grants,
+                                    &pending_approvals,
+                                );
+                                let res = with_tui_mcp_progress(&tx, &cancel, || {
+                                    crate::engine::approval::with_approval_scope(
+                                        approval_ctx,
+                                        || {
+                                            crate::engine::agent::run_cloud_agent_with_history_cancelable(
+                                    cloud,
+                                    &api_key,
+                                    &model,
+                                    &ws_path,
+                                    &history,
+                                    &prompt,
+                                    allow_write,
+                                    6,
+                                    timeout,
+                                    || cancel.is_cancelled(),
+                                    |tool, args| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.started",
+                                            "tool": tool,
+                                            "params": args
+                                        }));
+                                    },
+                                    |tool, _args, result| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.completed",
+                                            "tool": tool,
+                                            "success": result["ok"].as_bool().unwrap_or(false),
+                                            "output": result.to_string()
+                                        }));
+                                    },
+                                )
+                                        },
+                                    )
+                                });
+                                let status = match res {
+                                    Ok(answer) => {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "answer.delta",
+                                            "text": answer
+                                        }));
+                                        emit_compact_receipt_if_enabled(
+                                            &ws_path,
+                                            &tx,
+                                            turn_started_ms,
+                                        );
+                                        persist_native_turn(
+                                            &tx,
+                                            &session_id,
+                                            &workspace,
+                                            &model,
+                                            &prompt,
+                                            &answer,
+                                        );
+                                        "ok"
+                                    }
+                                    Err(e) if e == "cancelled" => "cancelled",
+                                    Err(e) => {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "answer.delta",
+                                            "text": format!("\n[{e}]")
+                                        }));
+                                        "failed"
+                                    }
+                                };
+                                let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                                return;
+                            }
+                        }
+                        let sys = format!(
+                            "{}\nCurrent workspace path: `{}`.",
+                            crate::engine::policy::general_system_prompt("today"),
+                            workspace
+                        );
+                        let res = crate::engine::cloud::stream_cloud_chat_cancelable(
+                            cloud,
+                            &model,
+                            &sys,
+                            &prompt,
+                            timeout,
+                            || cancel.is_cancelled(),
+                            |delta| {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "answer.delta",
+                                    "text": delta
+                                }));
+                            },
+                        );
+                        let status = match res {
+                            Ok(_) => "ok",
+                            Err(e) if e == "cancelled" => "cancelled",
+                            Err(e) => {
+                                let _ = tx.send(json!({
+                                    "protocol": 1,
+                                    "type": "answer.delta",
+                                    "text": format!("\n[{e}]")
+                                }));
+                                "failed"
+                            }
+                        };
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                    }
+                    NativeRoute::CustomCloudChat(cfg) => {
+                        if cfg.protocol == "ollama" {
                             let _ = tx.send(json!({
                                 "protocol": 1,
-                                "type": "answer.delta",
-                                "text": delta
+                                "type": "turn.phase",
+                                "phase": "plan",
+                                "label": if zh {
+                                    format!("等待 {model} 响应…")
+                                } else {
+                                    format!("Waiting for {model}…")
+                                }
                             }));
-                        },
-                    );
-                    let status = match res {
-                        Ok(_) => {
-                            persist_native_turn(
-                                &tx,
-                                &session_id,
-                                &workspace,
-                                &model,
-                                &prompt,
-                                &reply,
+                            let use_agent =
+                                !crate::engine::policy::is_conversation_only_message(&prompt);
+                            if use_agent {
+                                let ws_path = Path::new(&workspace).to_path_buf();
+                                let turn_started_ms = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                prompt_workspace_config_trust_if_needed(
+                                    &ws_path,
+                                    &tx,
+                                    &cancel,
+                                    &pending_approvals,
+                                );
+                                let approval_ctx = make_tui_approval_context(
+                                    &ws_path,
+                                    allow_write,
+                                    &permission_label,
+                                    &tx,
+                                    &cancel,
+                                    &session_grants,
+                                    &pending_approvals,
+                                );
+                                let mut streamed = String::new();
+                                let res = with_tui_mcp_progress(&tx, &cancel, || {
+                                    crate::engine::approval::with_approval_scope(
+                                        approval_ctx,
+                                        || {
+                                            crate::engine::agent::run_native_agent_with_history_streaming_steerable(
+                                    &cfg.base_url,
+                                    &model,
+                                    &ws_path,
+                                    &history,
+                                    &prompt,
+                                    allow_write,
+                                    local_only,
+                                    6,
+                                    timeout,
+                                    || cancel.is_cancelled(),
+                                    || {
+                                        steer
+                                            .lock()
+                                            .map(|mut q| q.drain(..).collect())
+                                            .unwrap_or_default()
+                                    },
+                                    |tool, args| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.started",
+                                            "tool": tool,
+                                            "params": args
+                                        }));
+                                    },
+                                    |tool, _args, result| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.completed",
+                                            "tool": tool,
+                                            "success": result["ok"].as_bool().unwrap_or(false),
+                                            "output": result.to_string()
+                                        }));
+                                    },
+                                    |delta| {
+                                        streamed.push_str(delta);
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "answer.delta",
+                                            "text": delta
+                                        }));
+                                    },
+                                )
+                                        },
+                                    )
+                                });
+                                let status = match res {
+                                    Ok(answer) => {
+                                        if streamed.is_empty() {
+                                            let _ = tx.send(json!({
+                                                "protocol": 1,
+                                                "type": "answer.delta",
+                                                "text": answer
+                                            }));
+                                        } else if let Some(tail) = answer.strip_prefix(&streamed) {
+                                            if !tail.is_empty() {
+                                                let _ = tx.send(json!({
+                                                    "protocol": 1,
+                                                    "type": "answer.delta",
+                                                    "text": tail
+                                                }));
+                                            }
+                                        }
+                                        emit_compact_receipt_if_enabled(
+                                            &ws_path,
+                                            &tx,
+                                            turn_started_ms,
+                                        );
+                                        persist_native_turn(
+                                            &tx,
+                                            &session_id,
+                                            &workspace,
+                                            &model,
+                                            &prompt,
+                                            &answer,
+                                        );
+                                        "ok"
+                                    }
+                                    Err(e) if e == "cancelled" => "cancelled",
+                                    Err(e) => {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "answer.delta",
+                                            "text": format!("[{e}]")
+                                        }));
+                                        "failed"
+                                    }
+                                };
+                                let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
+                                return;
+                            }
+                            let sys = format!(
+                                "{}\nCurrent workspace path: `{}`.",
+                                crate::engine::policy::general_system_prompt("today"),
+                                workspace
                             );
-                            "ok"
+                            let mut reply = String::new();
+                            let res = crate::engine::ollama::stream_chat_with_history_cancelable(
+                                &cfg.base_url,
+                                &model,
+                                &sys,
+                                &history,
+                                &prompt,
+                                local_only,
+                                timeout,
+                                || cancel.is_cancelled(),
+                                |delta| {
+                                    reply.push_str(delta);
+                                    let _ = tx.send(json!({
+                                        "protocol": 1,
+                                        "type": "answer.delta",
+                                        "text": delta
+                                    }));
+                                },
+                            );
+                            let status = match res {
+                                Ok(_) => {
+                                    persist_native_turn(
+                                        &tx,
+                                        &session_id,
+                                        &workspace,
+                                        &model,
+                                        &prompt,
+                                        &reply,
+                                    );
+                                    "ok"
+                                }
+                                Err(e) if e == "cancelled" => "cancelled",
+                                Err(e) => {
+                                    let _ = tx.send(json!({
+                                        "protocol": 1,
+                                        "type": "answer.delta",
+                                        "text": format!("\n[{e}]")
+                                    }));
+                                    "failed"
+                                }
+                            };
+                            let _ = tx.send(
+                                json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                            );
+                            return;
                         }
-                        Err(e) if e == "cancelled" => "cancelled",
-                        Err(e) => {
+                        let Some(cp) = cfg.cloud_provider() else {
                             let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "answer.delta",
-                                "text": format!("\n[{e}]")
-                            }));
-                            "failed"
-                        }
-                    };
-                    let _ =
-                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-                    return;
-                }
-                let Some(cp) = cfg.cloud_provider() else {
-                    let _ = tx.send(json!({
                         "protocol": 1,
                         "type": "answer.delta",
                         "text": format!(
@@ -3028,137 +3270,144 @@ pub(super) fn try_dispatch_native_turn(
                             cfg.id, cfg.protocol
                         )
                     }));
-                    let _ = tx
+                            let _ = tx
                         .send(json!({"protocol": 1, "type": "turn.completed", "status": "failed"}));
-                    return;
-                };
-                if cfg.api_key_is_set() == Some(false) {
-                    let env_name = cfg.api_key_env.as_deref().unwrap_or("");
-                    let _ = tx.send(json!({
+                            return;
+                        };
+                        if cfg.api_key_is_set() == Some(false) {
+                            let env_name = cfg.api_key_env.as_deref().unwrap_or("");
+                            let _ = tx.send(json!({
                         "protocol": 1,
                         "type": "answer.delta",
                         "text": format!("[Missing API key env var `{env_name}` for custom provider `{}`.]", cfg.id)
                     }));
-                    let _ = tx
+                            let _ = tx
                         .send(json!({"protocol": 1, "type": "turn.completed", "status": "failed"}));
-                    return;
-                }
-                let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
-                let _ = tx.send(json!({
-                    "protocol": 1,
-                    "type": "turn.phase",
-                    "phase": "plan",
-                    "label": if zh {
-                        format!("等待 {model} 响应…")
-                    } else {
-                        format!("Waiting for {model}…")
-                    }
-                }));
-                let use_agent = !crate::engine::policy::is_conversation_only_message(&prompt);
-                if use_agent {
-                    let endpoint = cp.agent_endpoint_with_base(&cfg.base_url, &model, &api_key);
-                    let ws_path = Path::new(&workspace).to_path_buf();
-                    let res = with_tui_mcp_progress(&tx, &cancel, || {
-                        crate::engine::agent::run_cloud_agent_at_custom_endpoint(
+                            return;
+                        }
+                        let api_key = cfg.resolve_api_key().unwrap_or_else(|| "local".to_owned());
+                        let _ = tx.send(json!({
+                            "protocol": 1,
+                            "type": "turn.phase",
+                            "phase": "plan",
+                            "label": if zh {
+                                format!("等待 {model} 响应…")
+                            } else {
+                                format!("Waiting for {model}…")
+                            }
+                        }));
+                        let use_agent =
+                            !crate::engine::policy::is_conversation_only_message(&prompt);
+                        if use_agent {
+                            let endpoint =
+                                cp.agent_endpoint_with_base(&cfg.base_url, &model, &api_key);
+                            let ws_path = Path::new(&workspace).to_path_buf();
+                            let res = with_tui_mcp_progress(&tx, &cancel, || {
+                                crate::engine::agent::run_cloud_agent_at_custom_endpoint(
+                                    cp,
+                                    &endpoint,
+                                    &api_key,
+                                    &model,
+                                    &ws_path,
+                                    &history,
+                                    &prompt,
+                                    allow_write,
+                                    6,
+                                    timeout,
+                                    || cancel.is_cancelled(),
+                                    |tool, args| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.started",
+                                            "tool": tool,
+                                            "params": args
+                                        }));
+                                    },
+                                    |tool, _args, result| {
+                                        let _ = tx.send(json!({
+                                            "protocol": 1,
+                                            "type": "tool.completed",
+                                            "tool": tool,
+                                            "success": result["ok"].as_bool().unwrap_or(false),
+                                            "output": result.to_string()
+                                        }));
+                                    },
+                                )
+                            });
+                            let status = match res {
+                                Ok(answer) => {
+                                    let _ = tx.send(json!({
+                                        "protocol": 1,
+                                        "type": "answer.delta",
+                                        "text": answer
+                                    }));
+                                    persist_native_turn(
+                                        &tx,
+                                        &session_id,
+                                        &workspace,
+                                        &model,
+                                        &prompt,
+                                        &answer,
+                                    );
+                                    "ok"
+                                }
+                                Err(e) if e == "cancelled" => "cancelled",
+                                Err(e) => {
+                                    let _ = tx.send(json!({
+                                        "protocol": 1,
+                                        "type": "answer.delta",
+                                        "text": format!("\n[{e}]")
+                                    }));
+                                    "failed"
+                                }
+                            };
+                            let _ = tx.send(
+                                json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                            );
+                            return;
+                        }
+                        let endpoint = cp.endpoint_with_base(&cfg.base_url, &model, &api_key);
+                        let sys = format!(
+                            "{}\nCurrent workspace path: `{}`.",
+                            crate::engine::policy::general_system_prompt("today"),
+                            workspace
+                        );
+                        let res = crate::engine::cloud::stream_cloud_chat_at_endpoint_cancelable(
                             cp,
                             &endpoint,
                             &api_key,
                             &model,
-                            &ws_path,
-                            &history,
+                            &sys,
                             &prompt,
-                            allow_write,
-                            6,
                             timeout,
                             || cancel.is_cancelled(),
-                            |tool, args| {
+                            |delta| {
                                 let _ = tx.send(json!({
                                     "protocol": 1,
-                                    "type": "tool.started",
-                                    "tool": tool,
-                                    "params": args
+                                    "type": "answer.delta",
+                                    "text": delta
                                 }));
                             },
-                            |tool, _args, result| {
+                        );
+                        let status = match res {
+                            Ok(_) => "ok",
+                            Err(e) if e == "cancelled" => "cancelled",
+                            Err(e) => {
                                 let _ = tx.send(json!({
                                     "protocol": 1,
-                                    "type": "tool.completed",
-                                    "tool": tool,
-                                    "success": result["ok"].as_bool().unwrap_or(false),
-                                    "output": result.to_string()
+                                    "type": "answer.delta",
+                                    "text": format!("\n[{e}]")
                                 }));
-                            },
-                        )
-                    });
-                    let status = match res {
-                        Ok(answer) => {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "answer.delta",
-                                "text": answer
-                            }));
-                            persist_native_turn(
-                                &tx,
-                                &session_id,
-                                &workspace,
-                                &model,
-                                &prompt,
-                                &answer,
-                            );
-                            "ok"
-                        }
-                        Err(e) if e == "cancelled" => "cancelled",
-                        Err(e) => {
-                            let _ = tx.send(json!({
-                                "protocol": 1,
-                                "type": "answer.delta",
-                                "text": format!("\n[{e}]")
-                            }));
-                            "failed"
-                        }
-                    };
-                    let _ =
-                        tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-                    return;
-                }
-                let endpoint = cp.endpoint_with_base(&cfg.base_url, &model, &api_key);
-                let sys = format!(
-                    "{}\nCurrent workspace path: `{}`.",
-                    crate::engine::policy::general_system_prompt("today"),
-                    workspace
-                );
-                let res = crate::engine::cloud::stream_cloud_chat_at_endpoint_cancelable(
-                    cp,
-                    &endpoint,
-                    &api_key,
-                    &model,
-                    &sys,
-                    &prompt,
-                    timeout,
-                    || cancel.is_cancelled(),
-                    |delta| {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": delta
-                        }));
-                    },
-                );
-                let status = match res {
-                    Ok(_) => "ok",
-                    Err(e) if e == "cancelled" => "cancelled",
-                    Err(e) => {
-                        let _ = tx.send(json!({
-                            "protocol": 1,
-                            "type": "answer.delta",
-                            "text": format!("\n[{e}]")
-                        }));
-                        "failed"
+                                "failed"
+                            }
+                        };
+                        let _ = tx.send(
+                            json!({"protocol": 1, "type": "turn.completed", "status": status}),
+                        );
                     }
-                };
-                let _ = tx.send(json!({"protocol": 1, "type": "turn.completed", "status": status}));
-            }
-        }
+                }
+            });
+        });
     });
     true
 }

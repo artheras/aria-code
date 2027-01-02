@@ -100,6 +100,12 @@ fn looks_like_unexecuted_plan(content: &str) -> bool {
     .any(|p| lower.contains(p))
 }
 
+/// Unwrap `execute_tool`'s `{"ok": ..., "data": {...}}` envelope while remaining
+/// compatible with bare payload objects.
+pub(super) fn tool_payload(parsed: &Value) -> &Value {
+    parsed.get("data").unwrap_or(parsed)
+}
+
 impl LoopRetryState {
     pub(super) fn mark_tool_call(&mut self) {
         self.saw_tool_call = true;
@@ -110,7 +116,7 @@ impl LoopRetryState {
         let Ok(parsed) = serde_json::from_str::<Value>(result_json) else {
             return;
         };
-        let payload = parsed.get("data").unwrap_or(&parsed);
+        let payload = tool_payload(&parsed);
         if matches!(tool_name, "write_file" | "edit_file" | "multi_edit") {
             if parsed.get("ok").and_then(Value::as_bool) == Some(true) {
                 if let Some(path) = payload.get("path").and_then(Value::as_str) {
@@ -227,7 +233,7 @@ pub(super) fn update_pending_asset_warning(
     let Ok(parsed) = serde_json::from_str::<Value>(result_json) else {
         return;
     };
-    let payload = parsed.get("data").unwrap_or(&parsed);
+    let payload = tool_payload(&parsed);
     let mut found = Vec::new();
     if let Some(arr) = payload.get("warnings").and_then(Value::as_array) {
         for item in arr.iter().filter_map(Value::as_str) {
@@ -1257,5 +1263,31 @@ mod reasoning_echo_tests {
         st.record_tool_result("run_command", r#"{"ok":true,"data":{"exit_code":0}}"#);
         st.record_tool_result("run_command", &fail);
         assert!(st.take_handoff_card().is_none());
+    }
+
+    #[test]
+    fn real_execute_tool_syntax_warning_flows_into_loop_retry_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("math_util.py");
+        std::fs::write(&target, "def add(a, b): return a - b\n").unwrap();
+
+        let out = crate::engine::tools::execute_tool(
+            dir.path(),
+            "edit_file",
+            &json!({
+                "path": "math_util.py",
+                "old_string": "def add(a, b):",
+                "new_string": "def add(a, b): return a + b"
+            }),
+            true,
+        );
+        assert_eq!(out["ok"], true);
+        let mut st = LoopRetryState::default();
+        st.mark_tool_call();
+        st.record_tool_result("edit_file", &out.to_string());
+        let nudge = st
+            .final_answer_nudge("Updated math_util.py.")
+            .expect("expected syntax warning nudge from real execute_tool output");
+        assert!(nudge.to_ascii_lowercase().contains("syntax"));
     }
 }
