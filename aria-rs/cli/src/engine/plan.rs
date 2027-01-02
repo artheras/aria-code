@@ -100,10 +100,32 @@ fn truncate_snippet(raw: &str, max_chars: usize) -> String {
     format!("{prefix}\n... (truncated)")
 }
 
+std::thread_local! {
+    static PLAN_MODE_WRITE_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Return true when the current thread is executing under Plan Mode's Markdown-only write lock.
+pub fn is_plan_mode_write_locked() -> bool {
+    PLAN_MODE_WRITE_LOCK.with(|c| c.get())
+}
+
+/// Temporarily enable or disable Plan Mode's Markdown-only write lock for the current thread.
+#[allow(dead_code)]
+pub fn with_plan_mode_write_lock<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
+    let prev = PLAN_MODE_WRITE_LOCK.with(|c| c.replace(enabled));
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PLAN_MODE_WRITE_LOCK.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(prev);
+    f()
+}
+
 /// Return true only for Markdown planning files allowed to be written in Plan Mode.
 /// Rejects path traversal (`..`) and all source/config extensions so Plan Mode cannot
 /// modify implementation files before explicit approval.
-#[allow(dead_code)]
 pub fn is_plan_mode_writable_path(rel: &str) -> bool {
     let norm = rel.replace('\\', "/");
     let trimmed = norm.trim();

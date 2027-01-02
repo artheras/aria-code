@@ -409,7 +409,6 @@ pub fn load_all_project_instructions(workspace: &Path) -> Vec<(PathBuf, String)>
 /// Load subdirectory-scoped instruction files (`ARIA.md` > `AGENTS.override.md` > `AGENTS.md`)
 /// along the directory chain from `workspace` down to `target_rel`'s parent (excluding the root,
 /// which is already loaded at session start). Symlinks are deduplicated canonically.
-#[allow(dead_code)]
 pub fn load_scoped_instructions(workspace: &Path, target_rel: &Path) -> Vec<(PathBuf, String)> {
     let Ok(ws_canon) = workspace.canonicalize() else {
         return Vec::new();

@@ -2433,6 +2433,46 @@ fn execute_subagent_tool(
     Ok(out.to_json())
 }
 
+fn ensure_plan_mode_writable(rel: &str) -> Result<(), String> {
+    if super::plan::is_plan_mode_write_locked() && !super::plan::is_plan_mode_writable_path(rel) {
+        return Err(format!(
+            "Plan Mode only allows writing Markdown files (.md/.markdown); blocked `{rel}`"
+        ));
+    }
+    Ok(())
+}
+
+fn attach_scoped_instructions(workspace: &Path, rel: &str, out: &mut Value) {
+    if rel.trim().is_empty() {
+        return;
+    }
+    let scoped = super::skills::load_scoped_instructions(workspace, Path::new(rel));
+    if scoped.is_empty() {
+        return;
+    }
+    let ws_canon = workspace
+        .canonicalize()
+        .unwrap_or_else(|_| workspace.to_path_buf());
+    let items: Vec<Value> = scoped
+        .into_iter()
+        .map(|(path, content)| {
+            let display = path
+                .strip_prefix(&ws_canon)
+                .or_else(|_| path.strip_prefix(workspace))
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            json!({
+                "path": display,
+                "content": content,
+            })
+        })
+        .collect();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("scoped_instructions".into(), Value::Array(items));
+    }
+}
+
 pub fn execute_tool(workspace: &Path, name: &str, args: &Value, allow_write: bool) -> Value {
     execute_tool_with_xlsx_write_mode(
         workspace,
@@ -2495,11 +2535,13 @@ fn execute_tool_with_xlsx_write_mode(
             let start = args.get("start_line").and_then(Value::as_u64).unwrap_or(1) as usize;
             let end = args.get("end_line").and_then(Value::as_u64).unwrap_or(0) as usize;
             read_file_slice(workspace, rel, start, end).map(|slice| {
-                json!({
+                let mut out = json!({
                     "content": slice.content,
                     "total_lines": slice.total_lines,
                     "truncated": slice.truncated,
-                })
+                });
+                attach_scoped_instructions(workspace, rel, &mut out);
+                out
             })
         }
         "search_code" => {
@@ -2514,6 +2556,7 @@ fn execute_tool_with_xlsx_write_mode(
         }
         "write_file" => (|| -> Result<Value, String> {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            ensure_plan_mode_writable(rel)?;
             let content = args.get("content").and_then(Value::as_str).unwrap_or("");
             let mut result = write_file(workspace, rel, content, allow_write)?;
             let resolved = resolve_read_path(workspace, rel).ok();
@@ -2527,6 +2570,7 @@ fn execute_tool_with_xlsx_write_mode(
         })(),
         "edit_file" => (|| -> Result<Value, String> {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            ensure_plan_mode_writable(rel)?;
             let old_s = args.get("old_string").and_then(Value::as_str).unwrap_or("");
             let new_s = args.get("new_string").and_then(Value::as_str).unwrap_or("");
             let replace_all = args
@@ -2544,10 +2588,14 @@ fn execute_tool_with_xlsx_write_mode(
                     );
                 }
             }
+            attach_scoped_instructions(workspace, rel, &mut result);
             Ok(result)
         })(),
         "multi_edit" => {
             let rel = args.get("path").and_then(Value::as_str).unwrap_or("");
+            if let Err(err) = ensure_plan_mode_writable(rel) {
+                return json!({ "ok": false, "error": err });
+            }
             let edits = args
                 .get("edits")
                 .and_then(Value::as_array)

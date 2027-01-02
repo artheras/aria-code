@@ -973,3 +973,51 @@ fn closest_match_hint_surfaces_line_window_and_indentation_note() {
     assert!(miss.contains("2:     let x = 1;"));
     assert!(miss.contains("indentation or whitespace may differ"));
 }
+
+#[test]
+fn read_file_attaches_scoped_subdirectory_instructions() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("services/api");
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(sub.join("AGENTS.md"), "Always keep endpoints idempotent.").unwrap();
+    fs::write(sub.join("handler.rs"), "pub fn handle() {}\n").unwrap();
+
+    let out = execute_tool(
+        dir.path(),
+        "read_file",
+        &json!({ "path": "services/api/handler.rs" }),
+        false,
+    );
+    assert_eq!(out["ok"], true);
+    let scoped = out["data"]["scoped_instructions"].as_array().unwrap();
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0]["path"], "services/api/AGENTS.md");
+    assert!(scoped[0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("idempotent"));
+}
+
+#[test]
+fn plan_mode_write_lock_allows_markdown_and_blocks_source_files() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::engine::plan::with_plan_mode_write_lock(true, || {
+        let blocked = execute_tool(
+            dir.path(),
+            "write_file",
+            &json!({ "path": "src/main.rs", "content": "fn main() {}" }),
+            true,
+        );
+        assert_eq!(blocked["ok"], false);
+        assert!(blocked["error"].as_str().unwrap().contains("Plan Mode"));
+
+        let allowed = execute_tool(
+            dir.path(),
+            "write_file",
+            &json!({ "path": "PLAN.md", "content": "# Plan\n" }),
+            true,
+        );
+        assert_eq!(allowed["ok"], true);
+    });
+    assert!(!crate::engine::plan::is_plan_mode_write_locked());
+}

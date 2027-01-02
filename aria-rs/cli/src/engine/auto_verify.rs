@@ -225,6 +225,12 @@ pub struct FailureStreakGuard {
     threshold: usize,
 }
 
+impl Default for FailureStreakGuard {
+    fn default() -> Self {
+        Self::new(2)
+    }
+}
+
 impl FailureStreakGuard {
     pub fn new(threshold: usize) -> Self {
         Self {

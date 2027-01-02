@@ -75,6 +75,9 @@ pub(super) struct LoopRetryState {
     asset_warning_retries: usize,
     plan_only_retries: usize,
     pending_asset_warning: Option<String>,
+    failure_guard: super::super::auto_verify::FailureStreakGuard,
+    modified_files: Vec<String>,
+    pending_handoff_card: Option<String>,
 }
 
 fn looks_like_unexecuted_plan(content: &str) -> bool {
@@ -104,6 +107,83 @@ impl LoopRetryState {
 
     pub(super) fn record_tool_result(&mut self, tool_name: &str, result_json: &str) {
         update_pending_asset_warning(&mut self.pending_asset_warning, tool_name, result_json);
+        let Ok(parsed) = serde_json::from_str::<Value>(result_json) else {
+            return;
+        };
+        let payload = parsed.get("data").unwrap_or(&parsed);
+        if matches!(tool_name, "write_file" | "edit_file" | "multi_edit") {
+            if parsed.get("ok").and_then(Value::as_bool) == Some(true) {
+                if let Some(path) = payload.get("path").and_then(Value::as_str) {
+                    let trimmed = path.trim();
+                    if !trimmed.is_empty() && !self.modified_files.iter().any(|p| p == trimmed) {
+                        self.modified_files.push(trimmed.to_owned());
+                    }
+                }
+            }
+            return;
+        }
+        if tool_name != "run_command" {
+            return;
+        }
+        let Some(exit_code) = payload.get("exit_code").and_then(Value::as_i64) else {
+            return;
+        };
+        if exit_code == 0 {
+            self.failure_guard.reset();
+            self.pending_handoff_card = None;
+            return;
+        }
+        let diags: Vec<super::super::auto_verify::FailureDiagnostic> = payload
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let message = item.get("message").and_then(Value::as_str)?.trim();
+                        if message.is_empty() {
+                            return None;
+                        }
+                        Some(super::super::auto_verify::FailureDiagnostic {
+                            file: item.get("file").and_then(Value::as_str).map(str::to_owned),
+                            line: item.get("line").and_then(Value::as_u64).map(|n| n as usize),
+                            code: item.get("code").and_then(Value::as_str).map(str::to_owned),
+                            message: message.to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let signature = if let Some(first) = diags.first() {
+            let loc = match (&first.file, first.line) {
+                (Some(f), Some(l)) => format!("{f}:{l}"),
+                (Some(f), None) => f.clone(),
+                _ => "cmd".to_owned(),
+            };
+            let code = first
+                .code
+                .as_deref()
+                .map(|c| format!("[{c}]"))
+                .unwrap_or_default();
+            format!("{loc}{code}:{}", first.message)
+        } else {
+            payload
+                .get("stderr")
+                .and_then(Value::as_str)
+                .and_then(|s| s.lines().map(str::trim).find(|l| !l.is_empty()))
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("exit_code:{exit_code}"))
+        };
+        if self.failure_guard.record_failure(&signature) {
+            let mod_refs: Vec<&str> = self.modified_files.iter().map(String::as_str).collect();
+            self.pending_handoff_card = Some(super::super::auto_verify::format_handoff_card(
+                &signature, &mod_refs, &diags,
+            ));
+        }
+    }
+
+    pub(super) fn take_handoff_card(&mut self) -> Option<String> {
+        self.pending_handoff_card.take()
     }
 
     pub(super) fn final_answer_nudge(&mut self, content: &str) -> Option<String> {
@@ -420,6 +500,9 @@ pub(super) fn run_messages_agent_with_history(
             })
             .collect();
         aria_core::execution::ensure_running(should_cancel())?;
+        if let Some(card) = retry_state.take_handoff_card() {
+            return Ok(guard.finalize_turn(workspace, card));
+        }
         messages.push(json!({ "role": "user", "content": tool_results }));
     }
     aria_core::execution::ensure_running(should_cancel())?;
@@ -589,6 +672,9 @@ pub(super) fn run_gemini_agent_with_history(
                     "response": { "result": content_str }
                 }
             }));
+        }
+        if let Some(card) = retry_state.take_handoff_card() {
+            return Ok(guard.finalize_turn(workspace, card));
         }
         contents.push(json!({ "role": "user", "parts": response_parts }));
     }
@@ -995,6 +1081,9 @@ pub(super) fn run_cloud_agent_at_endpoint(
             retry_state.record_tool_result(&call.name, &content);
             messages.push(json!({"role":"tool","tool_call_id":id,"content":content}));
         }
+        if let Some(card) = retry_state.take_handoff_card() {
+            return Ok(guard.finalize_turn(workspace, card));
+        }
     }
     aria_core::execution::ensure_running(should_cancel())?;
     Err("Cloud agent exceeded max_rounds without final answer".into())
@@ -1134,5 +1223,38 @@ mod reasoning_echo_tests {
         let pn = py_st.final_answer_nudge("Done").unwrap();
         assert!(pn.contains("IndentationError at line 4"));
         assert!(py_st.final_answer_nudge("Fixed").is_none());
+    }
+
+    #[test]
+    fn loop_retry_state_emits_handoff_card_on_repeated_failure_and_resets_on_pass() {
+        let mut st = LoopRetryState::default();
+        st.record_tool_result("edit_file", r#"{"ok":true,"data":{"path":"src/lib.rs"}}"#);
+        let fail = json!({
+            "ok": true,
+            "data": {
+                "exit_code": 101,
+                "stderr": "error[E0308]: mismatched types",
+                "diagnostics": [{
+                    "file": "src/lib.rs",
+                    "line": 42,
+                    "code": "E0308",
+                    "message": "mismatched types"
+                }]
+            }
+        })
+        .to_string();
+
+        st.record_tool_result("run_command", &fail);
+        assert!(st.take_handoff_card().is_none());
+
+        st.record_tool_result("run_command", &fail);
+        let card = st.take_handoff_card().expect("expected handoff card");
+        assert!(card.contains("Stopped After Repeated Failure"));
+        assert!(card.contains("src/lib.rs:42"));
+        assert!(card.contains("`src/lib.rs`"));
+
+        st.record_tool_result("run_command", r#"{"ok":true,"data":{"exit_code":0}}"#);
+        st.record_tool_result("run_command", &fail);
+        assert!(st.take_handoff_card().is_none());
     }
 }

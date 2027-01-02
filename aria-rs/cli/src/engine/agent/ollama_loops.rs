@@ -443,6 +443,9 @@ pub fn run_native_agent_with_history_streaming_steerable(
                 "content": content_str,
             }));
         }
+        if let Some(card) = retry_state.take_handoff_card() {
+            return Ok(guard.finalize_turn(workspace, card));
+        }
         if !post_steered.is_empty() {
             messages.push(json!({
                 "role": "user",
