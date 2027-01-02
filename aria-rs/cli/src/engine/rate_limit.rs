@@ -28,16 +28,42 @@ pub struct RateLimitAbort {
 }
 
 impl RateLimitAbort {
+    fn is_quota_exhausted(&self) -> bool {
+        let low = self.detail.to_ascii_lowercase();
+        low.contains("insufficient_quota")
+            || low.contains("credit_balance_exhausted")
+            || low.contains("no credits remaining")
+            || low.contains("billing")
+    }
+
     /// Human-readable guidance without silently switching models.
     pub fn format_message(&self, checkpoint_path: Option<&str>) -> String {
-        let mut lines = vec![format!(
-            "Rate limit (HTTP {}) from {} ({}): Retry-After is {}s, which exceeds --max-retry-wait={}s.",
-            self.status_code,
-            self.provider,
-            self.model,
-            self.retry_after_secs,
-            self.max_retry_wait_secs
-        )];
+        let quota_exhausted = self.is_quota_exhausted();
+        let header = if quota_exhausted {
+            format!(
+                "Quota exhausted (HTTP {}) from {} ({}): no API credits remaining — add credits or switch provider/model.",
+                self.status_code, self.provider, self.model
+            )
+        } else if self.retry_after_secs > self.max_retry_wait_secs {
+            format!(
+                "Rate limit (HTTP {}) from {} ({}): Retry-After is {}s, which exceeds --max-retry-wait={}s.",
+                self.status_code,
+                self.provider,
+                self.model,
+                self.retry_after_secs,
+                self.max_retry_wait_secs
+            )
+        } else {
+            format!(
+                "Rate limit (HTTP {}) from {} ({}): retries exhausted (last Retry-After {}s, --max-retry-wait={}s).",
+                self.status_code,
+                self.provider,
+                self.model,
+                self.retry_after_secs,
+                self.max_retry_wait_secs
+            )
+        };
+        let mut lines = vec![header];
         if let Some(cp) = checkpoint_path {
             lines.push(format!("Saved resumable checkpoint to: {cp}"));
             lines.push("Resume later with: aria handoff load".to_owned());
@@ -49,10 +75,12 @@ impl RateLimitAbort {
         lines.push(
             r#"  - Another cloud model: aria exec --model <provider/model> "<prompt>""#.to_owned(),
         );
-        lines.push(format!(
-            r#"  - Allow a longer wait: aria exec --max-retry-wait {} "<prompt>""#,
-            self.retry_after_secs.max(self.max_retry_wait_secs + 60)
-        ));
+        if !quota_exhausted {
+            lines.push(format!(
+                r#"  - Allow a longer wait: aria exec --max-retry-wait {} "<prompt>""#,
+                self.retry_after_secs.max(self.max_retry_wait_secs + 60)
+            ));
+        }
         lines.join("\n")
     }
 }
@@ -499,5 +527,36 @@ mod tests {
         assert_eq!(res.unwrap(), r#"{"ok":true}"#);
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert!(take_last_abort().is_none());
+    }
+
+    #[test]
+    fn format_message_distinguishes_quota_exhausted_cap_exceeded_and_retries_exhausted() {
+        let base = RateLimitAbort {
+            provider: "OpenAI".into(),
+            model: "gpt-4.1-mini".into(),
+            status_code: 429,
+            retry_after_secs: 16,
+            max_retry_wait_secs: 300,
+            raw_header: None,
+            detail: String::new(),
+        };
+        let retries_msg = base.format_message(None);
+        assert!(retries_msg.contains("retries exhausted"));
+        assert!(!retries_msg.contains("which exceeds"));
+
+        let quota = RateLimitAbort {
+            detail: "insufficient_quota: credit_balance_exhausted".into(),
+            ..base.clone()
+        };
+        let quota_msg = quota.format_message(None);
+        assert!(quota_msg.contains("Quota exhausted"));
+        assert!(!quota_msg.contains("--max-retry-wait"));
+
+        let cap = RateLimitAbort {
+            retry_after_secs: 600,
+            ..base
+        };
+        let cap_msg = cap.format_message(None);
+        assert!(cap_msg.contains("which exceeds --max-retry-wait=300s"));
     }
 }
