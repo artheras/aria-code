@@ -80,6 +80,47 @@ pub fn is_failover_error(err: &str) -> bool {
     .any(|needle| s.contains(needle))
 }
 
+/// Deterministic escalation decision based on repeated failure signals and blast radius.
+/// Advisory only — never spawns extra model calls or burns tokens automatically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscalationAction {
+    Stay,
+    EscalateModel,
+    SuggestTournament,
+}
+
+impl EscalationAction {
+    pub fn hint(self) -> Option<&'static str> {
+        match self {
+            Self::Stay => None,
+            Self::EscalateModel => Some(
+                "Escalation hint: switch to a stronger BYO model tier (e.g. `/model`) before retrying.",
+            ),
+            Self::SuggestTournament => Some(
+                "Escalation hint: repeated multi-file failure — consider explicit `aria tournament judge` across isolated worktrees (opt-in, not run automatically).",
+            ),
+        }
+    }
+}
+
+/// Choose an advisory escalation action from failure streak and touched-file count.
+pub fn recommend_escalation(
+    failure_streak: usize,
+    modified_files: usize,
+    has_stronger_model: bool,
+) -> EscalationAction {
+    if failure_streak >= 3 && modified_files >= 2 {
+        return EscalationAction::SuggestTournament;
+    }
+    if failure_streak >= 2 && (has_stronger_model || modified_files >= 4) {
+        return EscalationAction::EscalateModel;
+    }
+    if failure_streak >= 2 && modified_files >= 2 {
+        return EscalationAction::SuggestTournament;
+    }
+    EscalationAction::Stay
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +155,26 @@ mod tests {
         assert!(!is_failover_error(
             "invalid_request: missing required field"
         ));
+    }
+
+    #[test]
+    fn recommends_escalation_from_failure_streak_and_blast_radius() {
+        assert_eq!(recommend_escalation(1, 0, true), EscalationAction::Stay);
+        assert_eq!(
+            recommend_escalation(2, 1, true),
+            EscalationAction::EscalateModel
+        );
+        assert_eq!(
+            recommend_escalation(2, 2, false),
+            EscalationAction::SuggestTournament
+        );
+        assert_eq!(
+            recommend_escalation(3, 2, true),
+            EscalationAction::SuggestTournament
+        );
+        assert!(EscalationAction::SuggestTournament
+            .hint()
+            .unwrap()
+            .contains("aria tournament judge"));
     }
 }

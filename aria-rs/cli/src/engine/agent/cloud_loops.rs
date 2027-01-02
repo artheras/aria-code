@@ -182,9 +182,17 @@ impl LoopRetryState {
         };
         if self.failure_guard.record_failure(&signature) {
             let mod_refs: Vec<&str> = self.modified_files.iter().map(String::as_str).collect();
-            self.pending_handoff_card = Some(super::super::auto_verify::format_handoff_card(
-                &signature, &mod_refs, &diags,
-            ));
+            let mut card =
+                super::super::auto_verify::format_handoff_card(&signature, &mod_refs, &diags);
+            let action = super::super::routing::recommend_escalation(
+                self.failure_guard.streak(),
+                self.modified_files.len(),
+                true,
+            );
+            if let Some(hint) = action.hint() {
+                card.push_str(&format!("\n{hint}"));
+            }
+            self.pending_handoff_card = Some(card);
         }
     }
 
