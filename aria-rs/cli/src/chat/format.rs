@@ -353,7 +353,6 @@ pub(super) fn error_recovery_hint(text: &str, zh: bool) -> Option<&'static str> 
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(super) enum CompletionState {
     Verified,
     Unverified,
@@ -361,7 +360,6 @@ pub(super) enum CompletionState {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub(super) struct CompletionBadge<'a> {
     pub state: CompletionState,
     pub files_changed: usize,
@@ -373,7 +371,6 @@ pub(super) struct CompletionBadge<'a> {
 }
 
 /// Compact single-line Proof-of-Work completion badge for TUI turn summaries.
-#[allow(dead_code)]
 pub(super) fn format_completion_badge(badge: &CompletionBadge<'_>) -> String {
     let mut parts: Vec<String> = Vec::new();
     match badge.state {

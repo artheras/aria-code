@@ -1225,7 +1225,7 @@ mod tests {
         assert_eq!(
             text,
             [
-                "✓ Done",
+                "○ unverified · 1 file (+4/-0) · run /verify",
                 "  Changed",
                 "    M calc.py  +4 -0",
                 "  Next",

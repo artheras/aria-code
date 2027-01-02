@@ -87,9 +87,83 @@ pub(super) fn inspection_summary(app: &App, reads: usize, others: usize) -> Stri
 /// shows one: line numbers, added lines on green, removed lines on red.
 /// The delivery report, coloured as the Python REPL prints it: the status by
 /// outcome, headings dim, ✓ green, ✗ red, × and ⚠ highlighted.
-/// The runtime's delivery report, read quietly: "DONE" becomes one "✓ Done"
-/// line in the success colour (not a shouted heading), blank lines go, and
-/// section names are muted labels with their content indented under them.
+fn summarize_delivery_badge(text: &str) -> Option<(String, bool)> {
+    let mut section = "";
+    let mut files_changed = 0usize;
+    let mut lines_added = 0usize;
+    let mut lines_removed = 0usize;
+    let mut verify_label: Option<&str> = None;
+    let mut has_fail = false;
+    let mut has_pass = false;
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "DONE" {
+            continue;
+        }
+        if matches!(
+            trimmed,
+            "Changed"
+                | "Verified"
+                | "Behaviour"
+                | "Review"
+                | "Risk"
+                | "Contract"
+                | "Checkpoint"
+                | "Next"
+        ) {
+            section = trimmed;
+            continue;
+        }
+        if section == "Changed" {
+            files_changed += 1;
+            for tok in trimmed.split_whitespace() {
+                if let Some(num) = tok.strip_prefix('+').and_then(|s| s.parse::<usize>().ok()) {
+                    lines_added = lines_added.saturating_add(num);
+                } else if let Some(num) =
+                    tok.strip_prefix('-').and_then(|s| s.parse::<usize>().ok())
+                {
+                    lines_removed = lines_removed.saturating_add(num);
+                }
+            }
+        } else if section == "Verified" {
+            if trimmed.starts_with('✗') {
+                has_fail = true;
+                if verify_label.is_none() {
+                    verify_label = Some(trimmed.trim_start_matches('✗').trim());
+                }
+            } else if trimmed.starts_with('✓') {
+                has_pass = true;
+                if verify_label.is_none() {
+                    verify_label = Some(trimmed.trim_start_matches('✓').trim());
+                }
+            }
+        }
+    }
+    if files_changed == 0 && !has_fail && !has_pass {
+        return None;
+    }
+    let state = if has_fail {
+        super::format::CompletionState::Failed
+    } else if has_pass {
+        super::format::CompletionState::Verified
+    } else {
+        super::format::CompletionState::Unverified
+    };
+    let badge = super::format::format_completion_badge(&super::format::CompletionBadge {
+        state,
+        files_changed,
+        lines_added,
+        lines_removed,
+        verify_label,
+        proof_sha256: None,
+        diagnostic_summary: None,
+    });
+    Some((badge, has_fail))
+}
+
+/// The runtime's delivery report, read quietly: "DONE" becomes one compact
+/// Proof-of-Work badge line in the success colour (not a shouted heading), blank
+/// lines go, and section names are muted labels with their content indented under them.
 pub(super) fn delivery_lines(text: &str, p: Palette) -> Vec<Line<'static>> {
     const HEADINGS: [&str; 8] = [
         "Changed",
@@ -101,6 +175,7 @@ pub(super) fn delivery_lines(text: &str, p: Palette) -> Vec<Line<'static>> {
         "Checkpoint",
         "Next",
     ];
+    let badge = summarize_delivery_badge(text);
     let mut out = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let trimmed = line.trim();
@@ -109,7 +184,12 @@ pub(super) fn delivery_lines(text: &str, p: Palette) -> Vec<Line<'static>> {
         }
         if index == 0 {
             out.push(if trimmed == "DONE" {
-                Line::styled("✓ Done".to_owned(), Style::new().fg(p.success))
+                if let Some((label, is_fail)) = &badge {
+                    let fg = if *is_fail { p.error } else { p.success };
+                    Line::styled(label.clone(), Style::new().fg(fg))
+                } else {
+                    Line::styled("✓ Done".to_owned(), Style::new().fg(p.success))
+                }
             } else {
                 Line::styled(
                     line.to_owned(),
