@@ -351,3 +351,139 @@ pub(super) fn error_recovery_hint(text: &str, zh: bool) -> Option<&'static str> 
     }
     None
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(super) enum CompletionState {
+    Verified,
+    Unverified,
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub(super) struct CompletionBadge<'a> {
+    pub state: CompletionState,
+    pub files_changed: usize,
+    pub lines_added: usize,
+    pub lines_removed: usize,
+    pub verify_label: Option<&'a str>,
+    pub proof_sha256: Option<&'a str>,
+    pub diagnostic_summary: Option<&'a str>,
+}
+
+/// Compact single-line Proof-of-Work completion badge for TUI turn summaries.
+#[allow(dead_code)]
+pub(super) fn format_completion_badge(badge: &CompletionBadge<'_>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match badge.state {
+        CompletionState::Verified => parts.push("✓ verified".to_owned()),
+        CompletionState::Unverified => parts.push("○ unverified".to_owned()),
+        CompletionState::Failed => parts.push("✗ failed".to_owned()),
+    }
+    if badge.files_changed > 0 || badge.lines_added > 0 || badge.lines_removed > 0 {
+        let noun = if badge.files_changed == 1 {
+            "file"
+        } else {
+            "files"
+        };
+        parts.push(format!(
+            "{} {noun} (+{}/-{})",
+            badge.files_changed, badge.lines_added, badge.lines_removed
+        ));
+    }
+    if let Some(label) = badge.verify_label.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(label.to_owned());
+    }
+    if let Some(diag) = badge
+        .diagnostic_summary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(diag.to_owned());
+    }
+    if let Some(sha) = badge.proof_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        let short: String = sha.chars().take(8).collect();
+        parts.push(format!("sha256:{short}"));
+    }
+    match badge.state {
+        CompletionState::Verified => {
+            if badge.files_changed > 0 {
+                parts.push("/rewind turn".to_owned());
+            }
+        }
+        CompletionState::Unverified => parts.push("run /verify".to_owned()),
+        CompletionState::Failed => {}
+    }
+    parts.join(" · ")
+}
+
+/// Render a minimal 5-stage workflow strip highlighting the active phase.
+#[allow(dead_code)]
+pub(super) fn format_phase_strip(active: &str) -> String {
+    const PHASES: [&str; 5] = ["Research", "Plan", "Edit", "Verify", "Proof"];
+    let target = active.trim().to_ascii_lowercase();
+    PHASES
+        .iter()
+        .map(|name| {
+            if name.to_ascii_lowercase() == target {
+                format!("[{name}]")
+            } else {
+                (*name).to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" → ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_completion_badge_covers_verified_unverified_and_failed() {
+        let verified = format_completion_badge(&CompletionBadge {
+            state: CompletionState::Verified,
+            files_changed: 2,
+            lines_added: 14,
+            lines_removed: 3,
+            verify_label: Some("cargo test PASS"),
+            proof_sha256: Some("9b6f0a1234567890"),
+            diagnostic_summary: None,
+        });
+        assert_eq!(
+            verified,
+            "✓ verified · 2 files (+14/-3) · cargo test PASS · sha256:9b6f0a12 · /rewind turn"
+        );
+
+        let unverified = format_completion_badge(&CompletionBadge {
+            state: CompletionState::Unverified,
+            files_changed: 1,
+            lines_added: 2,
+            lines_removed: 0,
+            verify_label: None,
+            proof_sha256: None,
+            diagnostic_summary: None,
+        });
+        assert_eq!(unverified, "○ unverified · 1 file (+2/-0) · run /verify");
+
+        let failed = format_completion_badge(&CompletionBadge {
+            state: CompletionState::Failed,
+            files_changed: 0,
+            lines_added: 0,
+            lines_removed: 0,
+            verify_label: None,
+            proof_sha256: None,
+            diagnostic_summary: Some("1 diagnostic · src/main.rs:14"),
+        });
+        assert_eq!(failed, "✗ failed · 1 diagnostic · src/main.rs:14");
+    }
+
+    #[test]
+    fn format_phase_strip_highlights_active_stage() {
+        assert_eq!(
+            format_phase_strip("verify"),
+            "Research → Plan → Edit → [Verify] → Proof"
+        );
+    }
+}
