@@ -330,6 +330,7 @@ pub fn run_stream_with_writer<W: Write>(
     if let Some(obj) = policy_evt.as_object_mut() {
         obj.insert("max_retry_wait_secs".into(), json!(max_retry_wait_secs));
         obj.insert("max_retry_wait_source".into(), json!(max_retry_wait_source));
+        obj.insert("plan_mode".into(), json!(opts.plan_mode));
     }
     emit_event(out, &policy_evt)?;
 
@@ -402,8 +403,10 @@ pub fn run_stream_with_writer<W: Write>(
         }),
     )?;
 
+    let turn_started_at = std::time::Instant::now();
     let out_cell = std::cell::RefCell::new(out);
     let checks_cell = std::cell::RefCell::new(CommandChecks::default());
+    let tool_calls_cell = std::cell::Cell::new(0usize);
     let progress_events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let progress_sink_buf = std::sync::Arc::clone(&progress_events);
     let progress_sink = std::sync::Arc::new(move |ev: &super::mcp::McpProgressEvent| {
@@ -420,6 +423,7 @@ pub fn run_stream_with_writer<W: Write>(
         }
     };
     let log_tool = |tool: &str, args: &Value, result: &Value| {
+        tool_calls_cell.set(tool_calls_cell.get() + 1);
         let event =
             tool_completed_event(workspace, &mut checks_cell.borrow_mut(), tool, args, result);
         if let Ok(mut w) = out_cell.try_borrow_mut() {
@@ -519,7 +523,14 @@ pub fn run_stream_with_writer<W: Write>(
                     "delta": answer
                 }),
             )?;
-            let completed = completed_turn_event(&checks_cell.borrow());
+            let mut completed = completed_turn_event(&checks_cell.borrow());
+            if let Some(obj) = completed.as_object_mut() {
+                obj.insert(
+                    "elapsed_ms".into(),
+                    json!(turn_started_at.elapsed().as_millis() as u64),
+                );
+                obj.insert("tool_calls".into(), json!(tool_calls_cell.get()));
+            }
             let succeeded = completed["success"] == true;
             emit_event(w, &completed)?;
             emit_event(
@@ -622,6 +633,8 @@ pub fn run_stream_with_writer<W: Write>(
                     "type": "turn.completed",
                     "turn_id": "turn-1",
                     "status": "failed",
+                    "elapsed_ms": turn_started_at.elapsed().as_millis() as u64,
+                    "tool_calls": tool_calls_cell.get(),
                     "error": err
                 }),
             )?;

@@ -264,7 +264,8 @@ pub(super) fn fit(text: &str, max: usize) -> String {
 pub(super) fn permission_phrase(app: &App) -> String {
     let mode = match app.permission.as_str() {
         "workspace-write" => app.tr("writes need approval", "写入需确认"),
-        "read-only" | "plan" => app.tr("read only", "只读"),
+        "read-only" => app.tr("read only", "只读"),
+        "plan" => app.tr("plan (.md only)", "计划模式（仅 .md）"),
         "accept-edits" => app.tr("edits allowed", "可直接改文件"),
         "" => "",
         other => other,

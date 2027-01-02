@@ -727,7 +727,8 @@ fn native_commands_json() -> Value {
         {"name": "/permissions", "description": "Inspect write permission, OS sandbox, and lifecycle hook policy"},
         {"name": "/context", "description": "Inspect the post-compaction [Session Anchor] (plan, todos, handoff, constraints)"},
         {"name": "/hooks", "description": "Inspect, initialize, or trust workspace lifecycle hooks (/hooks [init|trust])"},
-        {"name": "/write-mode", "description": "Set write approval mode (ask|on|off)"},
+        {"name": "/mode", "description": "Switch execution mode (plan|ask|auto|on|off)"},
+        {"name": "/write-mode", "description": "Set write approval mode (plan|ask|on|off)"},
         {"name": "/new", "description": "Start a new session"}
     ])
 }
