@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://artheras.com/schemas/aria-config.v1.schema.json",
+  "title": "Aria Code Configuration (v1)",
+  "description": "Hierarchical configuration schema for Aria Code CLI and TUI (user defaults overridden by trusted workspace .aria/config.json).",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "provider": {
+      "type": "string",
+      "description": "Active model provider ID (e.g. ollama, openai, anthropic, gemini, xai, or a custom BYO provider)."
+    },
+    "model": {
+      "type": "string",
+      "description": "Default model ID for the selected provider."
+    },
+    "effort": {
+      "type": "string",
+      "enum": ["low", "medium", "high"],
+      "default": "medium",
+      "description": "Default reasoning effort level for coding and review tasks."
+    },
+    "verbosity": {
+      "type": "string",
+      "enum": ["concise", "normal", "detailed"],
+      "default": "normal",
+      "description": "Default response verbosity preference."
+    },
+    "theme": {
+      "type": "string",
+      "enum": ["auto", "dark", "light", "minimal"],
+      "default": "auto",
+      "description": "Terminal UI color theme."
+    },
+    "sandbox_mode": {
+      "type": "string",
+      "enum": ["off", "read-only", "workspace-write"],
+      "default": "workspace-write",
+      "description": "OS sandbox filesystem confinement mode (decoupled from approval_policy)."
+    },
+    "network_mode": {
+      "type": "string",
+      "enum": ["allow", "deny", "allowlist"],
+      "default": "deny",
+      "description": "Outbound network policy inside the sandbox."
+    },
+    "allow_domains": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Domain allowlist enforced by the loopback proxy when network_mode is `allowlist`."
+    },
+    "approval_policy": {
+      "type": "string",
+      "enum": ["on-request", "never", "auto-review"],
+      "default": "on-request",
+      "description": "When Aria pauses for human confirmation on write/execute actions."
+    },
+    "inherit_secrets": {
+      "type": "boolean",
+      "default": false,
+      "description": "If false, strip sensitive API key and cloud credential env vars from sandbox/hook/MCP subprocesses."
+    },
+    "subagent_max_tasks": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16,
+      "default": 8,
+      "description": "Upper bound on parallel tasks accepted in a single subagent fan-out."
+    }
+  }
+}

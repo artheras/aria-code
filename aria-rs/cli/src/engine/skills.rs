@@ -367,15 +367,15 @@ pub fn load_skill_content(workspace: &Path, name: &str) -> Result<(SkillInfo, St
     Err(format!("Skill `{target}` not found"))
 }
 
-/// Load project instructions from `<workspace>/ARIA.md` and `<workspace>/AGENTS.md`
-/// in precedence order (`ARIA.md` takes precedence over `AGENTS.md` on conflicts).
+/// Load project instructions from `<workspace>/ARIA.md`, `<workspace>/AGENTS.override.md`,
+/// and `<workspace>/AGENTS.md` in precedence order (`ARIA.md` > `AGENTS.override.md` > `AGENTS.md`).
 /// Symlinks pointing to the same canonical file are deduplicated so instructions are never loaded twice.
-/// Falls back to `CLAUDE.md` only if neither `ARIA.md` nor `AGENTS.md` is present.
+/// Falls back to `CLAUDE.md` only if none of those instruction files are present.
 pub fn load_all_project_instructions(workspace: &Path) -> Vec<(PathBuf, String)> {
     let mut loaded: Vec<(PathBuf, String)> = Vec::new();
     let mut seen_canonical: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
 
-    for fname in ["ARIA.md", "AGENTS.md"] {
+    for fname in ["ARIA.md", "AGENTS.override.md", "AGENTS.md"] {
         let p = workspace.join(fname);
         if !p.is_file() {
             continue;
